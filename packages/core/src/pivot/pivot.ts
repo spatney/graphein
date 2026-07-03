@@ -1,5 +1,5 @@
 import type { Datum } from '../types';
-import { toNumber } from '../util/data';
+import { accessor, toNumber } from '../util/data';
 
 export type AggOp = 'sum' | 'mean' | 'avg' | 'min' | 'max' | 'count' | 'countDistinct' | 'median' | 'first' | 'last';
 
@@ -107,6 +107,27 @@ export function aggregateValues(values: unknown[], op: AggOp): number | null {
   }
 
   return null;
+}
+
+/**
+ * Resolve a value reference — either a literal number or a field aggregated over
+ * `data` — to a single number (or null). Shared by the single-value visuals
+ * (`kpi`, `gauge`) and by the runtime's update value-tween, which needs
+ * the previously-displayed value to interpolate from. The parameter is typed
+ * structurally (rather than importing `ValueRef`) to avoid a module cycle with
+ * `spec/types`, which already imports `AggOp` from here.
+ */
+export function resolveValueRef(
+  ref: number | { field: string; aggregate?: AggOp } | undefined,
+  data: readonly Datum[],
+): number | null {
+  if (ref == null) return null;
+  if (typeof ref === 'number') return Number.isFinite(ref) ? ref : null;
+  const read = accessor(ref.field);
+  return aggregateValues(
+    (data ?? []).map((d) => read(d)),
+    ref.aggregate ?? 'sum',
+  );
 }
 
 export function groupBy<T extends Record<string, unknown>>(rows: T[], keyFields: string[]): GroupedMap<T> {

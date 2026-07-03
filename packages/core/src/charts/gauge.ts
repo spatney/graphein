@@ -1,25 +1,20 @@
 import { parseColor, rgbaToCss } from '../color';
 import { formatValue } from '../format';
 import type { InteractionModel, TooltipRow } from '../interaction/types';
-import { aggregateValues } from '../pivot';
+import { resolveValueRef } from '../pivot';
+import { paintCanvasText, paintLegendSwatch } from '../render/overlayText';
 import type { Surface } from '../render/surface';
+import { fontString, measureText } from '../render/text';
 import { RoughPen } from '../rough';
 import { resolveSketch } from '../spec/sketch';
 import type { ChartSpec, GaugeSpec, ValueRef } from '../spec/types';
 import type { ThemeTokens } from '../theme';
-import type { Datum, Point, Rect, Size } from '../types';
-import { accessor } from '../util/data';
-import { addOverlayText, CHROME_PAD, drawTitleBlock, resolveTitle } from './chrome';
+import type { Point, Rect, Size } from '../types';
+import { addOverlayText, CHROME_PAD, drawTitleBlock, type LegendEntry, resolveTitle } from './chrome';
 import type { RenderContext } from './index';
 
 function clamp(value: number, min: number, max: number): number {
   return Math.max(min, Math.min(max, value));
-}
-
-function resolveValue(ref: ValueRef | undefined, data: readonly Datum[]): number | null {
-  if (ref == null) return null;
-  if (typeof ref === 'number') return Number.isFinite(ref) ? ref : null;
-  return aggregateValues((data ?? []).map(accessor(ref.field)), ref.aggregate ?? 'sum');
 }
 
 function valueField(ref: ValueRef): string | null {
@@ -56,6 +51,7 @@ function strokePoints(
   points: readonly Point[],
   color: string,
   width: number,
+  cap: CanvasLineCap = 'butt',
 ): void {
   if (points.length < 2) return;
   if (pen) {
@@ -67,36 +63,10 @@ function strokePoints(
   ctx.moveTo(points[0].x, points[0].y);
   for (let i = 1; i < points.length; i++) ctx.lineTo(points[i].x, points[i].y);
   ctx.lineWidth = width;
-  ctx.lineCap = 'round';
+  ctx.lineCap = cap;
   ctx.lineJoin = 'round';
   ctx.strokeStyle = color;
   ctx.stroke();
-  ctx.restore();
-}
-
-function drawCircle(
-  ctx: CanvasRenderingContext2D,
-  pen: RoughPen | null,
-  cx: number,
-  cy: number,
-  radius: number,
-  fill: string,
-  stroke?: string,
-): void {
-  if (pen) {
-    pen.circle(cx, cy, radius, { fill, stroke: stroke ?? fill, strokeWidth: 1 });
-    return;
-  }
-  ctx.save();
-  ctx.beginPath();
-  ctx.arc(cx, cy, radius, 0, Math.PI * 2);
-  ctx.fillStyle = fill;
-  ctx.fill();
-  if (stroke) {
-    ctx.strokeStyle = stroke;
-    ctx.lineWidth = 1;
-    ctx.stroke();
-  }
   ctx.restore();
 }
 
@@ -112,6 +82,90 @@ function drawCenteredMessage(surface: Surface, tokens: ThemeTokens, rect: Rect, 
   });
 }
 
+const LEGEND_SWATCH = 11;
+
+/** Horizontal footprint of the legend column (swatch + gap + widest label). */
+function measureLegendWidth(entries: readonly LegendEntry[], font: string): number {
+  let maxLabel = 0;
+  for (const e of entries) maxLabel = Math.max(maxLabel, measureText(e.label, font).width);
+  return Math.ceil(LEGEND_SWATCH + 6 + maxLabel + 4);
+}
+
+/**
+ * Draw a compact vertical legend anchored to the top-right of `area` (swatch +
+ * label per row). Mirrors the DOM/headless split used by `drawCategoricalLegend`
+ * but top-aligned to match the gauge's "value left, legend right" layout.
+ */
+function drawGaugeLegend(surface: Surface, tokens: ThemeTokens, area: Rect, entries: readonly LegendEntry[]): void {
+  if (entries.length === 0) return;
+  const labelSize = tokens.font.size.small;
+  const rowH = Math.round(labelSize * 1.7);
+  const font = fontString(labelSize, tokens.font.family, tokens.font.weight.normal);
+  const colW = measureLegendWidth(entries, font);
+  const x = area.x + area.width - colW;
+  let y = area.y;
+
+  if (surface.headless) {
+    const ctx = surface.marks.ctx;
+    for (const e of entries) {
+      const midY = y + rowH / 2;
+      paintLegendSwatch(ctx, x, midY, 'square', e.color, LEGEND_SWATCH);
+      paintCanvasText(ctx, {
+        x: x + LEGEND_SWATCH + 6,
+        y: midY,
+        text: e.label,
+        font,
+        color: tokens.color.text,
+        size: labelSize,
+        baseline: 'middle',
+      });
+      y += rowH;
+    }
+    return;
+  }
+
+  for (const e of entries) {
+    const row = document.createElement('div');
+    row.style.position = 'absolute';
+    row.style.left = `${x}px`;
+    row.style.top = `${y}px`;
+    row.style.display = 'flex';
+    row.style.alignItems = 'center';
+    row.style.gap = '6px';
+    row.style.pointerEvents = 'none';
+    const swatch = document.createElement('span');
+    swatch.style.flex = '0 0 auto';
+    swatch.style.width = `${LEGEND_SWATCH}px`;
+    swatch.style.height = `${LEGEND_SWATCH}px`;
+    swatch.style.borderRadius = '2px';
+    swatch.style.background = e.color;
+    const label = document.createElement('span');
+    label.textContent = e.label;
+    label.style.font = font;
+    label.style.color = tokens.color.text;
+    label.style.whiteSpace = 'nowrap';
+    row.appendChild(swatch);
+    row.appendChild(label);
+    surface.overlay.appendChild(row);
+    y += rowH;
+  }
+}
+
+/**
+ * The fill color for the value arc: the color of the qualitative band the value
+ * lands in (traffic-light style) when `bands` are set, else the accent.
+ */
+function bandFillColor(gauge: GaugeSpec, value: number, tokens: ThemeTokens, accent: string): string {
+  const bands = gauge.bands;
+  if (!bands?.length) return accent;
+  const palette = tokens.color.palette;
+  for (let i = 0; i < bands.length; i++) {
+    if (value <= bands[i].to) return bands[i].color ?? palette[i % palette.length] ?? accent;
+  }
+  const last = bands.length - 1;
+  return bands[last].color ?? palette[last % palette.length] ?? accent;
+}
+
 export function drawGauge(
   surface: Surface,
   spec: ChartSpec,
@@ -119,94 +173,127 @@ export function drawGauge(
   size: Size,
   context?: RenderContext,
 ): InteractionModel | void {
-  void context;
   const gauge = spec as GaugeSpec;
   const ctx = surface.marks.ctx;
   const content = drawTitleBlock(surface, tokens, size, gauge.title);
   const data = gauge.data ?? [];
-  const value = resolveValue(gauge.value, data);
-  const target = resolveValue(gauge.target, data);
+  const value = resolveValueRef(gauge.value, data);
+  const target = resolveValueRef(gauge.target, data);
+  const compare = resolveValueRef(gauge.compare, data);
   const min = gauge.min ?? 0;
   const max = gauge.max;
 
-  if (value == null || !Number.isFinite(min) || !Number.isFinite(max) || max <= min || content.width <= 0 || content.height <= 0) {
+  if (
+    value == null ||
+    !Number.isFinite(min) ||
+    !Number.isFinite(max) ||
+    max <= min ||
+    content.width <= 0 ||
+    content.height <= 0
+  ) {
     drawCenteredMessage(surface, tokens, content, 'No value');
     return;
   }
 
-  const valueText = formatValue(value, gauge.format);
-  const caption = gauge.label ?? titleText(gauge.title) ?? valueField(gauge.value) ?? 'Value';
-  const valueSize = clamp(Math.min(content.width / Math.max(6, valueText.length * 0.55), tokens.font.size.title * 2.4), 24, 42);
-  const captionSize = tokens.font.size.small;
-  const readoutReserve = valueSize + captionSize + 24;
-  const radius = Math.max(18, Math.min((content.width - 48) / 2, content.height - readoutReserve - 18));
-  const cx = content.x + content.width / 2;
-  const cy = content.y + Math.max(radius + 8, (content.height - readoutReserve + radius) / 2);
-  const trackWidth = clamp(radius * 0.17, 10, 22);
-  const accent = tokens.color.palette[0] ?? tokens.color.accent;
-  const track = withAlpha(tokens.color.border || tokens.color.textMuted, tokens.dark ? 0.75 : 0.9);
-  const needleColor = tokens.color.text;
-  const toAngle = (v: number): number => Math.PI - clamp((v - min) / (max - min), 0, 1) * Math.PI;
-  const valueAngle = toAngle(value);
   const sketch = resolveSketch(spec);
   const pen = sketch ? new RoughPen(ctx, sketch) : null;
 
-  strokePoints(ctx, pen, arcPoints(cx, cy, radius, Math.PI, 0), track, trackWidth);
+  const accent = tokens.color.palette[0] ?? tokens.color.accent;
+  const fill = bandFillColor(gauge, value, tokens, accent);
+  // A light neutral track reads as "the full scale / target". On dark themes the
+  // hairline border blends into the background, so lift a muted gray instead.
+  const track = tokens.dark ? withAlpha(tokens.color.textMuted, 0.3) : tokens.color.border;
+  const compareColor = tokens.color.textMuted;
+  // Color of the target threshold marker (a crisp line crossing the band). Hoisted
+  // so the legend's "Target" swatch matches the marker when a threshold is set.
+  const markColor = tokens.dark ? withAlpha('#ffffff', 0.92) : withAlpha(tokens.color.text, 0.82);
+  // The in-scale target threshold value (or null when unset/out of range) — the
+  // legend swatch and the marker itself share this so they never disagree.
+  const targetMark = target != null && target >= min && target <= max ? target : null;
 
-  if (gauge.bands?.length) {
-    let prev = min;
-    gauge.bands.forEach((band, i) => {
-      const to = clamp(band.to, min, max);
-      if (to <= prev) return;
-      const color = band.color ?? tokens.color.palette[i % tokens.color.palette.length] ?? accent;
-      strokePoints(ctx, pen, arcPoints(cx, cy, radius, toAngle(prev), toAngle(to)), color, trackWidth);
-      prev = to;
-    });
-    if (prev < max) {
-      strokePoints(ctx, pen, arcPoints(cx, cy, radius, toAngle(prev), 0), withAlpha(tokens.color.border, 0.6), trackWidth);
+  const valueText = formatValue(value, gauge.format);
+  const caption = gauge.label ?? titleText(gauge.title) ?? valueField(gauge.value) ?? 'Value';
+  const captionSize = tokens.font.size.small;
+  const captionReserve = captionSize + 16;
+
+  // Legend (top-right). Reserving a right column shifts the dial left, giving the
+  // mock's "big value under the arc, legend in the empty top-right" layout.
+  const showLegend = gauge.legend ?? compare != null;
+  const legendEntries: LegendEntry[] = [];
+  if (showLegend) {
+    legendEntries.push({ label: gauge.valueLabel ?? 'Actual', color: fill, symbol: 'square' });
+    if (compare != null) {
+      legendEntries.push({ label: gauge.compareLabel ?? 'Prior period', color: compareColor, symbol: 'square' });
     }
-  } else {
-    strokePoints(ctx, pen, arcPoints(cx, cy, radius, Math.PI, valueAngle), accent, trackWidth);
+    // "Target" points at the threshold marker when one is set, else at the track
+    // (the full-scale goal, matching the mock's plain radial-progress legend).
+    legendEntries.push({ label: gauge.trackLabel ?? 'Target', color: targetMark != null ? markColor : track, symbol: 'square' });
+  }
+  const legendFont = fontString(tokens.font.size.small, tokens.font.family, tokens.font.weight.normal);
+  const legendW = legendEntries.length ? measureLegendWidth(legendEntries, legendFont) + 12 : 0;
+
+  const dialW = Math.max(40, content.width - legendW);
+  const radius = clamp(
+    Math.min((dialW - 16) / 2, content.height - captionReserve - 16),
+    18,
+    Math.min(dialW, content.height * 2),
+  );
+  const trackWidth = clamp(radius * 0.17, 14, 54);
+  const cx = content.x + dialW / 2;
+  const blockH = radius + trackWidth / 2 + captionReserve;
+  const topMargin = Math.max(0, (content.height - blockH) / 2);
+  const cy = content.y + topMargin + radius + trackWidth / 2;
+
+  const toAngle = (v: number): number => Math.PI - clamp((v - min) / (max - min), 0, 1) * Math.PI;
+  // The value fill and readout sweep from `from` to `value` as `sweepProgress`
+  // climbs 0→1: on entrance `from` is `min` (fills from empty); on a data update
+  // the runtime passes the previous value so the arc animates between the two.
+  const sweepT = context?.sweepProgress ?? 1;
+  const from = context?.valueFrom ?? min;
+  const displayValue = from + (value - from) * sweepT;
+  const shownText = formatValue(displayValue, gauge.format);
+  const valueAngle = toAngle(displayValue);
+
+  // 1) Full track ("Target").
+  strokePoints(ctx, pen, arcPoints(cx, cy, radius, Math.PI, 0), track, trackWidth);
+  // 2) Value fill ("Actual") drawn over the track from the start to the value.
+  if (valueAngle < Math.PI) {
+    strokePoints(ctx, pen, arcPoints(cx, cy, radius, Math.PI, valueAngle), fill, trackWidth);
+  }
+  // 3) Comparison ("Prior period") — a thinner concentric arc just inside the track.
+  if (compare != null) {
+    const innerWidth = clamp(trackWidth * 0.42, 6, 22);
+    const innerRadius = Math.max(radius * 0.35, radius - trackWidth / 2 - 2 - innerWidth / 2);
+    // Tween the compare arc from its previous value on data update (compareFrom),
+    // mirroring the value arc, instead of always re-sweeping from `min`.
+    const compareFrom = context?.compareFrom ?? min;
+    const displayCompare = compareFrom + (compare - compareFrom) * sweepT;
+    const compareAngle = toAngle(displayCompare);
+    if (compareAngle < Math.PI) {
+      strokePoints(ctx, pen, arcPoints(cx, cy, innerRadius, Math.PI, compareAngle), compareColor, innerWidth);
+    }
+  }
+  // 4) Target threshold — a clear marker crossing the band (a thin radial notch that
+  // overhangs both edges), so a goal line reads at a glance without a full needle.
+  if (targetMark != null) {
+    const a = toAngle(targetMark);
+    const overhang = clamp(trackWidth * 0.3, 4, 10);
+    const outer = pointOnArc(cx, cy, radius + trackWidth / 2 + overhang, a);
+    const inner = pointOnArc(cx, cy, radius - trackWidth / 2 - overhang, a);
+    strokePoints(ctx, pen, [outer, inner], markColor, 3, 'round');
   }
 
-  const needleEnd = pointOnArc(cx, cy, radius - trackWidth * 0.45, valueAngle);
-  strokePoints(ctx, pen, [{ x: cx, y: cy }, needleEnd], needleColor, Math.max(1.5, tokens.stroke.thick));
-  drawCircle(ctx, pen, cx, cy, Math.max(3, trackWidth * 0.22), tokens.color.surface, needleColor);
-
-  if (target != null) {
-    const a = toAngle(target);
-    const outer = pointOnArc(cx, cy, radius + trackWidth * 0.55, a);
-    const inner = pointOnArc(cx, cy, radius - trackWidth * 0.7, a);
-    strokePoints(ctx, pen, [outer, inner], tokens.color.negative ?? tokens.color.text, Math.max(2, tokens.stroke.thick));
+  if (legendEntries.length) {
+    drawGaugeLegend(surface, tokens, { x: content.x, y: content.y, width: content.width, height: content.height }, legendEntries);
   }
 
-  const leftTick = pointOnArc(cx, cy, radius, Math.PI);
-  const rightTick = pointOnArc(cx, cy, radius, 0);
-  addOverlayText(surface, tokens, {
-    left: leftTick.x - 32,
-    top: leftTick.y + 6,
-    width: 64,
-    text: formatValue(min, gauge.format),
-    color: tokens.color.textMuted,
-    size: tokens.font.size.tiny,
-    align: 'center',
-  });
-  addOverlayText(surface, tokens, {
-    left: rightTick.x - 32,
-    top: rightTick.y + 6,
-    width: 64,
-    text: formatValue(max, gauge.format),
-    color: tokens.color.textMuted,
-    size: tokens.font.size.tiny,
-    align: 'center',
-  });
-
-  const readoutTop = Math.min(content.y + content.height - valueSize - captionSize - 8, cy + 14);
+  // Big value readout centered inside the semicircle; caption just below the diameter.
+  const valueSize = clamp(radius * 0.5, 22, 72);
   addOverlayText(surface, tokens, {
     left: content.x,
-    top: readoutTop,
-    width: content.width,
-    text: valueText,
+    top: cy - radius * 0.32 - valueSize / 2,
+    width: dialW,
+    text: shownText,
     color: tokens.color.text,
     size: valueSize,
     weight: tokens.font.weight.bold,
@@ -214,8 +301,8 @@ export function drawGauge(
   });
   addOverlayText(surface, tokens, {
     left: content.x,
-    top: readoutTop + valueSize + 4,
-    width: content.width,
+    top: cy + 8,
+    width: dialW,
     text: caption,
     color: tokens.color.textMuted,
     size: captionSize,
@@ -223,12 +310,16 @@ export function drawGauge(
   });
 
   const hitTest = (px: number, py: number) => {
-    const dx = px - cx;
-    const dy = py - cy;
-    const distance = Math.hypot(dx, dy);
-    const withinDial = distance <= radius + trackWidth * 2 && py >= cy - radius - trackWidth * 2 && py <= cy + readoutReserve;
+    const withinDial =
+      px >= cx - radius - trackWidth &&
+      px <= cx + radius + trackWidth &&
+      py >= cy - radius - trackWidth &&
+      py <= cy + captionReserve + 4;
     if (!withinDial) return null;
-    const rows: TooltipRow[] = [{ label: 'value', value: valueText }];
+    const rows: TooltipRow[] = [{ label: gauge.valueLabel ?? 'value', value: valueText }];
+    if (compare != null) {
+      rows.push({ label: gauge.compareLabel ?? 'prior period', value: formatValue(compare, gauge.format), muted: true });
+    }
     if (target != null) rows.push({ label: 'target', value: formatValue(target, gauge.format), muted: true });
     return {
       key: 'value',

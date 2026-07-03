@@ -234,19 +234,59 @@ export function validateSpec(spec: unknown): ValidationResult {
   }
 
   if (type === 'kpi') {
-    const value = spec.value;
-    if (value === undefined) {
-      err('value', '"kpi" requires a "value" (a number or { field, aggregate? }).');
-    } else if (isObject(value)) {
-      checkField('value.field', value.field);
-    } else if (typeof value !== 'number') {
-      err('value', '"value" must be a number or an object with a "field".');
+    checkValueRef('value', spec.value, 'kpi', true);
+    checkValueRef('delta', spec.delta, 'delta', false);
+    if (spec.align !== undefined && !['start', 'center', 'end'].includes(spec.align as string)) {
+      err('align', '"align" must be one of: start, center, end.');
+    }
+    if (spec.labelPosition !== undefined && !['above', 'below'].includes(spec.labelPosition as string)) {
+      err('labelPosition', '"labelPosition" must be one of: above, below.');
+    }
+    if (spec.unit !== undefined && typeof spec.unit !== 'string') {
+      err('unit', '"unit" must be a string.');
+    }
+    if (spec.color !== undefined && typeof spec.color !== 'string') {
+      err('color', '"color" must be a string (a CSS color).');
+    }
+    if (spec.sparkline !== undefined && typeof spec.sparkline !== 'boolean') {
+      if (!isObject(spec.sparkline)) {
+        err('sparkline', '"sparkline" must be a boolean or an object with { field?, markers? }.');
+      } else {
+        if (spec.sparkline.field !== undefined) checkField('sparkline.field', spec.sparkline.field);
+        if (spec.sparkline.markers !== undefined && typeof spec.sparkline.markers !== 'boolean') {
+          err('sparkline.markers', '"sparkline.markers" must be a boolean.');
+        }
+      }
+    }
+    if (spec.comparisons !== undefined) {
+      if (!Array.isArray(spec.comparisons)) {
+        err('comparisons', '"comparisons" must be an array of { label, delta, amount? }.');
+      } else {
+        spec.comparisons.forEach((c, i) => {
+          if (!isObject(c)) {
+            err(`comparisons[${i}]`, 'Each comparison must be an object with a "label" and "delta".');
+            return;
+          }
+          if (typeof c.label !== 'string' || c.label === '') {
+            err(`comparisons[${i}].label`, 'Each comparison needs a non-empty "label".');
+          }
+          checkValueRef(`comparisons[${i}].delta`, c.delta, 'comparison', true);
+          if (c.amount !== undefined) checkValueRef(`comparisons[${i}].amount`, c.amount, 'comparison amount', false);
+          if (c.invert !== undefined && typeof c.invert !== 'boolean') {
+            err(`comparisons[${i}].invert`, '"invert" must be a boolean.');
+          }
+        });
+      }
     }
   }
 
   if (type === 'gauge') {
     checkValueRef('value', spec.value, 'gauge', true);
     checkValueRef('target', spec.target, 'target', false);
+    checkValueRef('compare', spec.compare, 'compare', false);
+    if (spec.legend !== undefined && typeof spec.legend !== 'boolean') {
+      err('legend', '"legend" must be a boolean.');
+    }
     const max = spec.max;
     if (max === undefined) {
       err('max', '"gauge" requires a numeric "max" (the scale\'s full-scale value).');

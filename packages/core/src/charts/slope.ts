@@ -16,6 +16,7 @@ import { addOverlayText } from './chrome';
 import { formatValue, formatNumber } from '../format';
 import { buildSlopeModel, type SlopeModel, type SlopePoint, type SlopeSeries } from '../runtime/slope';
 import type { RenderContext } from './index';
+import type { Emphasis } from '../interaction/types';
 
 const HIT_RADIUS = 8;
 const LABEL_WIDTH = 68;
@@ -24,7 +25,7 @@ function fmtValue(v: number, format?: string): string {
   return format ? formatValue(v, format) : formatNumber(v, ',');
 }
 
-function drawLines(surface: Surface, model: SlopeModel): void {
+function drawLines(surface: Surface, model: SlopeModel, alphaOf: (series: SlopeSeries) => number): void {
   const ctx = surface.marks.ctx;
   const pen = model.sketch ? new RoughPen(ctx, model.sketch) : null;
 
@@ -36,6 +37,7 @@ function drawLines(surface: Surface, model: SlopeModel): void {
   for (const series of model.series) {
     const points = series.points;
     if (points.length === 0) continue;
+    ctx.globalAlpha = alphaOf(series);
     if (pen && points.length >= 2) {
       pen.polyline(points, { stroke: series.color });
     } else if (points.length >= 2) {
@@ -62,11 +64,12 @@ function drawLines(surface: Surface, model: SlopeModel): void {
         ctx.stroke();
       }
     }
+    ctx.globalAlpha = 1;
   }
   ctx.restore();
 }
 
-function drawEndLabels(surface: Surface, model: SlopeModel): void {
+function drawEndLabels(surface: Surface, model: SlopeModel, alphaOf: (series: SlopeSeries) => number): void {
   if (!model.showLabels) return;
   const { tokens } = model;
   const labelSize = tokens.font.size.tiny;
@@ -74,6 +77,7 @@ function drawEndLabels(surface: Surface, model: SlopeModel): void {
 
   for (const series of model.series) {
     if (series.points.length === 0) continue;
+    const opacity = alphaOf(series) === 1 ? 1 : 0.5;
     const first = series.points[0];
     const last = series.points[series.points.length - 1];
 
@@ -86,6 +90,7 @@ function drawEndLabels(surface: Surface, model: SlopeModel): void {
       size: labelSize,
       weight: tokens.font.weight.bold,
       align: 'right',
+      opacity,
     });
     addOverlayText(surface, tokens, {
       left: first.x - 8 - LABEL_WIDTH,
@@ -95,6 +100,7 @@ function drawEndLabels(surface: Surface, model: SlopeModel): void {
       color: tokens.color.textMuted,
       size: valueSize,
       align: 'right',
+      opacity,
     });
 
     if (last !== first) {
@@ -107,6 +113,7 @@ function drawEndLabels(surface: Surface, model: SlopeModel): void {
         size: valueSize,
         weight: tokens.font.weight.medium,
         align: 'left',
+        opacity,
       });
     }
   }
@@ -131,21 +138,23 @@ export function drawSlope(
   spec: ChartSpec,
   tokens: ThemeTokens,
   size: Size,
-  _context?: RenderContext,
+  context?: RenderContext,
 ): InteractionModel | void {
   const slope = spec as SlopeSpec;
   const model = buildSlopeModel(slope, tokens, size);
+  const emphasis: Emphasis | null = context?.emphasis ?? null;
+  const seriesField = slope.encoding.series.field;
+  const alphaOf = (series: SlopeSeries): number =>
+    emphasis ? (emphasis.match({ [seriesField]: series.value }) ? 1 : emphasis.dim) : 1;
 
   drawAxesUnderlay(surface, model.base);
-  drawLines(surface, model);
+  drawLines(surface, model, alphaOf);
   drawOverlay(surface, model.base);
-  drawEndLabels(surface, model);
+  drawEndLabels(surface, model, alphaOf);
 
   if (model.series.length === 0) return;
 
   const { plot } = model;
-  const seriesField = slope.encoding.series.field;
-
   return {
     region: { x: plot.x, y: plot.y, width: plot.width, height: plot.height },
     hitTest: (px, py) => {

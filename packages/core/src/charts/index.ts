@@ -74,6 +74,40 @@ export interface RenderContext {
   framed?: boolean;
   /** Ask the runtime to redraw the marks layer (used by DOM slicers). */
   requestRedraw?: () => void;
+  /**
+   * Entrance progress (0..1) for the number roll-up on value charts (`kpi`).
+   * When set below 1 the renderer displays an interpolated value instead of the
+   * final one; absent means "show the final value" (the static, pixel-identical
+   * state). The interpolation baseline is {@link valueFrom} (default 0).
+   */
+  valueProgress?: number;
+  /**
+   * Entrance progress (0..1) for arc-sweep charts (`pie`/`gauge`): wedges/needle
+   * sweep in as it climbs 0→1. Absent or 1 means fully drawn. The interpolation
+   * baseline is {@link valueFrom} (default the gauge `min`).
+   */
+  sweepProgress?: number;
+  /**
+   * Value the number roll-up / arc sweep interpolates *from*. On entrance this is
+   * unset (count-up starts at 0 / sweep at the gauge `min`). On a data `update()`
+   * the runtime sets it to the previously-displayed value so the number/needle
+   * animates from the old value to the new one instead of restarting from 0.
+   */
+  valueFrom?: number;
+  /**
+   * Value the gauge comparison ("prior period") arc interpolates *from*. Mirrors
+   * {@link valueFrom} for the secondary arc: unset on entrance (sweeps from the
+   * gauge `min`), set to the previously-displayed compare on a data `update()` so
+   * the inner arc tweens between the two instead of re-sweeping from `min`.
+   */
+  compareFrom?: number;
+  /**
+   * Previous sparkline series for a `kpi` on a data `update()`, so its trend line
+   * can morph point-by-point from the old shape into the new one (paired with
+   * {@link valueProgress} as the tween clock) instead of snapping. Unset on
+   * entrance, where the line unfolds from a flat baseline instead.
+   */
+  sparklineFrom?: number[];
 }
 
 export type CustomRenderer = (

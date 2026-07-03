@@ -11,10 +11,12 @@ import type {
   MapProjection,
 } from '../spec/types';
 import type { ThemeTokens } from '../theme';
-import type { Rect, Size } from '../types';
+import type { Datum, Rect, Size } from '../types';
 import { accessor, toKey, toNumber } from '../util/data';
 import type { InteractionModel } from '../interaction/types';
 import { addOverlayText, drawTitleBlock } from './chrome';
+import type { RenderContext } from './index';
+import { rowAlpha } from './emphasis';
 
 type Ring = GeoPosition[];
 
@@ -22,6 +24,7 @@ interface ProjectedFeature {
   key: string;
   name: string;
   value: number | null;
+  row?: Datum;
   /** Polygons in projected (pre-fit) space; each polygon is a list of rings. */
   polys: Ring[][];
 }
@@ -30,6 +33,7 @@ interface ScreenFeature {
   key: string;
   name: string;
   value: number | null;
+  row?: Datum;
   color: string;
   /** Polygons in screen space; each polygon is a list of rings of [x, y]. */
   polys: number[][][][];
@@ -181,8 +185,10 @@ export function drawChoropleth(
   spec: ChartSpec,
   tokens: ThemeTokens,
   size: Size,
+  context?: RenderContext,
 ): InteractionModel | void {
   const choropleth = spec as ChoroplethSpec;
+  const emphasis = context?.emphasis ?? null;
   const content = drawTitleBlock(surface, tokens, size, choropleth.title);
   const features = choropleth.geo?.features ?? [];
   if (features.length === 0 || content.width <= 0 || content.height <= 0) return;
@@ -191,10 +197,15 @@ export function drawChoropleth(
   const readKey = accessor(choropleth.encoding.key.field);
   const readColor = accessor(choropleth.encoding.color.field);
   const valueByKey = new Map<string, number>();
+  const rowByKey = new Map<string, Datum>();
   for (const row of choropleth.data ?? []) {
-    const k = toKey(readKey(row));
-    const v = toNumber(readColor(row));
-    if (k !== '' && Number.isFinite(v)) valueByKey.set(k, v);
+    const datum = row as Datum;
+    const k = toKey(readKey(datum));
+    const v = toNumber(readColor(datum));
+    if (k !== '' && Number.isFinite(v)) {
+      valueByKey.set(k, v);
+      rowByKey.set(k, datum);
+    }
   }
 
   const projection = choropleth.projection ?? 'mercator';
@@ -214,6 +225,7 @@ export function drawChoropleth(
   for (const feature of features) {
     const key = featureKey(feature, choropleth.featureId);
     const value = valueByKey.has(key) ? valueByKey.get(key)! : null;
+    const row = rowByKey.get(key);
     if (value != null) {
       if (value < vMin) vMin = value;
       if (value > vMax) vMax = value;
@@ -236,7 +248,7 @@ export function drawChoropleth(
       }
       if (rings.length) polys.push(rings);
     }
-    projected.push({ key, name: featureName(feature, key), value, polys });
+    projected.push({ key, name: featureName(feature, key), value, row, polys });
   }
 
   const spanX = maxX - minX;
@@ -289,6 +301,7 @@ export function drawChoropleth(
       key: pf.key,
       name: pf.name,
       value: pf.value,
+      row: pf.row,
       color: pf.value == null ? noDataFill : rgbaToCss(cscale.map(pf.value)),
       polys,
       cx: count ? cx / count : 0,
@@ -304,6 +317,7 @@ export function drawChoropleth(
   ctx.strokeStyle = tokens.color.background;
   ctx.lineWidth = 0.75;
   for (const f of screen) {
+    ctx.globalAlpha = rowAlpha(emphasis, f.row ?? { [choropleth.encoding.key.field]: f.key });
     ctx.fillStyle = f.color;
     for (const polygon of f.polys) {
       ctx.beginPath();
@@ -326,6 +340,7 @@ export function drawChoropleth(
         }
       }
     }
+    ctx.globalAlpha = 1;
   }
   ctx.restore();
 

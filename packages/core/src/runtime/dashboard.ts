@@ -54,6 +54,43 @@ const DEFAULT_BREAKPOINTS: { maxWidth: number; cols: number }[] = [
 ];
 /** Compact slicers that belong in the top navigator strip (lists stay in the grid). */
 const STRIP_SLICERS = new Set(['dropdown', 'search', 'dateRange', 'range']);
+const DASHBOARD_CLASS = 'graphein-dashboard';
+const DASHBOARD_CELL_CLASS = 'graphein-dashboard-cell';
+const DASHBOARD_SOURCE_CLASS = 'is-source';
+
+function dashboardStyles(tokens: ThemeTokens): string {
+  const accent = tokens.color.accent;
+  const surface = tokens.color.surface;
+  return `
+.${DASHBOARD_CLASS} .${DASHBOARD_CELL_CLASS}[data-framed="true"] {
+  transition: border-color 120ms ease, background-color 120ms ease;
+}
+.${DASHBOARD_CLASS} .${DASHBOARD_CELL_CLASS}[data-framed="true"]:hover {
+  border-color: ${accent};
+  background-color: ${surface};
+}
+.${DASHBOARD_CLASS} .${DASHBOARD_CELL_CLASS}:focus-visible {
+  outline: 2px solid ${accent};
+  outline-offset: 2px;
+}
+.${DASHBOARD_CLASS} .${DASHBOARD_CELL_CLASS}.${DASHBOARD_SOURCE_CLASS} {
+  border-color: ${accent};
+  box-shadow: inset 0 0 0 1px ${accent};
+}
+`;
+}
+
+function selectionIsActive(value: SelectionValue | null | unknown): boolean {
+  if (value == null) return false;
+  if (Array.isArray(value)) return value.length > 0;
+  if (typeof value !== 'object') return true;
+  const v = value as Partial<SelectionValue>;
+  if (v.kind === 'point') return Array.isArray(v.tuples) && v.tuples.length > 0;
+  if (v.kind === 'set') return Array.isArray(v.values) && v.values.length > 0;
+  if (v.kind === 'range') return v.min != null || v.max != null;
+  if (v.kind === 'text') return typeof v.query === 'string' && v.query.length > 0;
+  return true;
+}
 
 /**
  * Height for a navigator-strip cell. Slider-based slicers (`dateRange`, `range`)
@@ -251,6 +288,13 @@ export function renderDashboard(
   let root: HTMLElement | undefined;
   let resizeObs: ResizeObserver | undefined;
   let destroyed = false;
+  let sourceCells = new Map<string, HTMLElement>();
+
+  const syncSourceCell = (name: string, value: SelectionValue | null): void => {
+    const cell = sourceCells.get(name);
+    if (!cell) return;
+    cell.classList.toggle(DASHBOARD_SOURCE_CLASS, selectionIsActive(value));
+  };
 
   const build = (): void => {
     const tokens = resolveTheme(currentSpec.theme);
@@ -267,8 +311,10 @@ export function renderDashboard(
       }
     }
 
+    sourceCells = new Map();
+
     root = document.createElement('div');
-    root.className = 'graphein-dashboard';
+    root.className = DASHBOARD_CLASS;
     Object.assign(root.style, {
       boxSizing: 'border-box',
       width: currentSpec.dimensions?.width ? `${currentSpec.dimensions.width}px` : '100%',
@@ -282,6 +328,11 @@ export function renderDashboard(
       flexDirection: 'column',
       gap: `${layout.gap}px`,
     } as Partial<CSSStyleDeclaration>);
+
+    const style = document.createElement('style');
+    style.setAttribute('data-graphein-dashboard-style', '');
+    style.textContent = dashboardStyles(tokens);
+    root.appendChild(style);
 
     // ---- Header: accent rule + title + subtitle ----------------------------
     const titleText =
@@ -354,6 +405,7 @@ export function renderDashboard(
 
     const cellChrome = (cell: HTMLElement, view?: DashboardView): void => {
       const framed = view?.frame ?? true;
+      cell.dataset.framed = framed ? 'true' : 'false';
       Object.assign(cell.style, {
         minWidth: '0',
         minHeight: '0',
@@ -369,6 +421,7 @@ export function renderDashboard(
     const createCard = (view: WiredView): { cell: HTMLElement; host: HTMLElement } => {
       const cell = document.createElement('div');
       cellChrome(cell, view);
+      cell.classList.add(DASHBOARD_CELL_CLASS);
       cell.setAttribute('data-view-id', view.id);
       const hasCardChrome =
         !!(view.title || view.subtitle || view.accent || view.background || view.frame === false || view.padding === 'none');
@@ -401,12 +454,13 @@ export function renderDashboard(
           display: 'flex',
           flexDirection: 'column',
           gap: '2px',
+          borderBottom: `1px solid ${tokens.color.border}`,
         } as Partial<CSSStyleDeclaration>);
         if (view.title) {
           const title = document.createElement('div');
           title.textContent = view.title;
           Object.assign(title.style, {
-            font: `${tokens.font.weight.bold} ${tokens.font.size.base}px ${tokens.font.family}`,
+            font: `${tokens.font.weight.medium} ${tokens.font.size.base}px ${tokens.font.family}`,
             color: tokens.color.text,
             letterSpacing: '-0.01em',
           } as Partial<CSSStyleDeclaration>);
@@ -435,6 +489,26 @@ export function renderDashboard(
       return { cell, host };
     };
 
+    const publishingParams = (view: WiredView): string[] => {
+      const names = new Set<string>();
+      for (const param of view.spec.params ?? []) {
+        if (param?.name) names.add(param.name);
+      }
+      if (isSlicerType(view.spec.type)) {
+        const slicer = view.spec as ChartSpec & { field?: unknown; param?: unknown };
+        const name = typeof slicer.param === 'string' ? slicer.param : typeof slicer.field === 'string' ? slicer.field : undefined;
+        if (name) names.add(name);
+      }
+      return [...names];
+    };
+
+    const registerSourceCell = (view: WiredView, cell: HTMLElement): void => {
+      for (const name of publishingParams(view)) {
+        sourceCells.set(name, cell);
+        syncSourceCell(name, store.get(name));
+      }
+    };
+
     const sectionPlans = resolveDashboardSections(gridViews, layout);
     const layoutGroups: { grid: HTMLElement; cells: Cell[]; baseCols: number }[] = [];
 
@@ -458,6 +532,7 @@ export function renderDashboard(
       } as Partial<CSSStyleDeclaration>);
       for (const view of stripViews) {
         const { cell, host } = createCard(view);
+        registerSourceCell(view, cell);
         Object.assign(cell.style, {
           flex: '1 1 220px',
           minWidth: '200px',
@@ -506,7 +581,13 @@ export function renderDashboard(
         if (plan.section?.title) {
           const title = document.createElement('span');
           title.textContent = plan.section.title;
-          Object.assign(title.style, { fontWeight: String(tokens.font.weight.bold), fontSize: `${tokens.font.size.large}px` } as Partial<CSSStyleDeclaration>);
+          Object.assign(title.style, {
+            color: tokens.color.textMuted,
+            fontWeight: String(tokens.font.weight.medium),
+            fontSize: `${tokens.font.size.small}px`,
+            letterSpacing: '0.06em',
+            textTransform: 'uppercase',
+          } as Partial<CSSStyleDeclaration>);
           titles.appendChild(title);
         }
         if (plan.section?.subtitle) {
@@ -562,6 +643,7 @@ export function renderDashboard(
       const cells = placeViews(plan.views, plan.cols, layout.preset ?? 'auto');
       for (const cellInfo of cells) {
         const { cell, host } = createCard(cellInfo.view);
+        registerSourceCell(cellInfo.view, cell);
         grid.appendChild(cell);
         cellInfo.el = cell;
         deferredMounts.push({ el: host, view: cellInfo.view, mounted: false });
@@ -650,9 +732,11 @@ export function renderDashboard(
     instances.length = 0;
     if (root && root.parentNode) root.parentNode.removeChild(root);
     root = undefined;
+    sourceCells = new Map();
   };
 
   const unsubscribe = store.subscribe((name, value) => {
+    syncSourceCell(name, value);
     for (const listener of [...hostListeners]) listener(name, value);
   });
 

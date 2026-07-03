@@ -1,0 +1,14 @@
+{
+  "type": "kpi",
+  "label": "Revenue — latest quarter",
+  "value": { "field": "revenue", "aggregate": "last" },
+  "format": ",.1f",
+  "unit": "B",
+  "data": [
+    { "quarter": "Q1 FY25", "revenue": 65.6 },
+    { "quarter": "Q2 FY25", "revenue": 69.6 },
+    { "quarter": "Q3 FY25", "revenue": 70.1 },
+    { "quarter": "Q4 FY25", "revenue": 76.4 },
+    { "quarter": "Q1 FY26", "revenue": 77.7 }
+  ]
+}

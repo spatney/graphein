@@ -166,6 +166,10 @@ export function drawPie(
   const emphasis = context?.emphasis ?? null;
   const sliceAlpha = (slice: PieSlice): number =>
     emphasis ? (emphasis.match({ [colorField]: slice.category }) ? 1 : emphasis.dim) : 1;
+  // Entrance: wedges sweep clockwise as `sweepProgress` climbs 0→1. Labels and the
+  // donut total appear only on the final frame so they don't jitter mid-sweep.
+  const sweepT = context?.sweepProgress ?? 1;
+  const sweepEnd = TAU * sweepT;
   const content = drawTitleBlock(surface, tokens, size, pie.title);
   const slices = buildSlices(pie, tokens.color.palette);
   const legendPosition = resolveLegendPosition(pie, content.width, content.height);
@@ -234,9 +238,11 @@ export function drawPie(
   if (sketch) {
     const pen = new RoughPen(ctx, sketch);
     for (const slice of slices) {
+      const end = Math.min(slice.endAngle, sweepEnd);
+      if (end <= slice.startAngle) continue;
       const alpha = sliceAlpha(slice);
       if (alpha !== 1) ctx.globalAlpha = alpha;
-      pen.wedge(cx, cy, innerRadius, outerRadius, slice.startAngle, slice.endAngle, {
+      pen.wedge(cx, cy, innerRadius, outerRadius, slice.startAngle, end, {
         fill: slice.color,
         stroke: separator,
       });
@@ -245,11 +251,13 @@ export function drawPie(
     ctx.restore();
   } else {
     for (const slice of slices) {
+      const end = Math.min(slice.endAngle, sweepEnd);
+      if (end <= slice.startAngle) continue;
       const wedge = arc({
         innerRadius,
         outerRadius,
         startAngle: slice.startAngle,
-        endAngle: slice.endAngle,
+        endAngle: end,
       });
       ctx.beginPath();
       wedge(ctx, cx, cy);
@@ -263,7 +271,7 @@ export function drawPie(
     ctx.restore();
   }
 
-  if (labelPlan && labelCfg) {
+  if (sweepT >= 1 && labelPlan && labelCfg) {
     ctx.save();
     ctx.lineWidth = 1;
     ctx.lineJoin = 'round';
@@ -310,7 +318,7 @@ export function drawPie(
     }
   }
 
-  if (innerRadius >= 34) {
+  if (sweepT >= 1 && innerRadius >= 34) {
     addOverlayText(surface, tokens, {
       left: cx,
       top: cy - tokens.font.size.small - 2,

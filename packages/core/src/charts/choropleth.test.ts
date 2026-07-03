@@ -6,14 +6,16 @@ import type { ChoroplethSpec, GeoFeatureCollection } from '../spec/types';
 import { validateSpec } from '../spec/validate';
 import { resolveTheme } from '../theme';
 import { drawChoropleth } from './choropleth';
+import type { RenderContext } from './index';
 
 beforeAll(() => {
   HTMLCanvasElement.prototype.getContext = (() =>
     null) as typeof HTMLCanvasElement.prototype.getContext;
 });
 
-function fakeContext(): { ctx: CanvasRenderingContext2D; calls: () => number } {
+function fakeContext(): { ctx: CanvasRenderingContext2D; calls: () => number; alphas: number[] } {
   let count = 0;
+  const alphas: number[] = [];
   const grad = { addColorStop() {} };
   const data: Record<string, unknown> = {
     canvas: { width: 640, height: 400 },
@@ -31,11 +33,13 @@ function fakeContext(): { ctx: CanvasRenderingContext2D; calls: () => number } {
         return undefined;
       };
     },
-    set() {
+    set(t, prop: string, value) {
+      if (prop === 'globalAlpha') alphas.push(value as number);
+      t[prop] = value;
       return true;
     },
   }) as unknown as CanvasRenderingContext2D;
-  return { ctx, calls: () => count };
+  return { ctx, calls: () => count, alphas };
 }
 
 const geo: GeoFeatureCollection = {
@@ -93,16 +97,16 @@ const choroSpec = (): ChoroplethSpec => ({
   },
 });
 
-function draw(spec: ChoroplethSpec) {
-  const { ctx, calls } = fakeContext();
+function draw(spec: ChoroplethSpec, context?: RenderContext) {
+  const { ctx, calls, alphas } = fakeContext();
   const surface = {
     marks: { ctx },
     overlay: document.createElement('div'),
     width: 640,
     height: 400,
   } as unknown as Surface;
-  const interaction = drawChoropleth(surface, spec, resolveTheme('light'), { width: 640, height: 400 });
-  return { interaction, calls };
+  const interaction = drawChoropleth(surface, spec, resolveTheme('light'), { width: 640, height: 400 }, context);
+  return { interaction, calls, alphas };
 }
 
 function findFeature(
@@ -138,5 +142,14 @@ describe('choropleth explicit featureId joins', () => {
     expect(missingFips?.content.rows[0].value).toBe('no data');
     expect(missingFips?.content.rows[0].swatch).toBe(noDataFill);
     expect(missingFips?.content.rows[0].value).not.toBe('99');
+  });
+
+  it('dims non-matching regions under emphasis', () => {
+    const { alphas } = draw(choroSpec(), {
+      emphasis: { match: (row) => row.code === '001', dim: 0.3 },
+    });
+
+    expect(alphas).toContain(0.3);
+    expect(alphas).toContain(1);
   });
 });

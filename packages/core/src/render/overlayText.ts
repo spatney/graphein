@@ -112,15 +112,25 @@ export function overlayTextToCanvasCmd(o: OverlayTextOpts, font: string): Canvas
           return m ? (parseFloat(m[1]) * Math.PI) / 180 : undefined;
         })();
 
+  // A leading `translateX(-100%)`/`translateX(-50%)` (or the x-component of a
+  // 2-axis `translate(-100%,…)`/`translate(-50%,…)`) shifts the whole box left
+  // by that fraction of its width before painting.
+  const shiftX100 = t.includes('translateX(-100%)') || t.includes('translate(-100%');
+  const shiftX50 = t.includes('translateX(-50%)') || t.includes('translate(-50%');
+
   let align: CanvasTextAlign = 'left';
   let x = o.left;
   const y = o.top;
   if (o.width != null) {
     align = o.align ?? 'left';
     x = align === 'right' ? o.left + o.width : align === 'center' ? o.left + o.width / 2 : o.left;
-  } else if (t.includes('translateX(-100%)')) {
+    // Mirror the box translate: the DOM applies it after alignment, so a
+    // width-sized box anchored right and translated -100% ends at `o.left`.
+    if (shiftX100) x -= o.width;
+    else if (shiftX50) x -= o.width / 2;
+  } else if (shiftX100) {
     align = 'right';
-  } else if (t.includes('translateX(-50%)') || t.includes('translate(-50%')) {
+  } else if (shiftX50) {
     align = 'center';
   }
 

@@ -248,4 +248,33 @@ describe('drawBar', () => {
     // Both bars share the same bottom baseline.
     expect(Math.abs(r[0].y1 - r[1].y1)).toBeLessThan(1.5);
   });
+
+  it('grows bars out of the value baseline as entranceProgress climbs', () => {
+    const full = capturingSurface();
+    drawBar(full.surface, modelFor(singleSpec()));
+    const fullRects = full.rects();
+
+    const half = capturingSurface();
+    const halfModel = modelFor(singleSpec());
+    halfModel.entranceProgress = 0.5;
+    drawBar(half.surface, halfModel);
+    const halfRects = half.rects();
+
+    expect(halfRects.length).toBe(fullRects.length);
+    for (let i = 0; i < fullRects.length; i++) {
+      const fullH = fullRects[i].y1 - fullRects[i].y0;
+      const halfH = halfRects[i].y1 - halfRects[i].y0;
+      // Half progress → roughly half height, anchored at the same bottom baseline.
+      expect(halfH).toBeCloseTo(fullH / 2, 0);
+      expect(halfRects[i].y1).toBeCloseTo(fullRects[i].y1, 0);
+    }
+  });
+
+  it('draws no bar marks at entranceProgress 0', () => {
+    const { surface, methodCalls } = makeSurface();
+    const model = modelFor(singleSpec());
+    model.entranceProgress = 0;
+    drawBar(surface, model);
+    expect(methodCalls('fill')).toBe(0);
+  });
 });

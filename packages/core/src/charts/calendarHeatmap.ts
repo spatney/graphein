@@ -12,6 +12,7 @@ import { accessor, toDate, toNumber } from '../util/data';
 import type { InteractionModel } from '../interaction/types';
 import type { RenderContext } from './index';
 import { addOverlayText, CHROME_PAD, drawTitleBlock } from './chrome';
+import { rowAlpha } from './emphasis';
 
 const DAY_MS = 86_400_000;
 const GAP = 2;
@@ -23,6 +24,7 @@ export interface CalendarDayValue {
   isoDate: string;
   date: Date;
   value: number;
+  row?: Datum;
 }
 
 export interface CalendarGridCell {
@@ -31,6 +33,7 @@ export interface CalendarGridCell {
   week: number;
   weekday: number;
   value?: number;
+  row?: Datum;
   present: boolean;
 }
 
@@ -99,7 +102,7 @@ function normalizeDays(days: ReadonlyMap<string, number> | readonly CalendarDayV
   if (Array.isArray(days)) {
     return days
       .filter((d) => Number.isFinite(d.value))
-      .map((d) => ({ isoDate: isoDay(d.date), date: startOfLocalDay(d.date), value: d.value }));
+      .map((d) => ({ isoDate: isoDay(d.date), date: startOfLocalDay(d.date), value: d.value, row: d.row }));
   }
   const out: CalendarDayValue[] = [];
   const dayMap = days as ReadonlyMap<string, number>;
@@ -123,20 +126,21 @@ export function buildCalendarGrid(days: ReadonlyMap<string, number> | readonly C
   const start = addDays(minDay, -minDay.getDay());
   const end = addDays(maxDay, 6 - maxDay.getDay());
   const weeks = Math.floor(diffDays(end, start) / 7) + 1;
-  const byValue = new Map(values.map((d) => [d.isoDate, d.value]));
+  const byValue = new Map(values.map((d) => [d.isoDate, { value: d.value, row: d.row }]));
   const cells: CalendarGridCell[] = [];
   const byIsoDate = new Map<string, CalendarGridCell>();
 
   for (let d = start; diffDays(end, d) >= 0; d = addDays(d, 1)) {
     const isoDate = isoDay(d);
-    const value = byValue.get(isoDate);
+    const dayValue = byValue.get(isoDate);
     const cell: CalendarGridCell = {
       isoDate,
       date: d,
       week: Math.floor(diffDays(d, start) / 7),
       weekday: d.getDay(),
-      value,
-      present: value !== undefined,
+      value: dayValue?.value,
+      row: dayValue?.row,
+      present: dayValue !== undefined,
     };
     cells.push(cell);
     byIsoDate.set(isoDate, cell);
@@ -148,7 +152,7 @@ export function buildCalendarGrid(days: ReadonlyMap<string, number> | readonly C
 function collectDays(spec: CalendarHeatmapSpec): CalendarDayValue[] {
   const readDate = accessor(spec.encoding.date.field);
   const readColor = accessor(spec.encoding.color.field);
-  const totals = new Map<string, { date: Date; value: number }>();
+  const totals = new Map<string, { date: Date; value: number; row: Datum }>();
 
   for (const row of spec.data ?? []) {
     const date = toDate(readDate(row as Datum));
@@ -158,10 +162,10 @@ function collectDays(spec: CalendarHeatmapSpec): CalendarDayValue[] {
     const isoDate = isoDay(day);
     const current = totals.get(isoDate);
     if (current) current.value += value;
-    else totals.set(isoDate, { date: day, value });
+    else totals.set(isoDate, { date: day, value, row: row as Datum });
   }
 
-  return [...totals.entries()].map(([isoDate, { date, value }]) => ({ isoDate, date, value }));
+  return [...totals.entries()].map(([isoDate, { date, value, row }]) => ({ isoDate, date, value, row }));
 }
 
 function monthAnchors(grid: CalendarGrid): { label: string; week: number }[] {
@@ -192,9 +196,10 @@ export function drawCalendarHeatmap(
   size: Size,
   context?: RenderContext,
 ): InteractionModel | void {
-  void context;
   const cal = spec as CalendarHeatmapSpec;
   const ctx = surface.marks.ctx;
+  const emphasis = context?.emphasis ?? null;
+  const dateField = cal.encoding.date.field;
   const content = drawTitleBlock(surface, tokens, size, cal.title);
   const days = collectDays(cal);
   const grid = buildCalendarGrid(days);
@@ -240,6 +245,7 @@ export function drawCalendarHeatmap(
     const fill = c.present && c.value !== undefined ? rgbaToCss(cscale.map(c.value)) : tokens.color.surface;
     laidOut.set(c.isoDate, { ...c, x, y, size: cell, fill });
 
+    ctx.globalAlpha = c.present ? rowAlpha(emphasis, c.row ?? { [dateField]: c.isoDate }) : 1;
     if (pen) {
       pen.rect(x, y, cell, cell, {
         fill,
@@ -253,6 +259,7 @@ export function drawCalendarHeatmap(
       ctx.lineWidth = 1;
       ctx.strokeRect(x + 0.5, y + 0.5, Math.max(0, cell - 1), Math.max(0, cell - 1));
     }
+    ctx.globalAlpha = 1;
   }
   ctx.restore();
 

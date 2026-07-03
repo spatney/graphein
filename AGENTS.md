@@ -61,13 +61,13 @@ const chart = render('#app', spec);
 | Flows between nodes | `sankey` | `source`, `target`, `value` |
 | Values over map regions | `choropleth` | `key`, `color` (+ top-level `geo`) |
 | Hierarchical part-to-whole | `treemap` | `category`, `value` (+ `group?`, `color?`) |
-| Single value vs. a scale | `gauge` | `value`, `max` (+ `target?`, `bands?`) |
+| Single value vs. a scale | `gauge` | `value`, `max` (+ `target?`, `compare?`, `bands?`, `legend?`) |
 | KPI vs. target (compact) | `bullet` | `value` (+ `target?`, `ranges?`) |
 | Daily values over a year | `calendarHeatmap` | `date`, `color` |
 | Running total / bridge | `waterfall` | `stage`, `value` (signed deltas) |
 | Before / after across series | `slope` | `x`, `y`, `series` |
 | Gap between two groups | `dumbbell` | `category`, `value`, `group` |
-| Headline metric | `kpi` | `value` (+ `delta`, `sparkline`) |
+| Single number → headline scorecard | `kpi` | `value` (+ `label`, `delta`, `sparkline`, `comparisons`) |
 | Tabular detail | `table` | `columns` (+ optional totals, groups, conditional bars/icons/rules) |
 | Pivot / cross-tab | `matrix` | `rows`, `columns`, `values` (+ optional `showAs` percentages) |
 | Slice/filter a field | `dropdown` · `list` · `search` · `range` · `dateRange` | `field` (+ `param?`) |

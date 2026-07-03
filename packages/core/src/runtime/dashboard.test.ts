@@ -171,6 +171,18 @@ describe('renderDashboard', () => {
     expect(c.children).toHaveLength(0);
   });
 
+  it('injects scoped dashboard styles and marks view cells', () => {
+    const c = mount();
+    const d = renderDashboard(c, dashboard());
+    const style = c.querySelector('.graphein-dashboard > style[data-graphein-dashboard-style]');
+    expect(style?.textContent).toContain('.graphein-dashboard .graphein-dashboard-cell:focus-visible');
+    expect(style?.textContent).toContain('outline: 2px solid #0d9488');
+    const cells = c.querySelectorAll('[data-view-id]');
+    expect(cells).toHaveLength(3);
+    expect([...cells].every((cell) => cell.classList.contains('graphein-dashboard-cell'))).toBe(true);
+    d.destroy();
+  });
+
   it('shares dashboard selections, notifies listeners, and cross-filters chart rows', () => {
     const d = renderDashboard(mount(), dashboard());
     const chart = d.views.find((v) => v.report().type === 'bar')!;
@@ -199,6 +211,35 @@ describe('renderDashboard', () => {
     // Source keeps all four marks (dimmed, not hidden) — it does not filter itself.
     expect(bar.report().markCount).toBe(4);
     d.clearSelection('__sel__trend');
+    d.destroy();
+  });
+
+  it('toggles the source affordance for the active publishing view', () => {
+    const c = mount();
+    const d = renderDashboard(
+      c,
+      dashboard({
+        layout: { sections: [{ views: ['trend', 'peer'], cols: 6, rowHeight: 70 }] },
+        views: [
+          {
+            id: 'trend',
+            spec: { type: 'bar', encoding: { x: { field: 'month' }, y: { field: 'sales' } } },
+          },
+          {
+            id: 'peer',
+            spec: { type: 'bar', encoding: { x: { field: 'month' }, y: { field: 'sales' } } },
+          },
+        ],
+      }),
+    );
+    const source = c.querySelector('[data-view-id="trend"]')!;
+    const peer = c.querySelector('[data-view-id="peer"]')!;
+    expect(source.classList.contains('is-source')).toBe(false);
+    d.setSelection('__sel__trend', { kind: 'point', fields: ['month'], tuples: [['Jan']] });
+    expect(source.classList.contains('is-source')).toBe(true);
+    expect(peer.classList.contains('is-source')).toBe(false);
+    d.clearSelection('__sel__trend');
+    expect(source.classList.contains('is-source')).toBe(false);
     d.destroy();
   });
 

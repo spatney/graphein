@@ -59,6 +59,31 @@ describe('validateSpec — gauge', () => {
   it('requires value', () => {
     expect(errPaths({ type: 'gauge', max: 100 } as unknown as ChartSpec)).toContain('value');
   });
+
+  it('accepts compare, legend, and label overrides', () => {
+    expect(
+      validateSpec({
+        type: 'gauge',
+        value: 0.63,
+        max: 1,
+        compare: 0.58,
+        legend: true,
+        valueLabel: 'Actual',
+        compareLabel: 'Prior period',
+        trackLabel: 'Target',
+      }).errors,
+    ).toEqual([]);
+  });
+
+  it('rejects a non-boolean legend', () => {
+    expect(errPaths({ type: 'gauge', value: 1, max: 2, legend: 'yes' } as unknown as ChartSpec)).toContain('legend');
+  });
+
+  it('rejects a malformed compare value', () => {
+    expect(errPaths({ type: 'gauge', value: 1, max: 2, compare: {} } as unknown as ChartSpec)).toContain(
+      'compare.field',
+    );
+  });
 });
 
 describe('drawGauge — smoke', () => {
@@ -90,5 +115,49 @@ describe('drawGauge — smoke', () => {
 
     expect(model).toBeTruthy();
     expect(model?.hitTest(300, 190)).not.toBeNull();
+  });
+
+  it('sweeps the readout from min toward the value (sweepProgress)', () => {
+    const { ctx } = fakeContext();
+    const surface = makeSurface(ctx);
+    const spec: GaugeSpec = { type: 'gauge', value: 80, max: 100, format: ',.0f' };
+
+    drawGauge(surface, spec, resolveTheme('light'), { width: 600, height: 400 }, { sweepProgress: 0.5 });
+
+    // value 80 from min 0 at half progress → readout shows 40.
+    expect(surface.overlay.textContent ?? '').toContain('40');
+  });
+
+  it('draws a comparison arc and a legend naming the arcs', () => {
+    const { ctx } = fakeContext();
+    const surface = makeSurface(ctx);
+    const spec: GaugeSpec = {
+      type: 'gauge',
+      value: 0.63,
+      compare: 0.58,
+      max: 1,
+      format: '.0%',
+      label: 'Percent to target',
+      valueLabel: 'Actual',
+      compareLabel: 'Prior period',
+      trackLabel: 'Target',
+    };
+
+    drawGauge(surface, spec, resolveTheme('light'), { width: 600, height: 360 });
+
+    const text = surface.overlay.textContent ?? '';
+    expect(text).toContain('63%');
+    expect(text).toContain('Actual');
+    expect(text).toContain('Prior period');
+    expect(text).toContain('Target');
+  });
+
+  it('omits the legend by default when there is no comparison', () => {
+    const { ctx } = fakeContext();
+    const surface = makeSurface(ctx);
+
+    drawGauge(surface, { type: 'gauge', value: 42, max: 100 }, resolveTheme('light'), { width: 600, height: 360 });
+
+    expect(surface.overlay.textContent ?? '').not.toContain('Actual');
   });
 });

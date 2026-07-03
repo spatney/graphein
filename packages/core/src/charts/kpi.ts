@@ -1,48 +1,57 @@
+/**
+ * KPI — the value tile, and the only single-number visual. It spans the full
+ * range from a bare "card" (one big centered number + optional caption) to a
+ * full scorecard: add a `delta` for an ▲/▼ indicator, a `sparkline` for an
+ * inline trend (with min/max/last markers), and `comparisons` for a stack of
+ * `BU ▼ -2% : -268` rows beneath a divider. It also honours a horizontal
+ * `align`, a `label` placed `above`/`below`, a `unit` suffix, and a value
+ * `color`.
+ *
+ * Two render paths share one geometry: a crisp HTML overlay in the browser and
+ * a headless canvas painter for PNG/report output; both honour `framed`
+ * (dashboard cell) and `sketch` (hand-drawn).
+ */
+
 import { formatNumber, formatValue } from '../format';
-import { aggregateValues } from '../pivot';
+import { resolveValueRef } from '../pivot';
 import type { Surface } from '../render/surface';
 import { getDevicePixelRatio } from '../render/env';
 import { RoughPen } from '../rough';
 import { resolveSketch, type ResolvedSketch } from '../spec/sketch';
-import type { ChartSpec, KpiSpec, ValueRef } from '../spec/types';
+import type { ChartSpec, KpiComparison, KpiSpec, ValueRef } from '../spec/types';
 import type { ThemeTokens } from '../theme';
 import type { Datum, Point, Rect, Size } from '../types';
 import { accessor, toNumber } from '../util/data';
 import { CHROME_PAD, drawTitleBlock } from './chrome';
 import { fontString } from '../render/text';
 import { paintCanvasText } from '../render/overlayText';
-import { roundedRect } from '../shape';
 import type { RenderContext } from './index';
 
 const SVG_NS = 'http://www.w3.org/2000/svg';
 
-/** A wobbly, asymmetric border-radius that reads as a hand-drawn card outline. */
-const SKETCH_BORDER_RADIUS = '255px 15px 225px 15px / 15px 225px 15px 255px';
-
 function clamp(value: number, min: number, max: number): number {
   return Math.max(min, Math.min(max, value));
-}
-
-function resolveValue(ref: ValueRef | undefined, data: readonly Datum[]): number | null {
-  if (ref == null) return null;
-  if (typeof ref === 'number') return Number.isFinite(ref) ? ref : null;
-  const read = accessor(ref.field);
-  return aggregateValues(
-    data.map((d) => read(d)),
-    ref.aggregate ?? 'sum',
-  );
 }
 
 function valueField(ref: ValueRef): string | null {
   return typeof ref === 'number' ? null : ref.field;
 }
 
+/** Signed, formatted delta for the primary indicator (always shows +/-). */
 export function formatDelta(delta: number, specFormat?: string): string {
   const sign = delta >= 0 ? '+' : '-';
   const abs = Math.abs(delta);
   if (specFormat) return sign + formatValue(abs, specFormat);
   if (abs <= 1) return sign + formatNumber(abs, '.1%');
   return sign + formatNumber(abs, ',.0f');
+}
+
+function flexAlign(align: KpiSpec['align']): string {
+  return align === 'start' ? 'flex-start' : align === 'end' ? 'flex-end' : 'center';
+}
+
+function textAlignOf(align: KpiSpec['align']): CanvasTextAlign {
+  return align === 'start' ? 'left' : align === 'end' ? 'right' : 'center';
 }
 
 function cardRectFor(surface: Surface, tokens: ThemeTokens, size: Size, spec: KpiSpec): Rect {
@@ -55,44 +64,38 @@ function cardRectFor(surface: Surface, tokens: ThemeTokens, size: Size, spec: Kp
   };
 }
 
-function createCard(tokens: ThemeTokens, rect: Rect, hasSparkline: boolean, framed = false): HTMLDivElement {
-  const card = document.createElement('div');
-  const pad = tokens.spacing.lg;
-  const sparkReserve = hasSparkline ? Math.min(44, Math.max(28, rect.height * 0.18)) + tokens.spacing.sm : 0;
-  card.style.position = 'absolute';
-  card.style.left = `${rect.x}px`;
-  card.style.top = `${rect.y}px`;
-  card.style.width = `${rect.width}px`;
-  card.style.height = `${rect.height}px`;
-  card.style.boxSizing = 'border-box';
-  // When framed (e.g. inside a dashboard cell) the host already draws the card,
-  // so render flat to avoid a doubled border/background.
-  card.style.background = framed ? 'transparent' : tokens.color.surface;
-  card.style.border = framed ? 'none' : `1px solid ${tokens.color.border}`;
-  card.style.borderRadius = `${tokens.radius.lg}px`;
-  card.style.padding = framed ? `0 0 ${sparkReserve}px` : `${pad}px ${pad}px ${pad + sparkReserve}px`;
-  card.style.display = 'flex';
-  card.style.flexDirection = 'column';
-  card.style.justifyContent = 'center';
-  card.style.alignItems = 'flex-start';
-  card.style.gap = `${tokens.spacing.sm}px`;
-  card.style.overflow = 'hidden';
-  card.style.pointerEvents = 'none';
-  return card;
+/**
+ * Value font size: as large as the tile comfortably allows, shrinking to fit
+ * long numbers. `unit` widens the effective text; a "rich" tile (delta /
+ * sparkline / comparisons) uses a gentler cap so the number shares the space.
+ */
+function valueFontSize(
+  rect: Rect,
+  contentWidth: number,
+  valueText: string,
+  unit: string | undefined,
+  isRich: boolean,
+): number {
+  const effectiveLen = valueText.length + (unit ? unit.length * 0.5 + 0.4 : 0);
+  const sizeByCard = Math.min(rect.width, rect.height) * (isRich ? 0.17 : 0.28);
+  const sizeByText = contentWidth / Math.max(1, effectiveLen * 0.58);
+  const lo = isRich ? 22 : 26;
+  const hi = isRich ? 52 : 76;
+  return clamp(Math.min(sizeByCard, sizeByText), lo, hi);
 }
 
-function addText(card: HTMLDivElement, text: string, style: Partial<CSSStyleDeclaration>): HTMLDivElement {
-  const el = document.createElement('div');
-  el.textContent = text;
-  Object.assign(el.style, style);
-  card.appendChild(el);
-  return el;
+function unitFontSize(valueSize: number): number {
+  return Math.max(12, valueSize * 0.46);
 }
 
 function sparklineField(spec: KpiSpec): string | null {
   if (!spec.sparkline) return null;
-  if (typeof spec.sparkline === 'object') return spec.sparkline.field;
+  if (typeof spec.sparkline === 'object') return spec.sparkline.field ?? valueField(spec.value);
   return valueField(spec.value);
+}
+
+function sparklineMarkers(spec: KpiSpec): boolean {
+  return typeof spec.sparkline === 'object' ? spec.sparkline.markers !== false : true;
 }
 
 function sparklineValues(data: readonly Datum[], field: string): number[] {
@@ -105,11 +108,239 @@ function sparklineValues(data: readonly Datum[], field: string): number[] {
   return values;
 }
 
+/** The resolved sparkline series for a KPI spec (empty when it has no sparkline). */
+export function kpiSparklineSeries(spec: KpiSpec, data: readonly Datum[]): number[] {
+  const field = sparklineField(spec);
+  return field ? sparklineValues(data, field) : [];
+}
+
+/**
+ * Interpolate the sparkline toward its final shape for the count-up animation so
+ * the trend line *morphs* into place instead of snapping (or wiping, which reads
+ * as distracting). On a data update the previous series (`from`) is known, so we
+ * tween point-by-point from the old shape to the new one; on entrance (or when the
+ * length changes) we unfold from a flat baseline at the first point. A static or
+ * headless draw (no `progress`) returns the final series unchanged.
+ */
+function morphSparkline(to: number[], from: number[] | undefined, progress: number | undefined): number[] {
+  if (progress == null || progress >= 1 || to.length === 0) return to;
+  const t = progress;
+  if (from && from.length === to.length) return to.map((v, i) => from[i] + (v - from[i]) * t);
+  const base = to[0];
+  return to.map((v) => base + (v - base) * t);
+}
+
+/** A resolved comparison row: caption + colored `▲ 2% : 295` text. */
+interface ResolvedComparison {
+  label: string;
+  text: string;
+  positive: boolean;
+}
+
+function resolveComparison(
+  cmp: KpiComparison,
+  data: readonly Datum[],
+  parentFormat: string | undefined,
+): ResolvedComparison | null {
+  const delta = resolveValueRef(cmp.delta, data);
+  if (delta == null) return null;
+  const rawPositive = delta >= 0;
+  const tri = rawPositive ? '▲' : '▼';
+  let text = `${tri} ${formatValue(delta, cmp.format ?? '.0%')}`;
+  if (cmp.amount !== undefined) {
+    const amount = resolveValueRef(cmp.amount, data);
+    if (amount != null) text += ` : ${formatValue(amount, cmp.amountFormat ?? parentFormat ?? ',.0f')}`;
+  }
+  return { label: cmp.label, text, positive: cmp.invert ? !rawPositive : rawPositive };
+}
+
+// --- Shared geometry -------------------------------------------------------
+
+interface KpiGeometry {
+  left: number;
+  contentWidth: number;
+  labelSize: number;
+  labelY: number; // top; -1 when absent
+  valueY: number; // top of the value line
+  valueH: number;
+  deltaSize: number;
+  deltaY: number; // top; -1 when absent
+  spark: Rect | null;
+  compSize: number;
+  compRowH: number;
+  dividerY: number; // -1 when absent
+  compStartY: number; // top of the first comparison row; -1 when absent
+}
+
+interface LayoutFlags {
+  hasLabel: boolean;
+  labelAbove: boolean;
+  hasDelta: boolean;
+  hasSparkline: boolean;
+  compCount: number;
+  valueSize: number;
+}
+
+/** Compute absolute (rect-origin) positions for every row of the tile. */
+function layoutKpi(rect: Rect, tokens: ThemeTokens, framed: boolean, f: LayoutFlags): KpiGeometry {
+  const font = tokens.font;
+  const pad = framed ? 0 : tokens.spacing.lg;
+  const left = rect.x + pad;
+  const contentWidth = Math.max(1, rect.width - pad * 2);
+  const availTop = rect.y + pad;
+  const availH = Math.max(0, rect.height - pad * 2);
+
+  const labelSize = Math.round(clamp(f.valueSize * 0.4, font.size.small, font.size.title));
+  const labelH = f.hasLabel ? Math.round(labelSize * 1.35) : 0;
+  const valueH = Math.round(f.valueSize * 1.06);
+  const deltaSize = font.size.large;
+  const deltaH = f.hasDelta ? Math.round(deltaSize * 1.5) : 0;
+  const compSize = font.size.large;
+  const compRowH = Math.round(compSize * 1.55);
+
+  const gapLabel = Math.round(labelSize * 0.25);
+  const gapDelta = f.hasDelta ? tokens.spacing.xs : 0;
+  const gapSpark = tokens.spacing.sm;
+  const dividerPad = tokens.spacing.sm;
+
+  const headerH =
+    (f.hasLabel && f.labelAbove ? labelH + gapLabel : 0) +
+    valueH +
+    (f.hasLabel && !f.labelAbove ? gapLabel + labelH : 0) +
+    (f.hasDelta ? gapDelta + deltaH : 0);
+  const footerH = f.compCount > 0 ? dividerPad + 1 + dividerPad + f.compCount * compRowH : 0;
+
+  let headerTop: number;
+  let footerTop: number;
+  let spark: Rect | null = null;
+
+  if (f.hasSparkline) {
+    headerTop = availTop;
+    footerTop = availTop + availH - footerH;
+    const sparkTop = headerTop + headerH + gapSpark;
+    const sparkBottom = footerTop - (footerH > 0 ? gapSpark : 0);
+    spark = { x: left, y: sparkTop, width: contentWidth, height: Math.max(24, sparkBottom - sparkTop) };
+  } else {
+    const groupH = headerH + (footerH > 0 ? tokens.spacing.md + footerH : 0);
+    headerTop = availTop + Math.max(0, (availH - groupH) / 2);
+    footerTop = headerTop + headerH + (footerH > 0 ? tokens.spacing.md : 0);
+  }
+
+  let y = headerTop;
+  let labelY = -1;
+  if (f.hasLabel && f.labelAbove) {
+    labelY = y;
+    y += labelH + gapLabel;
+  }
+  const valueY = y;
+  y += valueH;
+  if (f.hasLabel && !f.labelAbove) {
+    y += gapLabel;
+    labelY = y;
+    y += labelH;
+  }
+  let deltaY = -1;
+  if (f.hasDelta) {
+    y += gapDelta;
+    deltaY = y;
+  }
+
+  let dividerY = -1;
+  let compStartY = -1;
+  if (f.compCount > 0) {
+    dividerY = footerTop + dividerPad;
+    compStartY = dividerY + 1 + dividerPad;
+  }
+
+  return {
+    left,
+    contentWidth,
+    labelSize,
+    labelY,
+    valueY,
+    valueH,
+    deltaSize,
+    deltaY,
+    spark,
+    compSize,
+    compRowH,
+    dividerY,
+    compStartY,
+  };
+}
+
+// --- Sparkline markers -----------------------------------------------------
+
+interface SparkMarker {
+  x: number;
+  y: number;
+  r: number;
+  fill?: string;
+  stroke?: string;
+  strokeWidth?: number;
+}
+
+/** min → red dot, max → green dot, last → hollow ring (colored if it is the extreme). */
+function sparkMarkers(
+  values: readonly number[],
+  xAt: (i: number) => number,
+  yAt: (v: number) => number,
+  r: number,
+  tokens: ThemeTokens,
+): SparkMarker[] {
+  const n = values.length;
+  if (n < 2) return [];
+  let minIdx = 0;
+  let maxIdx = 0;
+  for (let i = 1; i < n; i++) {
+    if ((values[i] as number) < (values[minIdx] as number)) minIdx = i;
+    if ((values[i] as number) > (values[maxIdx] as number)) maxIdx = i;
+  }
+  const lastIdx = n - 1;
+  const out: SparkMarker[] = [];
+  if (maxIdx !== lastIdx) out.push({ x: xAt(maxIdx), y: yAt(values[maxIdx] as number), r, fill: tokens.color.positive });
+  if (minIdx !== lastIdx) out.push({ x: xAt(minIdx), y: yAt(values[minIdx] as number), r, fill: tokens.color.negative });
+  const lastStroke =
+    lastIdx === maxIdx ? tokens.color.positive : lastIdx === minIdx ? tokens.color.negative : tokens.color.text;
+  out.push({
+    x: xAt(lastIdx),
+    y: yAt(values[lastIdx] as number),
+    r,
+    fill: tokens.color.surface,
+    stroke: lastStroke,
+    strokeWidth: 1.75,
+  });
+  return out;
+}
+
+/** Shared normalized mapping for a sparkline within a (width × height) box. */
+function sparkScales(
+  values: readonly number[],
+  width: number,
+  height: number,
+  markers: boolean,
+): { xAt: (i: number) => number; yAt: (v: number) => number; r: number } {
+  const n = values.length;
+  const r = clamp(Math.min(height, 40) * 0.12, 2.5, 4);
+  const padX = markers ? r + 1 : 1.75;
+  const padY = markers ? r + 1 : 1.75;
+  const innerW = Math.max(1, width - padX * 2);
+  const innerH = Math.max(1, height - padY * 2);
+  const min = Math.min(...values);
+  const max = Math.max(...values);
+  const span = max - min;
+  const xAt = (i: number): number => (n === 1 ? width / 2 : padX + (i / (n - 1)) * innerW);
+  const yAt = (v: number): number => padY + (1 - (span === 0 ? 0.5 : (v - min) / span)) * innerH;
+  return { xAt, yAt, r };
+}
+
+/** Inline SVG sparkline (soft gradient area + neutral line + colored markers). */
 function buildSparkline(
   tokens: ThemeTokens,
   width: number,
   height: number,
   values: readonly number[],
+  markers: boolean,
 ): SVGSVGElement | null {
   if (values.length === 0 || width <= 0 || height <= 0) return null;
 
@@ -117,38 +348,27 @@ function buildSparkline(
   svg.setAttribute('width', String(width));
   svg.setAttribute('height', String(height));
   svg.setAttribute('viewBox', `0 0 ${width} ${height}`);
-  svg.setAttribute('preserveAspectRatio', 'none');
   svg.style.display = 'block';
   svg.style.overflow = 'visible';
 
   const stroke = 1.75;
-  const pad = stroke;
-  const innerH = Math.max(1, height - pad * 2);
+  const line = tokens.color.textMuted;
+  const { xAt, yAt, r } = sparkScales(values, width, height, markers);
   const n = values.length;
-  const min = Math.min(...values);
-  const max = Math.max(...values);
-  const span = max - min;
-  const xAt = (i: number): number => (n === 1 ? width / 2 : (i / (n - 1)) * width);
-  const yAt = (v: number): number => {
-    const t = span === 0 ? 0.5 : (v - min) / span;
-    return pad + (1 - t) * innerH;
-  };
 
   if (n === 1) {
     const dot = document.createElementNS(SVG_NS, 'circle');
     dot.setAttribute('cx', String(width / 2));
     dot.setAttribute('cy', String(yAt(values[0] as number)));
-    dot.setAttribute('r', '2.25');
+    dot.setAttribute('r', '2.5');
     dot.setAttribute('fill', tokens.color.accent);
     svg.appendChild(dot);
     return svg;
   }
 
   let lineD = '';
-  for (let i = 0; i < n; i++) {
-    lineD += `${i === 0 ? 'M' : 'L'}${xAt(i).toFixed(2)} ${yAt(values[i] as number).toFixed(2)}`;
-  }
-  const areaD = `${lineD}L${width.toFixed(2)} ${height}L0 ${height}Z`;
+  for (let i = 0; i < n; i++) lineD += `${i === 0 ? 'M' : 'L'}${xAt(i).toFixed(2)} ${yAt(values[i] as number).toFixed(2)}`;
+  const areaD = `${lineD}L${xAt(n - 1).toFixed(2)} ${height}L${xAt(0).toFixed(2)} ${height}Z`;
 
   const gradId = `graphein-spark-${Math.random().toString(36).slice(2, 9)}`;
   const defs = document.createElementNS(SVG_NS, 'defs');
@@ -160,11 +380,11 @@ function buildSparkline(
   grad.setAttribute('y2', '1');
   const stopTop = document.createElementNS(SVG_NS, 'stop');
   stopTop.setAttribute('offset', '0');
-  stopTop.setAttribute('stop-color', tokens.color.accent);
-  stopTop.setAttribute('stop-opacity', '0.24');
+  stopTop.setAttribute('stop-color', line);
+  stopTop.setAttribute('stop-opacity', '0.18');
   const stopBottom = document.createElementNS(SVG_NS, 'stop');
   stopBottom.setAttribute('offset', '1');
-  stopBottom.setAttribute('stop-color', tokens.color.accent);
+  stopBottom.setAttribute('stop-color', line);
   stopBottom.setAttribute('stop-opacity', '0');
   grad.appendChild(stopTop);
   grad.appendChild(stopBottom);
@@ -179,13 +399,52 @@ function buildSparkline(
   const path = document.createElementNS(SVG_NS, 'path');
   path.setAttribute('d', lineD);
   path.setAttribute('fill', 'none');
-  path.setAttribute('stroke', tokens.color.accent);
+  path.setAttribute('stroke', line);
   path.setAttribute('stroke-width', String(stroke));
   path.setAttribute('stroke-linejoin', 'round');
   path.setAttribute('stroke-linecap', 'round');
   svg.appendChild(path);
 
+  if (markers) {
+    for (const m of sparkMarkers(values, xAt, yAt, r, tokens)) {
+      const c = document.createElementNS(SVG_NS, 'circle');
+      c.setAttribute('cx', m.x.toFixed(2));
+      c.setAttribute('cy', m.y.toFixed(2));
+      c.setAttribute('r', String(m.r));
+      c.setAttribute('fill', m.fill ?? 'none');
+      if (m.stroke) {
+        c.setAttribute('stroke', m.stroke);
+        c.setAttribute('stroke-width', String(m.strokeWidth ?? 1.75));
+      }
+      svg.appendChild(c);
+    }
+  }
+
   return svg;
+}
+
+/** Draw the small marker dots/ring onto a 2D context (headless + sketch DOM). */
+function paintSparkMarkers(
+  ctx: CanvasRenderingContext2D,
+  values: readonly number[],
+  xAt: (i: number) => number,
+  yAt: (v: number) => number,
+  r: number,
+  tokens: ThemeTokens,
+): void {
+  for (const m of sparkMarkers(values, xAt, yAt, r, tokens)) {
+    ctx.beginPath();
+    ctx.arc(m.x, m.y, m.r, 0, Math.PI * 2);
+    if (m.fill) {
+      ctx.fillStyle = m.fill;
+      ctx.fill();
+    }
+    if (m.stroke) {
+      ctx.lineWidth = m.strokeWidth ?? 1.75;
+      ctx.strokeStyle = m.stroke;
+      ctx.stroke();
+    }
+  }
 }
 
 /** Hand-drawn sparkline: the same geometry rendered through the rough engine. */
@@ -194,6 +453,7 @@ function buildSparklineCanvas(
   width: number,
   height: number,
   values: readonly number[],
+  markers: boolean,
   sketch: ResolvedSketch,
 ): HTMLCanvasElement | null {
   if (values.length === 0 || width <= 0 || height <= 0) return null;
@@ -209,25 +469,73 @@ function buildSparklineCanvas(
   if (!ctx) return null;
   ctx.scale(dpr, dpr);
 
-  const stroke = 1.75;
-  const pad = stroke;
-  const innerH = Math.max(1, height - pad * 2);
+  const { xAt, yAt, r } = sparkScales(values, width, height, markers);
   const n = values.length;
-  const min = Math.min(...values);
-  const max = Math.max(...values);
-  const span = max - min;
-  const xAt = (i: number): number => (n === 1 ? width / 2 : (i / (n - 1)) * width);
-  const yAt = (v: number): number => pad + (1 - (span === 0 ? 0.5 : (v - min) / span)) * innerH;
-
   const pen = new RoughPen(ctx, sketch);
   if (n === 1) {
     pen.circle(width / 2, yAt(values[0] as number), 2.5, { fill: tokens.color.accent });
     return canvas;
   }
   const points: Point[] = values.map((v, i) => ({ x: xAt(i), y: yAt(v) }));
-  pen.trendStroke(points, { stroke: tokens.color.accent, strokeWidth: stroke });
+  pen.trendStroke(points, { stroke: tokens.color.textMuted, strokeWidth: 1.75 });
+  if (markers) paintSparkMarkers(ctx, values, xAt, yAt, r, tokens);
   return canvas;
 }
+
+/** Stroke a sparkline (line + gradient area + markers) onto the marks context. */
+function paintSparklineCanvas(
+  ctx: CanvasRenderingContext2D,
+  tokens: ThemeTokens,
+  box: Rect,
+  values: readonly number[],
+  markers: boolean,
+): void {
+  if (values.length === 0 || box.width <= 0 || box.height <= 0) return;
+  const { xAt: xAt0, yAt: yAt0, r } = sparkScales(values, box.width, box.height, markers);
+  const xAt = (i: number): number => box.x + xAt0(i);
+  const yAt = (v: number): number => box.y + yAt0(v);
+  const n = values.length;
+  ctx.save();
+  if (n === 1) {
+    ctx.beginPath();
+    ctx.arc(xAt(0), yAt(values[0] as number), 2.5, 0, Math.PI * 2);
+    ctx.fillStyle = tokens.color.accent;
+    ctx.fill();
+    ctx.restore();
+    return;
+  }
+
+  // Soft flat area under the line (the DOM/SVG path uses a true gradient; a flat
+  // low-alpha fill reads the same at sparkline scale).
+  ctx.globalAlpha = 0.16;
+  ctx.beginPath();
+  ctx.moveTo(xAt(0), yAt(values[0] as number));
+  for (let i = 1; i < n; i++) ctx.lineTo(xAt(i), yAt(values[i] as number));
+  ctx.lineTo(xAt(n - 1), box.y + box.height);
+  ctx.lineTo(xAt(0), box.y + box.height);
+  ctx.closePath();
+  ctx.fillStyle = tokens.color.textMuted;
+  ctx.fill();
+  ctx.globalAlpha = 1;
+
+  ctx.beginPath();
+  for (let i = 0; i < n; i++) {
+    const px = xAt(i);
+    const py = yAt(values[i] as number);
+    if (i === 0) ctx.moveTo(px, py);
+    else ctx.lineTo(px, py);
+  }
+  ctx.strokeStyle = tokens.color.textMuted;
+  ctx.lineWidth = 1.75;
+  ctx.lineJoin = 'round';
+  ctx.lineCap = 'round';
+  ctx.stroke();
+
+  if (markers) paintSparkMarkers(ctx, values, xAt, yAt, r, tokens);
+  ctx.restore();
+}
+
+// --- Renderer --------------------------------------------------------------
 
 export function drawKpi(
   surface: Surface,
@@ -237,213 +545,342 @@ export function drawKpi(
   context?: RenderContext,
 ): void {
   const kpi = spec as KpiSpec;
-  if (surface.headless) {
-    drawKpiCanvas(surface, kpi, tokens, size, context);
-    return;
-  }
   const data = kpi.data ?? [];
-  const value = resolveValue(kpi.value, data);
-  const delta = resolveValue(kpi.delta, data);
+  const value = resolveValueRef(kpi.value, data);
+  const delta = resolveValueRef(kpi.delta, data);
   const sparkField = sparklineField(kpi);
   const sparkValues = sparkField ? sparklineValues(data, sparkField) : [];
   const hasSparkline = sparkValues.length > 0;
-  const sketch = resolveSketch(spec);
+  const markers = sparklineMarkers(kpi);
+  const comparisons =
+    kpi.comparisons?.map((c) => resolveComparison(c, data, kpi.format)).filter((c): c is ResolvedComparison => c != null) ??
+    [];
+  const hasDelta = delta != null;
+  const isRich = hasDelta || hasSparkline || comparisons.length > 0;
+
+  const align = kpi.align ?? 'center';
+  const labelAbove = kpi.labelPosition === 'above' || (kpi.labelPosition == null && isRich);
   const framed = context?.framed === true;
   const rect = cardRectFor(surface, tokens, size, kpi);
-  const card = createCard(tokens, rect, hasSparkline, framed);
-  if (sketch) card.style.borderRadius = SKETCH_BORDER_RADIUS;
 
-  if (kpi.label) {
-    addText(card, kpi.label, {
+  // Roll the number from `valueFrom` (0 on entrance, previously-displayed value
+  // on a data update) to `value`. Size the box from the FINAL text so it never
+  // reflows mid-count; only the shown text changes.
+  const progress = context?.valueProgress;
+  const from = context?.valueFrom ?? 0;
+  const displayValue =
+    value != null && progress != null && progress < 1 ? from + (value - from) * progress : value;
+  // Morph the trend line toward its final shape in step with the count-up (see
+  // morphSparkline): a smooth shape tween on data update, an unfold on entrance.
+  const displaySparkValues = morphSparkline(sparkValues, context?.sparklineFrom, progress);
+  const valueText = value == null ? '—' : formatValue(value, kpi.format);
+  const displayText = displayValue == null ? '—' : formatValue(displayValue, kpi.format);
+  const fromText =
+    context?.valueFrom != null && value != null ? formatValue(context.valueFrom, kpi.format) : valueText;
+  const sizingText = fromText.length > valueText.length ? fromText : valueText;
+
+  const pad = framed ? 0 : tokens.spacing.lg;
+  const contentWidth = Math.max(1, rect.width - pad * 2);
+  const valueSize = valueFontSize(rect, contentWidth, sizingText, kpi.unit, isRich);
+
+  const geom = layoutKpi(rect, tokens, framed, {
+    hasLabel: !!kpi.label,
+    labelAbove,
+    hasDelta,
+    hasSparkline,
+    compCount: comparisons.length,
+    valueSize,
+  });
+
+  const sketch = resolveSketch(spec);
+
+  if (surface.headless) {
+    drawKpiCanvas(surface, kpi, tokens, {
+      align,
+      valueSize,
+      displayText,
+      delta,
+      comparisons,
+      sparkValues: displaySparkValues,
+      markers,
+      geom,
+    });
+    return;
+  }
+
+  const card = document.createElement('div');
+  card.style.position = 'absolute';
+  card.style.left = `${rect.x}px`;
+  card.style.top = `${rect.y}px`;
+  card.style.width = `${rect.width}px`;
+  card.style.height = `${rect.height}px`;
+  card.style.boxSizing = 'border-box';
+  // No self-drawn background/border: the KPI renders transparently onto the
+  // surface like every other visual, so the container (or dashboard cell) owns
+  // any card chrome and the tile stays visually consistent.
+  card.style.overflow = 'hidden';
+  card.style.pointerEvents = 'none';
+
+  const ox = rect.x;
+  const oy = rect.y;
+  const addAt = (el: HTMLElement, left: number, top: number, width: number): void => {
+    el.style.position = 'absolute';
+    el.style.left = `${left - ox}px`;
+    el.style.top = `${top - oy}px`;
+    el.style.width = `${width}px`;
+    card.appendChild(el);
+  };
+
+  if (kpi.label && geom.labelY >= 0) {
+    const el = document.createElement('div');
+    el.textContent = kpi.label;
+    Object.assign(el.style, {
       color: tokens.color.textMuted,
       fontFamily: tokens.font.family,
-      fontSize: `${tokens.font.size.base}px`,
+      fontSize: `${geom.labelSize}px`,
       fontWeight: String(tokens.font.weight.medium),
-      letterSpacing: '0.04em',
       lineHeight: '1.25',
-      textTransform: 'uppercase',
-      maxWidth: '100%',
+      textAlign: align === 'start' ? 'left' : align === 'end' ? 'right' : 'center',
       overflow: 'hidden',
       textOverflow: 'ellipsis',
       whiteSpace: 'nowrap',
-    });
+    } as Partial<CSSStyleDeclaration>);
+    addAt(el, geom.left, geom.labelY, geom.contentWidth);
   }
 
-  const valueText = value == null ? '—' : formatValue(value, kpi.format);
-  const contentWidth = Math.max(1, rect.width - tokens.spacing.lg * 2);
-  const sizeByCard = Math.min(rect.width, rect.height) * 0.22;
-  const sizeByText = contentWidth / Math.max(1, valueText.length * 0.58);
-  const valueSize = clamp(Math.min(sizeByCard, sizeByText), 28, 64);
-  addText(card, valueText, {
-    color: tokens.color.text,
+  const valueWrap = document.createElement('div');
+  valueWrap.style.display = 'flex';
+  valueWrap.style.alignItems = 'baseline';
+  valueWrap.style.justifyContent = flexAlign(align);
+  valueWrap.style.gap = '0.12em';
+  valueWrap.style.height = `${geom.valueH}px`;
+  valueWrap.style.overflow = 'hidden';
+  const num = document.createElement('div');
+  num.textContent = displayText;
+  Object.assign(num.style, {
+    color: kpi.color ?? tokens.color.text,
     fontFamily: tokens.font.family,
     fontSize: `${valueSize}px`,
     fontWeight: String(tokens.font.weight.bold),
     letterSpacing: '-0.03em',
     lineHeight: '1.02',
-    maxWidth: '100%',
     overflow: 'hidden',
     textOverflow: 'ellipsis',
     whiteSpace: 'nowrap',
-  });
+  } as Partial<CSSStyleDeclaration>);
+  valueWrap.appendChild(num);
+  if (kpi.unit) {
+    const unit = document.createElement('div');
+    unit.textContent = kpi.unit;
+    Object.assign(unit.style, {
+      color: tokens.color.textMuted,
+      fontFamily: tokens.font.family,
+      fontSize: `${unitFontSize(valueSize)}px`,
+      fontWeight: String(tokens.font.weight.medium),
+      whiteSpace: 'nowrap',
+      flex: '0 0 auto',
+    } as Partial<CSSStyleDeclaration>);
+    valueWrap.appendChild(unit);
+  }
+  addAt(valueWrap, geom.left, geom.valueY, geom.contentWidth);
 
-  if (delta != null) {
+  if (hasDelta && geom.deltaY >= 0 && delta != null) {
     const positive = delta >= 0;
-    addText(card, `${positive ? '▲' : '▼'} ${formatDelta(delta, kpi.format)}`, {
+    const el = document.createElement('div');
+    el.textContent = `${positive ? '▲' : '▼'} ${formatDelta(delta, kpi.format)}`;
+    Object.assign(el.style, {
       color: positive ? tokens.color.positive : tokens.color.negative,
       fontFamily: tokens.font.family,
-      fontSize: `${tokens.font.size.large}px`,
+      fontSize: `${geom.deltaSize}px`,
       fontWeight: String(tokens.font.weight.medium),
-      lineHeight: '1',
+      lineHeight: '1.2',
+      textAlign: align === 'start' ? 'left' : align === 'end' ? 'right' : 'center',
       whiteSpace: 'nowrap',
+    } as Partial<CSSStyleDeclaration>);
+    addAt(el, geom.left, geom.deltaY, geom.contentWidth);
+  }
+
+  if (geom.spark) {
+    const node = sketch
+      ? buildSparklineCanvas(tokens, geom.spark.width, geom.spark.height, displaySparkValues, markers, sketch)
+      : buildSparkline(tokens, geom.spark.width, geom.spark.height, displaySparkValues, markers);
+    if (node) addAt(node as unknown as HTMLElement, geom.spark.x, geom.spark.y, geom.spark.width);
+  }
+
+  if (comparisons.length > 0 && geom.dividerY >= 0) {
+    const divider = document.createElement('div');
+    divider.style.height = '1px';
+    divider.style.background = tokens.color.border;
+    addAt(divider, geom.left, geom.dividerY, geom.contentWidth);
+
+    comparisons.forEach((c, i) => {
+      const row = document.createElement('div');
+      row.style.display = 'flex';
+      row.style.alignItems = 'baseline';
+      row.style.gap = '0.5em';
+      row.style.height = `${geom.compRowH}px`;
+      row.style.overflow = 'hidden';
+      const label = document.createElement('span');
+      label.textContent = c.label;
+      Object.assign(label.style, {
+        color: tokens.color.text,
+        fontFamily: tokens.font.family,
+        fontSize: `${geom.compSize}px`,
+        fontWeight: String(tokens.font.weight.medium),
+        whiteSpace: 'nowrap',
+        flex: '0 0 auto',
+      } as Partial<CSSStyleDeclaration>);
+      const val = document.createElement('span');
+      val.textContent = c.text;
+      Object.assign(val.style, {
+        color: c.positive ? tokens.color.positive : tokens.color.negative,
+        fontFamily: tokens.font.family,
+        fontSize: `${geom.compSize}px`,
+        fontWeight: String(tokens.font.weight.medium),
+        whiteSpace: 'nowrap',
+      } as Partial<CSSStyleDeclaration>);
+      row.appendChild(label);
+      row.appendChild(val);
+      addAt(row, geom.left, geom.compStartY + i * geom.compRowH, geom.contentWidth);
     });
   }
 
   surface.overlay.appendChild(card);
-  if (hasSparkline) {
-    const pad = framed ? 0 : tokens.spacing.lg;
-    const sparkH = clamp(rect.height * 0.18, 24, 40);
-    const sparkW = Math.max(0, rect.width - pad * 2);
-    const node = sketch
-      ? buildSparklineCanvas(tokens, sparkW, sparkH, sparkValues, sketch)
-      : buildSparkline(tokens, sparkW, sparkH, sparkValues);
-    if (node) {
-      node.style.position = 'absolute';
-      node.style.left = `${pad}px`;
-      node.style.bottom = `${pad}px`;
-      card.appendChild(node);
-    }
-  }
 }
 
-/** Paint the KPI as canvas marks (headless, no DOM). Mirrors the DOM card layout. */
-function drawKpiCanvas(
-  surface: Surface,
-  kpi: KpiSpec,
-  tokens: ThemeTokens,
-  size: Size,
-  context?: RenderContext,
-): void {
+interface KpiPaint {
+  align: KpiSpec['align'];
+  valueSize: number;
+  displayText: string;
+  delta: number | null;
+  comparisons: ResolvedComparison[];
+  sparkValues: number[];
+  markers: boolean;
+  geom: KpiGeometry;
+}
+
+/** Paint the KPI as canvas marks (headless, no DOM). Mirrors the DOM layout. */
+function drawKpiCanvas(surface: Surface, kpi: KpiSpec, tokens: ThemeTokens, p: KpiPaint): void {
   const ctx = surface.marks.ctx;
-  const data = kpi.data ?? [];
-  const value = resolveValue(kpi.value, data);
-  const delta = resolveValue(kpi.delta, data);
-  const sparkField = sparklineField(kpi);
-  const sparkValues = sparkField ? sparklineValues(data, sparkField) : [];
-  const hasSparkline = sparkValues.length > 0;
-  const framed = context?.framed === true;
-  const rect = cardRectFor(surface, tokens, size, kpi);
-  const pad = tokens.spacing.lg;
-  const sparkReserve = hasSparkline ? Math.min(44, Math.max(28, rect.height * 0.18)) + tokens.spacing.sm : 0;
+  const { geom } = p;
 
-  if (!framed) {
-    ctx.save();
-    ctx.beginPath();
-    roundedRect(ctx, rect.x, rect.y, rect.width, rect.height, tokens.radius.lg);
-    ctx.fillStyle = tokens.color.surface;
-    ctx.fill();
-    ctx.lineWidth = 1;
-    ctx.strokeStyle = tokens.color.border;
-    ctx.stroke();
-    ctx.restore();
-  }
+  const alignX = (): number =>
+    p.align === 'start'
+      ? geom.left
+      : p.align === 'end'
+        ? geom.left + geom.contentWidth
+        : geom.left + geom.contentWidth / 2;
+  const alignCanvas = textAlignOf(p.align);
 
-  const left = rect.x + (framed ? 0 : pad);
-  const contentWidth = Math.max(1, rect.width - (framed ? 0 : pad * 2));
-  const valueText = value == null ? '—' : formatValue(value, kpi.format);
-  const sizeByCard = Math.min(rect.width, rect.height) * 0.22;
-  const sizeByText = contentWidth / Math.max(1, valueText.length * 0.58);
-  const valueSize = clamp(Math.min(sizeByCard, sizeByText), 28, 64);
-  const labelH = kpi.label ? tokens.font.size.base * 1.25 : 0;
-  const deltaH = delta != null ? tokens.font.size.large : 0;
-  const stackH = labelH + valueSize + deltaH + tokens.spacing.sm * 2;
-  const avail = rect.height - sparkReserve;
-  let y = rect.y + Math.max(framed ? 0 : pad, (avail - stackH) / 2);
-
-  if (kpi.label) {
+  if (kpi.label && geom.labelY >= 0) {
     paintCanvasText(ctx, {
-      x: left,
-      y,
-      text: kpi.label.toUpperCase(),
-      font: fontString(tokens.font.size.base, tokens.font.family, tokens.font.weight.medium),
+      x: alignX(),
+      y: geom.labelY,
+      text: kpi.label,
+      font: fontString(geom.labelSize, tokens.font.family, tokens.font.weight.medium),
       color: tokens.color.textMuted,
-      size: tokens.font.size.base,
-      baseline: 'top',
-    });
-    y += labelH + tokens.spacing.sm;
-  }
-  paintCanvasText(ctx, {
-    x: left,
-    y,
-    text: valueText,
-    font: fontString(valueSize, tokens.font.family, tokens.font.weight.bold),
-    color: tokens.color.text,
-    size: valueSize,
-    baseline: 'top',
-  });
-  y += valueSize + tokens.spacing.sm;
-  if (delta != null) {
-    const positive = delta >= 0;
-    paintCanvasText(ctx, {
-      x: left,
-      y,
-      text: `${positive ? '▲' : '▼'} ${formatDelta(delta, kpi.format)}`,
-      font: fontString(tokens.font.size.large, tokens.font.family, tokens.font.weight.medium),
-      color: positive ? tokens.color.positive : tokens.color.negative,
-      size: tokens.font.size.large,
+      size: geom.labelSize,
+      align: alignCanvas,
       baseline: 'top',
     });
   }
 
-  if (hasSparkline) {
-    const sparkH = clamp(rect.height * 0.18, 24, 40);
-    const inset = framed ? 0 : pad;
-    const sparkW = Math.max(0, rect.width - inset * 2);
-    const x0 = rect.x + inset;
-    const y1 = rect.y + rect.height - inset;
-    paintSparklineCanvas(ctx, tokens, x0, y1 - sparkH, sparkW, sparkH, sparkValues);
-  }
-}
-
-/** Stroke a sparkline polyline onto the marks context within the given box. */
-function paintSparklineCanvas(
-  ctx: CanvasRenderingContext2D,
-  tokens: ThemeTokens,
-  x0: number,
-  y0: number,
-  width: number,
-  height: number,
-  values: readonly number[],
-): void {
-  if (values.length === 0 || width <= 0 || height <= 0) return;
-  const stroke = 1.75;
-  const pad = stroke;
-  const innerH = Math.max(1, height - pad * 2);
-  const n = values.length;
-  const min = Math.min(...values);
-  const max = Math.max(...values);
-  const span = max - min;
-  const xAt = (i: number): number => x0 + (n === 1 ? width / 2 : (i / (n - 1)) * width);
-  const yAt = (v: number): number => y0 + pad + (1 - (span === 0 ? 0.5 : (v - min) / span)) * innerH;
+  // Value (+ unit sharing a baseline).
+  const unitSize = kpi.unit ? unitFontSize(p.valueSize) : 0;
+  const numberFont = fontString(p.valueSize, tokens.font.family, tokens.font.weight.bold);
+  const unitFont = kpi.unit ? fontString(unitSize, tokens.font.family, tokens.font.weight.medium) : '';
   ctx.save();
-  if (n === 1) {
-    ctx.beginPath();
-    ctx.arc(xAt(0), yAt(values[0] as number), 2.25, 0, Math.PI * 2);
-    ctx.fillStyle = tokens.color.accent;
-    ctx.fill();
-  } else {
-    ctx.beginPath();
-    for (let i = 0; i < n; i++) {
-      const px = xAt(i);
-      const py = yAt(values[i] as number);
-      if (i === 0) ctx.moveTo(px, py);
-      else ctx.lineTo(px, py);
-    }
-    ctx.strokeStyle = tokens.color.accent;
-    ctx.lineWidth = stroke;
-    ctx.lineJoin = 'round';
-    ctx.lineCap = 'round';
-    ctx.stroke();
+  ctx.font = numberFont;
+  const numberW = ctx.measureText(p.displayText).width;
+  let unitW = 0;
+  if (kpi.unit) {
+    ctx.font = unitFont;
+    unitW = ctx.measureText(kpi.unit).width;
   }
   ctx.restore();
+  const unitGap = kpi.unit ? p.valueSize * 0.12 : 0;
+  const totalW = numberW + (kpi.unit ? unitGap + unitW : 0);
+  const groupX =
+    p.align === 'start'
+      ? geom.left
+      : p.align === 'end'
+        ? geom.left + geom.contentWidth - totalW
+        : geom.left + (geom.contentWidth - totalW) / 2;
+  const baselineY = geom.valueY + p.valueSize * 0.82;
+  paintCanvasText(ctx, {
+    x: groupX,
+    y: baselineY,
+    text: p.displayText,
+    font: numberFont,
+    color: kpi.color ?? tokens.color.text,
+    size: p.valueSize,
+    align: 'left',
+    baseline: 'alphabetic',
+  });
+  if (kpi.unit) {
+    paintCanvasText(ctx, {
+      x: groupX + numberW + unitGap,
+      y: baselineY,
+      text: kpi.unit,
+      font: unitFont,
+      color: tokens.color.textMuted,
+      size: unitSize,
+      align: 'left',
+      baseline: 'alphabetic',
+    });
+  }
+
+  if (p.delta != null && geom.deltaY >= 0) {
+    const positive = p.delta >= 0;
+    paintCanvasText(ctx, {
+      x: alignX(),
+      y: geom.deltaY,
+      text: `${positive ? '▲' : '▼'} ${formatDelta(p.delta, kpi.format)}`,
+      font: fontString(geom.deltaSize, tokens.font.family, tokens.font.weight.medium),
+      color: positive ? tokens.color.positive : tokens.color.negative,
+      size: geom.deltaSize,
+      align: alignCanvas,
+      baseline: 'top',
+    });
+  }
+
+  if (geom.spark && p.sparkValues.length > 0) {
+    paintSparklineCanvas(ctx, tokens, geom.spark, p.sparkValues, p.markers);
+  }
+
+  if (p.comparisons.length > 0 && geom.dividerY >= 0) {
+    ctx.save();
+    ctx.fillStyle = tokens.color.border;
+    ctx.fillRect(geom.left, geom.dividerY, geom.contentWidth, 1);
+    ctx.restore();
+    const compFont = fontString(geom.compSize, tokens.font.family, tokens.font.weight.medium);
+    const gap = geom.compSize * 0.5;
+    p.comparisons.forEach((c, i) => {
+      const rowY = geom.compStartY + i * geom.compRowH + geom.compRowH / 2;
+      ctx.save();
+      ctx.font = compFont;
+      const labelW = ctx.measureText(c.label).width;
+      ctx.restore();
+      paintCanvasText(ctx, {
+        x: geom.left,
+        y: rowY,
+        text: c.label,
+        font: compFont,
+        color: tokens.color.text,
+        size: geom.compSize,
+        align: 'left',
+        baseline: 'middle',
+      });
+      paintCanvasText(ctx, {
+        x: geom.left + labelW + gap,
+        y: rowY,
+        text: c.text,
+        font: compFont,
+        color: c.positive ? tokens.color.positive : tokens.color.negative,
+        size: geom.compSize,
+        align: 'left',
+        baseline: 'middle',
+      });
+    });
+  }
 }

@@ -1023,7 +1023,146 @@ export const presetById = (id: string): Preset | undefined => presets.find((p) =
  * catalog (and their own `/playground/dashboard` route) because a dashboard is a
  * laid-out page, not a single visual, and needs a taller, full-width stage.
  */
+/**
+ * Microsoft quarterly earnings — a real-world analysis dashboard.
+ * Figures in billions USD (EPS in $/share), sourced from Microsoft Investor
+ * Relations quarterly press releases, fiscal 2025 Q1 → fiscal 2026 Q1. Segments
+ * use the FY25 realigned basis so all five quarters are directly comparable.
+ */
+function microsoftEarningsDashboard(): DashboardSpec {
+  const quarters = [
+    { quarter: 'Q1 FY25', revenue: 65.6, netIncome: 24.7, eps: 3.3, netMargin: 0.377, pbp: 28.3, ic: 24.1, mpc: 13.2 },
+    { quarter: 'Q2 FY25', revenue: 69.6, netIncome: 24.1, eps: 3.23, netMargin: 0.346, pbp: 29.4, ic: 25.5, mpc: 14.7 },
+    { quarter: 'Q3 FY25', revenue: 70.1, netIncome: 25.8, eps: 3.46, netMargin: 0.368, pbp: 29.9, ic: 26.8, mpc: 13.4 },
+    { quarter: 'Q4 FY25', revenue: 76.4, netIncome: 27.2, eps: 3.65, netMargin: 0.356, pbp: 33.1, ic: 29.9, mpc: 13.5 },
+    { quarter: 'Q1 FY26', revenue: 77.7, netIncome: 27.7, eps: 3.72, netMargin: 0.357, pbp: 33.0, ic: 30.9, mpc: 13.8 },
+  ];
+  const segments = quarters.flatMap((q) => [
+    { quarter: q.quarter, segment: 'Productivity & Business Processes', revenue: q.pbp },
+    { quarter: q.quarter, segment: 'Intelligent Cloud', revenue: q.ic },
+    { quarter: q.quarter, segment: 'More Personal Computing', revenue: q.mpc },
+  ]);
+  return {
+    type: 'dashboard',
+    title: 'Microsoft quarterly earnings',
+    subtitle: 'FY25 Q1 → FY26 Q1 · revenue, profitability & segment mix ($B) · filter a quarter to cross-drive the page',
+    data: quarters,
+    layout: {
+      cols: 12,
+      density: 'comfortable',
+      maxWidth: 1280,
+      padding: 16,
+      sections: [
+        { title: 'Filter', views: ['quarter'] },
+        { title: 'Latest reported quarter', views: ['revenue-card', 'ni-card', 'eps-card', 'revenue-kpi'] },
+        { title: 'Trends & mix', views: ['revenue-combo', 'segment-bar'] },
+      ],
+    },
+    views: [
+      {
+        id: 'quarter',
+        title: 'Fiscal quarter',
+        accent: '#14b8a6',
+        spec: { type: 'dropdown', field: 'quarter', title: 'Quarter', multiple: true },
+        w: 3,
+        h: 2,
+      },
+      {
+        id: 'revenue-card',
+        title: 'Revenue',
+        subtitle: 'Latest quarter',
+        accent: '#14b8a6',
+        interact: 'target',
+        spec: { type: 'kpi', value: { field: 'revenue', aggregate: 'last' }, format: ',.1f', unit: ' B' },
+        w: 3,
+        h: 2,
+      },
+      {
+        id: 'ni-card',
+        title: 'Net income',
+        subtitle: 'Latest quarter',
+        accent: '#0ea5e9',
+        interact: 'target',
+        spec: { type: 'kpi', value: { field: 'netIncome', aggregate: 'last' }, format: ',.1f', unit: ' B' },
+        w: 3,
+        h: 2,
+      },
+      {
+        id: 'eps-card',
+        title: 'Diluted EPS',
+        subtitle: 'Latest quarter',
+        accent: '#6366f1',
+        interact: 'target',
+        spec: { type: 'kpi', value: { field: 'eps', aggregate: 'last' }, format: '$.2f' },
+        w: 3,
+        h: 2,
+      },
+      {
+        id: 'revenue-kpi',
+        title: 'Revenue trend',
+        subtitle: 'YoY vs. Q1 FY25 · $B',
+        accent: '#f59e0b',
+        interact: 'target',
+        spec: {
+          type: 'kpi',
+          value: { field: 'revenue', aggregate: 'last' },
+          format: ',.1f',
+          delta: 0.184,
+          sparkline: { field: 'revenue' },
+        },
+        w: 3,
+        h: 2,
+      },
+      {
+        id: 'revenue-combo',
+        title: 'Revenue & net margin',
+        subtitle: 'Bars: revenue ($B) · line: net margin (%)',
+        spec: {
+          type: 'combo',
+          encoding: { x: { field: 'quarter', title: 'Quarter' } },
+          layers: [
+            { mark: 'bar', encoding: { y: { field: 'revenue', title: 'Revenue ($B)', format: ',.0f' } } },
+            {
+              mark: 'line',
+              axis: 'right',
+              points: true,
+              encoding: { y: { field: 'netMargin', title: 'Net margin', format: '.1%' } },
+            },
+          ],
+        },
+        w: 7,
+        h: 3,
+      },
+      {
+        id: 'segment-bar',
+        title: 'Revenue by segment',
+        subtitle: 'Stacked · $B',
+        spec: {
+          type: 'bar',
+          data: segments,
+          stack: true,
+          encoding: {
+            x: { field: 'quarter', title: 'Quarter' },
+            y: { field: 'revenue', title: 'Revenue ($B)' },
+            series: { field: 'segment' },
+          },
+        },
+        w: 5,
+        h: 3,
+      },
+    ],
+    interactions: 'auto',
+  };
+}
+
 export const dashboardPresets: Preset[] = [
+  {
+    id: 'dashboard-msft',
+    label: 'Microsoft earnings · analysis',
+    group: 'Dashboard',
+    note: 'real MSFT quarterly results (FY25 Q1→FY26 Q1); kpi + combo + stacked bar, auto cross-filtered by a quarter slicer',
+    build: () => microsoftEarningsDashboard(),
+  },
   {
     id: 'dashboard-cockpit',
     label: 'Cockpit · auto-wired (KPI-first)',

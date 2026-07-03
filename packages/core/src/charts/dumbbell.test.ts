@@ -78,8 +78,9 @@ describe('buildDumbbellModel', () => {
 
 // --- End-to-end draw smoke ------------------------------------------------
 
-function fakeContext(): { ctx: CanvasRenderingContext2D; calls: () => number } {
+function fakeContext(): { ctx: CanvasRenderingContext2D; calls: () => number; alphas: number[] } {
   let count = 0;
+  const alphas: number[] = [];
   const grad = { addColorStop() {} };
   const data: Record<string, unknown> = {
     canvas: { width: 640, height: 400 },
@@ -97,23 +98,25 @@ function fakeContext(): { ctx: CanvasRenderingContext2D; calls: () => number } {
         return undefined;
       };
     },
-    set() {
+    set(t, prop: string, value) {
+      if (prop === 'globalAlpha') alphas.push(value as number);
+      t[prop] = value;
       return true;
     },
   }) as unknown as CanvasRenderingContext2D;
-  return { ctx, calls: () => count };
+  return { ctx, calls: () => count, alphas };
 }
 
 describe('drawDumbbell — smoke', () => {
   const makeSurface = () => {
-    const { ctx, calls } = fakeContext();
+    const { ctx, calls, alphas } = fakeContext();
     const surface = {
       marks: { ctx },
       overlay: document.createElement('div'),
       width: 640,
       height: 400,
     } as unknown as Surface;
-    return { surface, calls };
+    return { surface, calls, alphas };
   };
 
   it('renders without throwing and emits category labels', () => {
@@ -127,5 +130,15 @@ describe('drawDumbbell — smoke', () => {
     const { surface } = makeSurface();
     drawDumbbell(surface, dumbbellSpec({ labels: true, format: ',d' }), resolveTheme('light'), { width: 640, height: 400 });
     expect(surface.overlay.textContent ?? '').toContain('76');
+  });
+
+  it('dims non-matching category rows under emphasis', () => {
+    const { surface, alphas } = makeSurface();
+    drawDumbbell(surface, dumbbellSpec(), resolveTheme('light'), { width: 640, height: 400 }, {
+      emphasis: { match: (row) => row.country === 'FR', dim: 0.3 },
+    });
+
+    expect(alphas).toContain(0.3);
+    expect(alphas).toContain(1);
   });
 });

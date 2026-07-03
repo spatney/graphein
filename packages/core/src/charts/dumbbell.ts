@@ -11,6 +11,7 @@ import type { RenderContext } from './index';
 import { ticks as numericTicks } from '../ticks';
 import { buildDumbbellModel, formatDumbbellValue, type DumbbellDot, type DumbbellGroup, type DumbbellRow } from '../runtime/dumbbell';
 import { addOverlayText, CHROME_PAD, drawCategoricalLegend, drawTitleBlock, type LegendEntry } from './chrome';
+import { rowAlpha } from './emphasis';
 
 interface PixelDot extends DumbbellDot {
   x: number;
@@ -96,12 +97,13 @@ export function drawDumbbell(
   spec: ChartSpec,
   tokens: ThemeTokens,
   size: Size,
-  _context?: RenderContext,
+  context?: RenderContext,
 ): InteractionModel | void {
-  void _context;
   const dumbbell = spec as DumbbellSpec;
   const model = buildDumbbellModel(dumbbell, tokens, size);
   const ctx = surface.marks.ctx;
+  const emphasis = context?.emphasis ?? null;
+  const categoryField = dumbbell.encoding.category.field;
 
   let content = drawTitleBlock(surface, tokens, size, dumbbell.title);
   const legendEntries: LegendEntry[] = model.groups.map((group) => ({ label: group.label, color: group.color, symbol: 'circle' }));
@@ -172,8 +174,10 @@ export function drawDumbbell(
     if (pixelDots.length === 0) continue;
     pixelRows.push({ ...row, y: cy, pixelDots });
 
+    ctx.globalAlpha = rowAlpha(emphasis, { [categoryField]: row.catRawValue });
     drawConnector(ctx, pen, pixelDots[0].x, pixelDots[pixelDots.length - 1].x, cy, tokens);
     for (const dot of pixelDots) drawDot(ctx, pen, dot.x, cy, dot.color, tokens);
+    ctx.globalAlpha = 1;
 
     addOverlayText(surface, tokens, {
       left: content.x,
@@ -204,7 +208,6 @@ export function drawDumbbell(
     }
   }
 
-  const categoryField = dumbbell.encoding.category.field;
   const nearestDot = (px: number, py: number): { row: PixelRow; dot: PixelDot; dist2: number } | null => {
     let best: { row: PixelRow; dot: PixelDot; dist2: number } | null = null;
     for (const row of pixelRows) {

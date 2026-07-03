@@ -2492,6 +2492,16 @@
             "$ref": "#/$defs/DashboardResponsiveSpan"
           },
           "description": "Per-view responsive span overrides; smallest matching maxWidth wins."
+        },
+        "interact": {
+          "type": "string",
+          "enum": [
+            "auto",
+            "none",
+            "source",
+            "target"
+          ],
+          "description": "This view's role in `interactions: 'auto'` cross-interaction. Default: full participation (it both drives and reacts).\n- 'none': inert — never filters/highlights others and never reacts.\n- 'source': can drive filters/highlights but is never filtered or dimmed.\n- 'target': reacts to others but never drives (e.g. a read-only detail chart). Ignored when `interactions` is `'none'` or an explicit InteractionLink array."
         }
       },
       "required": [
@@ -3729,14 +3739,8 @@
           "description": "Accessible description (alt text) for the chart. Used verbatim as the chart's `aria-label`; when omitted, a concise label is synthesized from the type, title, and data. Agents should set this to convey the chart's intent."
         },
         "legend": {
-          "anyOf": [
-            {
-              "$ref": "#/$defs/LegendConfig"
-            },
-            {
-              "type": "boolean"
-            }
-          ]
+          "type": "boolean",
+          "description": "Show a legend naming the value / comparison / track arcs (top-right). Defaults to shown when `compare` is set; otherwise hidden."
         },
         "tooltip": {
           "anyOf": [
@@ -3826,7 +3830,11 @@
         },
         "target": {
           "$ref": "#/$defs/ValueRef",
-          "description": "Optional target/threshold marker drawn as a needle/tick."
+          "description": "Optional target/threshold marker drawn as a subtle tick across the arc."
+        },
+        "compare": {
+          "$ref": "#/$defs/ValueRef",
+          "description": "Optional comparison value (e.g. a prior period) drawn as a thinner concentric arc just inside the main track."
         },
         "label": {
           "type": "string",
@@ -3834,7 +3842,7 @@
         },
         "format": {
           "type": "string",
-          "description": "Number format for the value + scale ticks (e.g. ',.0f', '.0%')."
+          "description": "Number format for the value readout (e.g. ',.0f', '.0%')."
         },
         "bands": {
           "type": "array",
@@ -3853,7 +3861,19 @@
             ],
             "additionalProperties": false
           },
-          "description": "Qualitative arc bands, each filling the scale up to `to`."
+          "description": "Qualitative arc bands — recolor the fill by the zone the value lands in."
+        },
+        "valueLabel": {
+          "type": "string",
+          "description": "Legend label for the value (fill) arc. Default 'Actual'."
+        },
+        "compareLabel": {
+          "type": "string",
+          "description": "Legend label for the comparison arc. Default 'Prior period'."
+        },
+        "trackLabel": {
+          "type": "string",
+          "description": "Legend label for the full-scale track. Default 'Target'."
         }
       },
       "required": [
@@ -3862,7 +3882,7 @@
         "max"
       ],
       "additionalProperties": false,
-      "description": "Gauge — a radial dial showing a single value against a `[min, max]` scale, with an optional `target` needle and qualitative background `bands`. The value is a literal or a field (optionally aggregated, like KpiSpec )."
+      "description": "Gauge — a clean semicircular radial-progress dial showing one value against a `[min, max]` scale. The full track is the scale (\"Target\"); an accent arc fills from the start to `value` (\"Actual\"); an optional `compare` value (e.g. a prior period) draws as a thinner concentric inner arc. A big value readout sits in the middle with `label` beneath it, and an optional `legend` names the arcs. `value`/`target`/`compare` are literals or fields (optionally aggregated, like KpiSpec ). Qualitative `bands` recolor the fill by the zone the value lands in, and `target` draws a subtle threshold tick."
     },
     "GeoFeature": {
       "type": "object",
@@ -4537,6 +4557,41 @@
       "additionalProperties": false,
       "description": "Explicit cross-interaction from one view to others (overrides auto-wiring)."
     },
+    "KpiComparison": {
+      "type": "object",
+      "properties": {
+        "label": {
+          "type": "string",
+          "description": "Short caption shown before the indicator (e.g. 'BU', 'PY', 'MoM')."
+        },
+        "delta": {
+          "$ref": "#/$defs/ValueRef",
+          "description": "The change — its sign drives the ▲/▼ indicator and green/red color."
+        },
+        "amount": {
+          "$ref": "#/$defs/ValueRef",
+          "description": "Absolute amount shown after the percentage (e.g. `: -268`)."
+        },
+        "format": {
+          "type": "string",
+          "description": "Format for `delta` (default: signed percent, e.g. `-0.02` → `-2%`)."
+        },
+        "amountFormat": {
+          "type": "string",
+          "description": "Format for `amount` (default: the KPI's `format`, else a plain integer)."
+        },
+        "invert": {
+          "type": "boolean",
+          "description": "Flip the color semantics so a *decrease* reads as good (green ▼)."
+        }
+      },
+      "required": [
+        "label",
+        "delta"
+      ],
+      "additionalProperties": false,
+      "description": "A named comparison row on a KpiSpec (e.g. vs. budget, prior year, month-over-month). The sign of `delta` drives the ▲/▼ indicator and its positive/negative color; an optional `amount` shows the absolute change after the percentage (`BU ▼ -2%: -268`)."
+    },
     "KpiSpec": {
       "type": "object",
       "properties": {
@@ -4678,14 +4733,16 @@
           "description": "Literal value or a field (optionally aggregated over data)."
         },
         "label": {
-          "type": "string"
+          "type": "string",
+          "description": "Caption shown with the value."
+        },
+        "format": {
+          "type": "string",
+          "description": "d3-format string for the value (e.g. ',.0f', '$,.2f', '.1%')."
         },
         "delta": {
           "$ref": "#/$defs/ValueRef",
-          "description": "Delta vs. a comparison, drives the up/down indicator."
-        },
-        "format": {
-          "type": "string"
+          "description": "Primary delta vs. a comparison — drives an ▲/▼ indicator under the value."
         },
         "sparkline": {
           "anyOf": [
@@ -4697,22 +4754,55 @@
               "properties": {
                 "field": {
                   "type": "string"
+                },
+                "markers": {
+                  "type": "boolean"
                 }
               },
-              "required": [
-                "field"
-              ],
               "additionalProperties": false
             }
           ],
-          "description": "Inline sparkline from a numeric field."
+          "description": "Inline trend from a numeric field. `true` uses the value's field; an object names the `field` and can toggle the min/max/last `markers` (default true)."
+        },
+        "comparisons": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/KpiComparison"
+          },
+          "description": "Named comparison rows (vs. budget, prior year, MoM …) beneath the value."
+        },
+        "align": {
+          "type": "string",
+          "enum": [
+            "start",
+            "center",
+            "end"
+          ],
+          "description": "Horizontal alignment of the value + label block. Default 'center'."
+        },
+        "labelPosition": {
+          "type": "string",
+          "enum": [
+            "above",
+            "below"
+          ],
+          "description": "Where the label sits relative to the value. Defaults to 'above' when the KPI has a delta/sparkline/comparisons, otherwise 'below' (the plain-card look)."
+        },
+        "unit": {
+          "type": "string",
+          "description": "Optional unit/suffix drawn after the value (e.g. '%', 'ms', 'MB')."
+        },
+        "color": {
+          "type": "string",
+          "description": "Value color override (defaults to the theme text color)."
         }
       },
       "required": [
         "type",
         "value"
       ],
-      "additionalProperties": false
+      "additionalProperties": false,
+      "description": "KPI — the value tile, and the *only* single-number visual. At its simplest it is one big number with an optional caption (a \"card\"); add a `delta`, a `sparkline`, and/or `comparisons` and it grows into a full scorecard. It supports horizontal `align`, a `label` placed `above`/`below`, a `unit` suffix, and a value `color`."
     },
     "LegendConfig": {
       "type": "object",

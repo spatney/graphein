@@ -111,7 +111,7 @@ reference: [spec-reference → Transforms](./spec-reference.md#transforms).
 | Running total / bridge | `waterfall` | `stage`, `value` (signed deltas) |
 | Before / after by series | `slope` | `x`, `y`, `series` |
 | Gap between two groups | `dumbbell` | `category`, `value`, `group` |
-| Headline metric | `kpi` | `value`, `delta`, `sparkline` |
+| Single number / headline metric | `kpi` | `value` (+ `label`, `delta`, `sparkline`, `comparisons`) |
 | Raw/detail records | `table` | `columns` (+ optional totals, groups, bars/icons/rules) |
 | Aggregated cross‑tab | `matrix` | `rows`, `columns`, `values` (+ `showAs` percentages) |
 | Slice/filter a field | `dropdown` · `list` · `search` · `range` · `dateRange` | `field` (+ `param?`) |
@@ -354,19 +354,31 @@ Don't pre-bin or pre-count — feed one row per observation and let `bin` do the
 }
 ```
 
-**KPI with delta + sparkline**
+**KPI — scorecard (delta + sparkline + comparison rows)**
+
+The `kpi` is the only single-number visual. With just a `value` (+ `label`) it degrades to
+a clean centered **card**; add any of `delta`, `sparkline`, or `comparisons` and it becomes
+a full scorecard (label + value + ▲/▼ delta, an inline trend with min/max/last markers, and
+a divider over comparison rows).
 
 ```jsonc
 {
   "type": "kpi",
-  "label": "Total sales",
-  "value": { "field": "sales", "aggregate": "sum" },
-  "delta": 0.124,           // +12.4%, drives the up indicator
-  "format": "$,.0f",
-  "sparkline": true,
-  "data": [/* rows with a `sales` column */]
+  "label": "Total Costs AC",
+  "value": { "field": "cost", "aggregate": "sum" },
+  "format": ",.0f",
+  "sparkline": { "field": "cost", "markers": true }, // min→red, max→green, last→ring
+  "comparisons": [                                   // each row: sign drives ▲/▼ + color
+    { "label": "BU",  "delta": -0.02, "amount": -268 }, // ▼ -2% : -268  (red)
+    { "label": "PY",  "delta":  0.02, "amount":  295 }, // ▲ 2%  : 295   (green)
+    { "label": "MoM", "delta":  0.01, "amount":   96 }  // ▲ 1%  : 96    (green)
+  ],
+  "data": [/* rows with a `cost` column */]
 }
 ```
+
+A minimal card is just `{ "type": "kpi", "value": { "field": "revenue", "aggregate": "last" }, "label": "Revenue", "unit": "B" }`.
+
 
 **Table with conditional formatting**
 

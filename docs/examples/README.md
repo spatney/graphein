@@ -23,7 +23,8 @@ renderDashboard('#app', dashboard);
 | [donut-callouts.json](./donut-callouts.json) | pie (donut) + outside callout labels |
 | [funnel.json](./funnel.json) | funnel (conversion) |
 | [heatmap.json](./heatmap.json) | heatmap |
-| [kpi.json](./kpi.json) | kpi |
+| [kpi.json](./kpi.json) | kpi (scorecard: sparkline + markers + comparisons) |
+| [kpi-card.json](./kpi-card.json) | kpi (single number — degrades to a card, `aggregate:'last'`) |
 | [table.json](./table.json) | table |
 | [rich-table.json](./rich-table.json) | table + conditional formatting + totals |
 | [matrix.json](./matrix.json) | matrix |

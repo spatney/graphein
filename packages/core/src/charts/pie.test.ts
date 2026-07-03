@@ -101,8 +101,18 @@ describe('drawPie', () => {
     expect(interaction?.pick?.(320, 70)).toEqual({ kind: 'point', fields: ['category'], tuples: [['A']] });
   });
 
-  it('renders a donut center total and respects explicit labels=false', () => {
-    const { ctx } = fakeContext();
+  it('sweeps wedges in as sweepProgress climbs 0→1', () => {
+    const zero = fakeContext();
+    drawPie(makeSurface(zero.ctx), pieSpec(), resolveTheme('light'), { width: 640, height: 420 }, { sweepProgress: 0 });
+    expect(zero.calls.filter((c) => c.name === 'fill')).toHaveLength(0);
+
+    const full = fakeContext();
+    drawPie(makeSurface(full.ctx), pieSpec(), resolveTheme('light'), { width: 640, height: 420 }, { sweepProgress: 1 });
+    // Full progress is pixel-identical to a static draw: one fill per slice.
+    expect(full.calls.filter((c) => c.name === 'fill')).toHaveLength(4);
+  });
+
+  it('renders a donut center total and respects explicit labels=false', () => {    const { ctx } = fakeContext();
     const surface = makeSurface(ctx);
 
     drawPie(surface, pieSpec({ donut: 0.5, labels: false }), resolveTheme('light'), { width: 640, height: 420 });

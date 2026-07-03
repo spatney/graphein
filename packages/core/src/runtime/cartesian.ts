@@ -139,6 +139,12 @@ export interface CartesianModel {
    * `highlight` param + the shared store; `buildCartesianModel` leaves it null.
    */
   emphasis?: Emphasis | null;
+  /**
+   * Entrance animation progress (0..1) for mark-aware entrances. Only `bar`
+   * consumes it — bars grow from the value baseline. Absent or 1 means fully
+   * drawn (the static, pixel-identical state).
+   */
+  entranceProgress?: number;
   /** Interactive legend swatch hit targets; only present when legend.interactive is true. */
   legendHits?: LegendHitRegion[];
   /** Draw-side mark counts for render diagnostics; semantic markCount stays data-based. */

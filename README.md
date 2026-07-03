@@ -187,7 +187,7 @@ const report = chart.report();
 | `waterfall` | Running total from signed deltas | `encoding.stage`, `encoding.value`, optional `showTotal` |
 | `slope` | Before/after or ordered change by series | `encoding.x`, `encoding.y`, `encoding.series` |
 | `dumbbell` | Gap between groups per category | `encoding.category`, `encoding.value`, `encoding.group` |
-| `kpi` | Headline metric with optional delta and sparkline | `value`, optional `delta`, `sparkline` |
+| `kpi` | Single-number tile — degrades to a plain card, or grows into a scorecard with delta, sparkline, and comparison rows | `value`, optional `label`, `delta`, `sparkline`, `comparisons` |
 | `table` | Tabular detail with sorting, totals, and conditional formatting | `columns` |
 | `matrix` | Pivot or cross-tab with aggregates | `rows`, `columns`, `values` |
 

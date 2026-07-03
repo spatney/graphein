@@ -595,15 +595,34 @@ Dense category × category grid colored by a measure.
 
 ### kpi
 
-A single stat card: big value, label, delta indicator, and inline sparkline.
+The value tile — and the **only** single-number visual. At its simplest it degrades to a
+plain **card**: one big centered number with an optional caption. Add a `delta`, a
+`sparkline`, and/or `comparisons` and it grows into a full **scorecard** — a header (label
++ value + ▲/▼ delta), an inline trend with min/max/last markers, and a divider over a
+stack of comparison rows (`BU ▼ -2% : -268`).
 
 | Field | Type | Notes |
 | --- | --- | --- |
-| `value` | `number \| { field, aggregate? }` | A literal, or a field aggregated over `data`. |
-| `label` | `string` | Caption under/above the value. |
-| `delta` | `number \| { field, aggregate? }` | Drives the up/down indicator (e.g. `0.124` → +12.4%). |
+| `value` | `number \| { field, aggregate? }` | **Required.** A literal, or a field aggregated over `data`. |
+| `label` | `string` | Caption shown with the value. |
 | `format` | `string` | [Format hint](#format-mini-language) for the value. |
-| `sparkline` | `boolean \| { field }` | Inline trend from a numeric field. |
+| `delta` | `number \| { field, aggregate? }` | Drives the primary ▲/▼ indicator under the value (e.g. `0.124` → +12.4%). |
+| `sparkline` | `boolean \| { field?, markers? }` | Inline trend from a numeric field (`true` uses the value's field). `markers` toggles the min/max/last dots (default `true`). |
+| `comparisons` | `KpiComparison[]` | Named comparison rows beneath a divider (vs. budget, prior year, MoM …). See below. |
+| `align` | `'start' \| 'center' \| 'end'` | Horizontal alignment of value + label. Default `'center'`. |
+| `labelPosition` | `'above' \| 'below'` | Where the label sits relative to the value. Defaults to `'above'` when rich (delta/sparkline/comparisons), else `'below'` (the plain-card look). |
+| `unit` | `string` | Optional suffix drawn after the value (e.g. `'%'`, `'B'`, `'ms'`). |
+| `color` | `string` | Value color override (defaults to the theme text color). |
+
+**`KpiComparison`** — one row: `{ label, delta, amount?, format?, amountFormat?, invert? }`.
+The sign of `delta` drives the ▲/▼ glyph and its green/red color; `amount` shows the
+absolute change after the percentage (`BU ▼ -2% : -268`). `format`/`amountFormat` are
+[format hints](#format-mini-language) (default: signed percent, then the KPI's `format`);
+`invert: true` flips the color so a *decrease* reads as good.
+
+> **Degrades to a card:** with only a `value` (+ optional `label`), the KPI renders as a
+> clean centered number — reach for this when you want *just the headline metric*. A field
+> value may be aggregated (e.g. `aggregate: 'last'` shows the most recent row).
 
 → [`examples/kpi.json`](./examples/kpi.json)
 
@@ -754,19 +773,28 @@ tiles, each with a header label.
 
 ### gauge
 
-A radial dial showing one value against a `[min, max]` scale, with an optional `target`
-tick and qualitative background `bands`. Like [`kpi`](#kpi), the value is a literal
-**or** a field (optionally aggregated over `data`). Renders to canvas (headless‑safe).
+A clean **semicircular radial‑progress dial** showing one value against a `[min, max]`
+scale. The full rounded track is the scale (**"Target"**); an accent arc fills from the
+start to `value` (**"Actual"**); an optional `compare` value (e.g. a prior period) draws
+as a thinner concentric inner arc (**"Prior period"**). A big value readout sits in the
+middle with `label` beneath it, and an optional `legend` (top‑right) names the arcs. Like
+[`kpi`](#kpi), `value`/`target`/`compare` are literals **or** fields (optionally aggregated
+over `data`). Renders to canvas (headless‑safe).
 
 | Field | Type | Notes |
 | --- | --- | --- |
 | `value` | `ValueRef` | The measured value: a literal number, or `{ field, aggregate? }` summarized over `data`. |
 | `max` | `number` | **Required.** Scale end (full‑scale). |
 | `min` | `number` | Scale start (default `0`). |
-| `target` | `ValueRef` | Optional threshold drawn as a needle/tick. |
-| `bands` | `{ to: number, color? }[]` | Qualitative arc bands, each filling the scale up to `to`. |
+| `target` | `ValueRef` | Optional threshold drawn as a subtle tick across the arc. |
+| `compare` | `ValueRef` | Optional comparison value (e.g. a prior period) drawn as a thinner concentric inner arc. |
+| `bands` | `{ to: number, color? }[]` | Qualitative bands — recolor the value fill by the zone the value lands in. |
 | `label` | `string` | Caption under the value (defaults to the title or value field). |
-| `format` | `string` | Number format for the value + scale ticks (e.g. `,.0f`, `.0%`). |
+| `format` | `string` | Number format for the value readout (e.g. `,.0f`, `.0%`). |
+| `legend` | `boolean` | Show a legend naming the arcs (top‑right). Defaults to shown when `compare` is set. |
+| `valueLabel` | `string` | Legend label for the value (fill) arc. Default `'Actual'`. |
+| `compareLabel` | `string` | Legend label for the comparison arc. Default `'Prior period'`. |
+| `trackLabel` | `string` | Legend label for the full‑scale track. Default `'Target'`. |
 
 → [`examples/gauge.json`](./examples/gauge.json)
 
@@ -1029,7 +1057,7 @@ views out on a responsive grid, and **auto‑wires** cross‑interaction. Valida
 | `background` | `string` | transparent | Header band tint. |
 | `collapsed` | `boolean` | `false` | Start with the body hidden behind a clickable header. |
 
-**`DashboardView`** — `{ id, spec, x?, y?, w?, h?, title?, subtitle?, frame?, background?, accent?, padding?, responsive? }`.
+**`DashboardView`** — `{ id, spec, x?, y?, w?, h?, title?, subtitle?, frame?, background?, accent?, padding?, responsive?, interact? }`.
 `id` is unique within the dashboard (used for layout + link references). `spec` is any
 chart or slicer spec (inherits the dashboard's `data` when it has none). `x`/`y` are
 1‑based grid placement (omit to auto‑flow); `w`/`h` are column/row spans (sensible
@@ -1043,6 +1071,7 @@ per‑type defaults).
 | `accent` | `string` | — | Solid left accent bar color. |
 | `padding` | `'none' \| 'standard'` | `'standard'` | Use `'none'` for flush tables/maps. |
 | `responsive` | `{ maxWidth, w?, h?, hidden? }[]` | — | Per-view span overrides at section/dashboard widths; smallest matching `maxWidth` wins. |
+| `interact` | `'auto' \| 'none' \| 'source' \| 'target'` | `'auto'` | Role in auto cross-interaction. `'none'` = inert (never drives or reacts); `'source'` = drives filters but is never filtered/dimmed itself; `'target'` = reacts to others but never drives. |
 
 **`interactions: 'auto'`** (Power BI semantics):
 
@@ -1338,12 +1367,19 @@ mirror this surface.
 ### Animation
 
 Charts play a brief **entrance animation** the first time they render; **resizes**
-are always instant (no re‑animation, no jank while dragging):
+are always instant (no re‑animation, no jank while dragging). Each family uses the
+motion that best fits its marks — and every entrance's **final frame is
+pixel‑identical to a static draw**:
 
-- **Cartesian charts** (line/area/bar/scatter/box/heatmap) sweep their marks in
-  left‑to‑right with a short fade — the axes, gridlines, and labels are drawn
-  immediately so only the data "draws on".
-- **Pie, funnel, KPI, sankey, choropleth, tables** fade and rise in subtly.
+- **Line / area / scatter / box** sweep their marks in left‑to‑right with a short
+  fade — axes, gridlines, and labels draw immediately so only the data "draws on".
+- **Bars grow out of the value baseline** (both grouped and stacked; horizontal bars
+  grow from the left).
+- **Pie / donut / gauge arcs sweep in** radially (the gauge fill arc and readout climb
+  from the minimum to the value).
+- **KPI numbers count up** from 0 to the value (the box is sized from the final
+  number, so the layout never reflows mid‑count).
+- **Funnel, sankey, choropleth, heatmap, treemap, tables** fade and rise in subtly.
 
 On **`update()`** (new data or config), canvas‑mark charts
 (line/area/bar/scatter/box/pie/heatmap/sankey/choropleth) **cross‑fade** the marks
@@ -1351,6 +1387,11 @@ layer from the previous frame to the next — a smooth dissolve whose final fram
 pixel‑identical to an instant redraw. DOM charts (`kpi`/`table`/`matrix`) update
 instantly, and a simultaneous size change snaps (that's a resize, not a data
 morph) to avoid a stretched bitmap.
+
+> All entrance styles are automatic per chart type — there's no per‑motion spec field
+> to set. *Future work:* tweening the dim/highlight on a selection change and rolling
+> `kpi` numbers from the previous value on `update()` (today they snap; the
+> entrance count‑up covers first render, reloads, and remounts).
 
 Tuning via the `animation` field:
 

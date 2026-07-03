@@ -21,6 +21,7 @@ export const NAV: NavSection[] = [
       { label: 'Learn Track', to: '/learn' },
       { label: 'Playground', to: '/playground' },
       { label: 'Dashboard Playground', to: '/playground/dashboard' },
+      { label: 'Animation Playground', to: '/playground/animation' },
     ],
   },
   { id: 'charts', title: 'Chart Catalog', kind: 'charts' },

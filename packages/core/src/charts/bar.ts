@@ -113,6 +113,10 @@ function drawGroupedBars(ctx: CanvasRenderingContext2D, model: CartesianModel, r
   const subWidth = seriesCount > 1 ? bandWidth / seriesCount : bandWidth;
   const gap = seriesCount > 1 && subWidth > 3 ? Math.min(1, subWidth * 0.15) : 0;
   const barThick = Math.max(0, subWidth - gap);
+  // Entrance: interpolate every value-axis pixel toward the baseline so bars
+  // grow out of the axis. Identity (`grow(p) === p`) once progress reaches 1.
+  const t = model.entranceProgress ?? 1;
+  const grow = (pixel: number): number => model.y.baseline + (pixel - model.y.baseline) * t;
 
   model.series.forEach((series, seriesIndex) => {
     ctx.fillStyle = series.color;
@@ -125,7 +129,7 @@ function drawGroupedBars(ctx: CanvasRenderingContext2D, model: CartesianModel, r
       if (center == null) continue;
 
       const catStart = center - bandWidth / 2 + seriesIndex * subWidth + gap / 2;
-      const rect = orientedRect(horizontal, catStart, barThick, model.y.baseline, model.y.pixel(value), series.color);
+      const rect = orientedRect(horizontal, catStart, barThick, grow(model.y.baseline), grow(model.y.pixel(value)), series.color);
       if (rect) drawRect(ctx, rect, radius, pen, rowAlpha(model.emphasis, row));
     }
   });
@@ -140,6 +144,9 @@ function drawStackedBars(ctx: CanvasRenderingContext2D, model: CartesianModel, r
   const segments: StackSegment[] = [];
   const roundedEnds = new Map<string, number>();
   const bandWidth = model.x.bandwidth;
+  // Entrance: scale the whole stack out of the value baseline (see grouped bars).
+  const t = model.entranceProgress ?? 1;
+  const grow = (pixel: number): number => model.y.baseline + (pixel - model.y.baseline) * t;
 
   for (const series of model.series) {
     for (const row of series.rows) {
@@ -158,7 +165,7 @@ function drawStackedBars(ctx: CanvasRenderingContext2D, model: CartesianModel, r
       const top = base + value;
       totals.set(categoryKey, top);
 
-      const rect = orientedRect(horizontal, center - bandWidth / 2, bandWidth, model.y.pixel(base), model.y.pixel(top), series.color);
+      const rect = orientedRect(horizontal, center - bandWidth / 2, bandWidth, grow(model.y.pixel(base)), grow(model.y.pixel(top)), series.color);
       if (!rect) continue;
 
       segments.push({ ...rect, stackEndKey, alpha: rowAlpha(model.emphasis, row) });

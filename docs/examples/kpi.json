@@ -1,18 +1,22 @@
 {
   "type": "kpi",
-  "label": "Total sales",
-  "value": { "field": "sales", "aggregate": "sum" },
-  "delta": 0.124,
-  "format": "$,.0f",
-  "sparkline": true,
+  "label": "Total Costs AC",
+  "value": { "field": "cost", "aggregate": "sum" },
+  "format": ",.0f",
+  "sparkline": { "field": "cost", "markers": true },
+  "comparisons": [
+    { "label": "BU", "delta": -0.02, "amount": -268 },
+    { "label": "PY", "delta": 0.02, "amount": 295 },
+    { "label": "MoM", "delta": 0.01, "amount": 96 }
+  ],
   "data": [
-    { "month": "2024-01", "sales": 5200 },
-    { "month": "2024-02", "sales": 5380 },
-    { "month": "2024-03", "sales": 5120 },
-    { "month": "2024-04", "sales": 5610 },
-    { "month": "2024-05", "sales": 5840 },
-    { "month": "2024-06", "sales": 6020 },
-    { "month": "2024-07", "sales": 6310 },
-    { "month": "2024-08", "sales": 6580 }
+    { "month": "2024-01", "cost": 1520 },
+    { "month": "2024-02", "cost": 1480 },
+    { "month": "2024-03", "cost": 1610 },
+    { "month": "2024-04", "cost": 1575 },
+    { "month": "2024-05", "cost": 1548 },
+    { "month": "2024-06", "cost": 1602 },
+    { "month": "2024-07", "cost": 1630 },
+    { "month": "2024-08", "cost": 1620 }
   ]
 }

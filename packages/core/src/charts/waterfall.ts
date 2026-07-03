@@ -20,16 +20,19 @@ import { addOverlayText } from './chrome';
 import { formatValue, formatNumber } from '../format';
 import { buildWaterfallModel, type WaterfallBar, type WaterfallModel } from '../runtime/waterfall';
 import type { RenderContext } from './index';
+import { rowAlpha } from './emphasis';
 
 /** Connector lines joining the top of one bar to the start of the next. */
-function drawConnectors(surface: Surface, model: WaterfallModel): void {
+function drawConnectors(surface: Surface, model: WaterfallModel, alphaOf: (bar: WaterfallBar) => number): void {
   if (model.connectors.length === 0) return;
   const ctx = surface.marks.ctx;
   const color = model.tokens.color.axis;
 
   if (model.sketch) {
     const pen = new RoughPen(ctx, model.sketch);
-    for (const c of model.connectors) {
+    for (let i = 0; i < model.connectors.length; i += 1) {
+      const c = model.connectors[i];
+      ctx.globalAlpha = alphaOf(model.bars[i]);
       pen.polyline(
         [
           { x: c.x1, y: c.y },
@@ -37,6 +40,7 @@ function drawConnectors(surface: Surface, model: WaterfallModel): void {
         ],
         { stroke: color },
       );
+      ctx.globalAlpha = 1;
     }
     return;
   }
@@ -45,25 +49,30 @@ function drawConnectors(surface: Surface, model: WaterfallModel): void {
   ctx.strokeStyle = color;
   ctx.lineWidth = 1;
   ctx.setLineDash([2, 2]);
-  ctx.beginPath();
-  for (const c of model.connectors) {
+  for (let i = 0; i < model.connectors.length; i += 1) {
+    const c = model.connectors[i];
     const y = Math.round(c.y) + 0.5;
+    ctx.globalAlpha = alphaOf(model.bars[i]);
+    ctx.beginPath();
     ctx.moveTo(c.x1, y);
     ctx.lineTo(c.x2, y);
+    ctx.stroke();
+    ctx.globalAlpha = 1;
   }
-  ctx.stroke();
   ctx.restore();
 }
 
 /** Paint the floating bars (rounded, colored by step direction / total). */
-function drawBars(surface: Surface, model: WaterfallModel): void {
+function drawBars(surface: Surface, model: WaterfallModel, alphaOf: (bar: WaterfallBar) => number): void {
   const ctx = surface.marks.ctx;
   const pen = model.sketch ? new RoughPen(ctx, model.sketch) : null;
   for (const bar of model.bars) {
     const { rect } = bar;
     if (rect.width <= 0 || rect.height <= 0) continue;
+    ctx.globalAlpha = alphaOf(bar);
     if (pen) {
       pen.rect(rect.x, rect.y, rect.width, rect.height, { stroke: bar.color, fill: bar.color });
+      ctx.globalAlpha = 1;
       continue;
     }
     const r = Math.min(model.cornerRadius, rect.width / 2, rect.height / 2);
@@ -71,6 +80,7 @@ function drawBars(surface: Surface, model: WaterfallModel): void {
     roundedRect(ctx, rect.x, rect.y, rect.width, rect.height, [r, r, r, r]);
     ctx.fillStyle = bar.color;
     ctx.fill();
+    ctx.globalAlpha = 1;
   }
 }
 
@@ -111,21 +121,24 @@ export function drawWaterfall(
   spec: ChartSpec,
   tokens: ThemeTokens,
   size: Size,
-  _context?: RenderContext,
+  context?: RenderContext,
 ): InteractionModel | void {
   const waterfall = spec as WaterfallSpec;
   const model = buildWaterfallModel(waterfall, tokens, size);
+  const emphasis = context?.emphasis ?? null;
+  const stageField = waterfall.encoding.stage.field;
+  const alphaOf = (bar: WaterfallBar): number =>
+    bar.stageValue === undefined ? 1 : rowAlpha(emphasis, { [stageField]: bar.stageValue });
 
   drawAxesUnderlay(surface, model.base);
-  drawConnectors(surface, model);
-  drawBars(surface, model);
+  drawConnectors(surface, model, alphaOf);
+  drawBars(surface, model, alphaOf);
   drawLabels(surface, model);
   drawOverlay(surface, model.base);
 
   if (model.bars.length === 0) return;
 
   const { plot, format } = model;
-  const stageField = waterfall.encoding.stage.field;
   const valueLabel = waterfall.encoding.value.title ?? waterfall.encoding.value.field;
   const fmtNum = (v: number): string => (format ? formatValue(v, format) : formatNumber(v, ','));
 

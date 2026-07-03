@@ -151,6 +151,11 @@ function autoParamName(view: DashboardView): string {
   return existing ?? `__sel__${view.id}`;
 }
 
+/** A view's cross-interaction role (default 'auto' = full participation). */
+function roleOf(view: DashboardView): 'auto' | 'none' | 'source' | 'target' {
+  return view.interact ?? 'auto';
+}
+
 /**
  * Rewrite a dashboard's views, injecting the params/highlight/filter that
  * implement the requested cross-interaction. Returns new view objects with new
@@ -167,6 +172,9 @@ export function wireViews(
   const sources: WiredSource[] = [];
   out.forEach((v, i) => {
     const type = v.spec.type;
+    // 'none'/'target' views never drive interactions, so they aren't sources.
+    const role = roleOf(v);
+    if (role === 'none' || role === 'target') return;
     if (isSlicerType(type)) {
       const s = v.spec as BaseSlicerSpec;
       sources.push({
@@ -205,11 +213,16 @@ export function wireViews(
           name: src.param,
           select: { type: 'point', on: 'click', fields: src.fields },
         });
-        out[src.view].spec = addHighlight(out[src.view].spec, src.param);
+        // A 'source'-role view drives filters but is never dimmed itself.
+        if (roleOf(out[src.view]) !== 'source') {
+          out[src.view].spec = addHighlight(out[src.view].spec, src.param);
+        }
       }
       out.forEach((v, j) => {
         if (isSlicerType(v.spec.type)) return; // slicers aren't highlight/filter targets
         if (j === src.view) return; // a source filters the rest of the page, not itself
+        const trole = roleOf(v);
+        if (trole === 'none' || trole === 'source') return; // 'none'/'source' are never filtered
         out[j].spec = addFilterParam(out[j].spec, src.param);
       });
     }

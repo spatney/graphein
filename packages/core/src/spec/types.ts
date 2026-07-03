@@ -536,16 +536,62 @@ export interface FunnelSpec extends BaseSpec {
 
 export type ValueRef = number | { field: string; aggregate?: AggOp };
 
+/**
+ * A named comparison row on a {@link KpiSpec} (e.g. vs. budget, prior year,
+ * month-over-month). The sign of `delta` drives the ▲/▼ indicator and its
+ * positive/negative color; an optional `amount` shows the absolute change after
+ * the percentage (`BU ▼ -2% : -268`).
+ */
+export interface KpiComparison {
+  /** Short caption shown before the indicator (e.g. 'BU', 'PY', 'MoM'). */
+  label: string;
+  /** The change — its sign drives the ▲/▼ indicator and green/red color. */
+  delta: ValueRef;
+  /** Absolute amount shown after the percentage (e.g. `: -268`). */
+  amount?: ValueRef;
+  /** Format for `delta` (default: signed percent, e.g. `-0.02` → `-2%`). */
+  format?: string;
+  /** Format for `amount` (default: the KPI's `format`, else a plain integer). */
+  amountFormat?: string;
+  /** Flip the color semantics so a *decrease* reads as good (green ▼). */
+  invert?: boolean;
+}
+
+/**
+ * KPI — the value tile, and the *only* single-number visual. At its simplest it
+ * is one big number with an optional caption (a "card"); add a `delta`, a
+ * `sparkline`, and/or `comparisons` and it grows into a full scorecard. It
+ * supports horizontal `align`, a `label` placed `above`/`below`, a `unit`
+ * suffix, and a value `color`.
+ */
 export interface KpiSpec extends BaseSpec {
   type: 'kpi';
   /** Literal value or a field (optionally aggregated over data). */
   value: ValueRef;
+  /** Caption shown with the value. */
   label?: string;
-  /** Delta vs. a comparison, drives the up/down indicator. */
-  delta?: ValueRef;
+  /** d3-format string for the value (e.g. ',.0f', '$,.2f', '.1%'). */
   format?: string;
-  /** Inline sparkline from a numeric field. */
-  sparkline?: boolean | { field: string };
+  /** Primary delta vs. a comparison — drives an ▲/▼ indicator under the value. */
+  delta?: ValueRef;
+  /**
+   * Inline trend from a numeric field. `true` uses the value's field; an object
+   * names the `field` and can toggle the min/max/last `markers` (default true).
+   */
+  sparkline?: boolean | { field?: string; markers?: boolean };
+  /** Named comparison rows (vs. budget, prior year, MoM …) beneath the value. */
+  comparisons?: KpiComparison[];
+  /** Horizontal alignment of the value + label block. Default 'center'. */
+  align?: 'start' | 'center' | 'end';
+  /**
+   * Where the label sits relative to the value. Defaults to 'above' when the KPI
+   * has a delta/sparkline/comparisons, otherwise 'below' (the plain-card look).
+   */
+  labelPosition?: 'above' | 'below';
+  /** Optional unit/suffix drawn after the value (e.g. '%', 'ms', 'MB'). */
+  unit?: string;
+  /** Value color override (defaults to the theme text color). */
+  color?: string;
 }
 
 /**
@@ -574,9 +620,14 @@ export interface TreemapSpec extends BaseSpec {
 }
 
 /**
- * Gauge — a radial dial showing a single value against a `[min, max]` scale,
- * with an optional `target` needle and qualitative background `bands`. The
- * value is a literal or a field (optionally aggregated, like {@link KpiSpec}).
+ * Gauge — a clean semicircular radial-progress dial showing one value against a
+ * `[min, max]` scale. The full track is the scale ("Target"); an accent arc
+ * fills from the start to `value` ("Actual"); an optional `compare` value (e.g.
+ * a prior period) draws as a thinner concentric inner arc. A big value readout
+ * sits in the middle with `label` beneath it, and an optional `legend` names the
+ * arcs. `value`/`target`/`compare` are literals or fields (optionally
+ * aggregated, like {@link KpiSpec}). Qualitative `bands` recolor the fill by the
+ * zone the value lands in, and `target` draws a subtle threshold tick.
  */
 export interface GaugeSpec extends BaseSpec {
   type: 'gauge';
@@ -586,14 +637,30 @@ export interface GaugeSpec extends BaseSpec {
   min?: number;
   /** Scale end — the gauge's full-scale (required). */
   max: number;
-  /** Optional target/threshold marker drawn as a needle/tick. */
+  /** Optional target/threshold marker drawn as a subtle tick across the arc. */
   target?: ValueRef;
+  /**
+   * Optional comparison value (e.g. a prior period) drawn as a thinner
+   * concentric arc just inside the main track.
+   */
+  compare?: ValueRef;
   /** Caption under the value (defaults to the spec title or value field). */
   label?: string;
-  /** Number format for the value + scale ticks (e.g. ',.0f', '.0%'). */
+  /** Number format for the value readout (e.g. ',.0f', '.0%'). */
   format?: string;
-  /** Qualitative arc bands, each filling the scale up to `to`. */
+  /** Qualitative arc bands — recolor the fill by the zone the value lands in. */
   bands?: { to: number; color?: string }[];
+  /**
+   * Show a legend naming the value / comparison / track arcs (top-right).
+   * Defaults to shown when `compare` is set; otherwise hidden.
+   */
+  legend?: boolean;
+  /** Legend label for the value (fill) arc. Default 'Actual'. */
+  valueLabel?: string;
+  /** Legend label for the comparison arc. Default 'Prior period'. */
+  compareLabel?: string;
+  /** Legend label for the full-scale track. Default 'Target'. */
+  trackLabel?: string;
 }
 
 /**

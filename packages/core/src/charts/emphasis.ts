@@ -32,3 +32,29 @@ export function seriesAlpha(
   if (!emphasis) return 1;
   return seriesMatches(emphasis, series) ? 1 : emphasis.dim;
 }
+
+/** How an active emphasis intersects a series' rows. */
+export type SeriesEmphasisMode = 'all' | 'none' | 'partial';
+
+/**
+ * Classify how the active emphasis intersects a continuous series' rows:
+ * - `all` (or no emphasis) → draw the whole series at full strength.
+ * - `none` → no row matches; dim the whole series to `emphasis.dim`.
+ * - `partial` → some but not all rows match; renderers should dim the
+ *   continuous mark (stroke/fill) to `emphasis.dim` yet keep the *matching*
+ *   points at full strength. This is the Power BI combo behavior: selecting one
+ *   category on a shared axis lights that point on the line and dims the rest,
+ *   and it also fixes combo line/area layers (whose single series holds every
+ *   row, so `seriesAlpha` alone never dims them).
+ */
+export function seriesEmphasisMode(
+  emphasis: Emphasis | null | undefined,
+  series: Pick<ResolvedSeries, 'rows'>,
+): SeriesEmphasisMode {
+  if (!emphasis) return 'all';
+  let matched = 0;
+  for (const row of series.rows) if (emphasis.match(row)) matched++;
+  if (matched === 0) return 'none';
+  if (matched === series.rows.length) return 'all';
+  return 'partial';
+}

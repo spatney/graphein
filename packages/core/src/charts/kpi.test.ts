@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 import { beforeAll, describe, expect, it } from 'vitest';
 import { validateSpec } from '../spec/validate';
-import type { ChartSpec, KpiSpec } from '../spec/types';
+import type { ChartSpec, KpiSpec, KpiComparison } from '../spec/types';
 import { render } from '../runtime/render';
 import type { Surface } from '../render/surface';
 import { resolveTheme } from '../theme';
@@ -93,6 +93,18 @@ describe('drawKpi — smoke', () => {
 
     expect(surface.overlay.textContent ?? '').toContain('▼ -50.0%');
   });
+
+  it('rolls the number from 0 toward the value during the entrance (valueProgress)', () => {
+    const surface = makeSurface();
+    drawKpi(
+      surface,
+      kpiSpec({ value: 100, delta: undefined, format: ',.0f' }),
+      resolveTheme('light'),
+      { width: 640, height: 400 },
+      { valueProgress: 0.5 },
+    );
+    expect(surface.overlay.textContent ?? '').toContain('50');
+  });
 });
 
 describe('render — kpi DOM', () => {
@@ -155,5 +167,148 @@ describe('render — kpi DOM', () => {
 
     expect(container.textContent).toContain('—');
     expect(container.querySelector('svg')).toBeNull();
+  });
+});
+
+describe('drawKpi — comparisons + card degradation', () => {
+  it('renders comparison rows with labels and signed, colored values', () => {
+    const surface = makeSurface();
+    drawKpi(
+      surface,
+      kpiSpec({
+        value: 12585,
+        delta: undefined,
+        format: ',.0f',
+        comparisons: [
+          { label: 'BU', delta: -0.02, amount: -268 },
+          { label: 'PY', delta: 0.02, amount: 295 },
+        ],
+      }),
+      resolveTheme('light'),
+      { width: 360, height: 320 },
+    );
+
+    const text = surface.overlay.textContent ?? '';
+    expect(text).toContain('12,585');
+    expect(text).toContain('BU');
+    expect(text).toContain('▼ -2% : -268');
+    expect(text).toContain('PY');
+    expect(text).toContain('▲ 2% : 295');
+  });
+
+  it('degrades to a plain card with only a value + label (no arrows, no sparkline)', () => {
+    const surface = makeSurface();
+    drawKpi(
+      surface,
+      kpiSpec({ value: 42, delta: undefined, label: 'Active users', format: ',.0f' }),
+      resolveTheme('light'),
+      { width: 320, height: 200 },
+    );
+
+    const text = surface.overlay.textContent ?? '';
+    expect(text).toContain('42');
+    expect(text).toContain('Active users');
+    expect(text).not.toContain('▲');
+    expect(text).not.toContain('▼');
+    expect(surface.overlay.querySelector('svg')).toBeNull();
+  });
+
+  it('renders a unit suffix after the value', () => {
+    const surface = makeSurface();
+    drawKpi(
+      surface,
+      kpiSpec({ value: 77.7, delta: undefined, format: ',.1f', unit: 'B' }),
+      resolveTheme('light'),
+      { width: 320, height: 200 },
+    );
+    expect(surface.overlay.textContent ?? '').toContain('B');
+  });
+
+  it('does not draw its own background or border (consistent with other visuals)', () => {
+    const surface = makeSurface();
+    drawKpi(surface, kpiSpec({ value: 10, delta: undefined }), resolveTheme('light'), { width: 320, height: 200 });
+    const tile = surface.overlay.firstElementChild as HTMLElement;
+    expect(tile).toBeTruthy();
+    expect(tile.style.background).toBe('');
+    expect(tile.style.border).toBe('');
+  });
+});
+
+describe('drawKpi — sparkline markers', () => {
+  const sparkSpec = (markers: boolean) =>
+    kpiSpec({
+      value: { field: 'v', aggregate: 'sum' },
+      delta: undefined,
+      data: [{ v: 3 }, { v: 1 }, { v: 5 }, { v: 2 }],
+      sparkline: { field: 'v', markers },
+    });
+
+  it('draws min/max/last marker circles by default', () => {
+    const surface = makeSurface();
+    drawKpi(surface, sparkSpec(true), resolveTheme('light'), { width: 360, height: 260 });
+    expect(surface.overlay.querySelectorAll('svg circle').length).toBeGreaterThanOrEqual(2);
+  });
+
+  it('omits markers when markers:false but keeps the line', () => {
+    const surface = makeSurface();
+    drawKpi(surface, sparkSpec(false), resolveTheme('light'), { width: 360, height: 260 });
+    expect(surface.overlay.querySelectorAll('svg circle').length).toBe(0);
+    expect(surface.overlay.querySelector('svg path[stroke]')).not.toBeNull();
+  });
+});
+
+describe('drawKpi — headless canvas', () => {
+  it('paints a rich scorecard without creating any DOM overlay', () => {
+    const surface = {
+      headless: true,
+      marks: { ctx: fakeContext() },
+      overlay: document.createElement('div'),
+      width: 400,
+      height: 300,
+    } as unknown as Surface;
+
+    expect(() =>
+      drawKpi(
+        surface,
+        kpiSpec({
+          value: { field: 'v', aggregate: 'sum' },
+          format: ',.0f',
+          data: [{ v: 1 }, { v: 3 }, { v: 2 }],
+          sparkline: { field: 'v' },
+          comparisons: [{ label: 'PY', delta: 0.02, amount: 295 }],
+        }),
+        resolveTheme('dark'),
+        { width: 400, height: 300 },
+      ),
+    ).not.toThrow();
+    expect(surface.overlay.childElementCount).toBe(0);
+  });
+});
+
+describe('validateSpec — kpi (rich fields)', () => {
+  it('accepts comparisons, a sparkline object, align, labelPosition, unit, and color', () => {
+    expect(
+      validateSpec(
+        kpiSpec({
+          comparisons: [{ label: 'BU', delta: -0.02, amount: -268 }],
+          sparkline: { field: 'v', markers: false },
+          align: 'start',
+          labelPosition: 'above',
+          unit: 'B',
+          color: '#333',
+        }),
+      ).errors,
+    ).toEqual([]);
+  });
+
+  it('rejects a bad align and a malformed comparison', () => {
+    const errs = validateSpec(
+      kpiSpec({
+        align: 'middle' as unknown as KpiSpec['align'],
+        comparisons: [{ label: '', delta: undefined } as unknown as KpiComparison],
+      }),
+    ).errors.map((e) => e.path);
+    expect(errs).toContain('align');
+    expect(errs.some((p) => p.startsWith('comparisons[0]'))).toBe(true);
   });
 });

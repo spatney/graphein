@@ -7,7 +7,7 @@
  */
 
 import type { Datum, Size } from '../types';
-import type { ChartSpec, ChartType } from '../spec/types';
+import type { ChartSpec, ChartType, KpiSpec, ValueRef } from '../spec/types';
 import { resolveSketch } from '../spec/sketch';
 import { applyTransforms } from '../spec/transform';
 import { resolveTheme, withSketchFont, ensureSketchFont, type ThemeTokens } from '../theme';
@@ -30,6 +30,7 @@ import {
   drawTrendlineLabels,
   type CartesianRenderer,
 } from '../charts';
+import { kpiSparklineSeries } from '../charts/kpi';
 import { InteractionController, buildCartesianInteraction } from '../interaction';
 import type { InteractionModel } from '../interaction';
 import { createSelectionStore, type SelectionStore } from '../interaction/store';
@@ -42,6 +43,7 @@ import {
   type SelectConfig,
 } from '../interaction/select';
 import { filterRows } from '../interaction/predicate';
+import { resolveValueRef } from '../pivot';
 import type { RenderContext } from '../charts';
 import type { LegendHitRegion } from '../interaction';
 import type { SelectionValue } from '../spec/selection';
@@ -130,6 +132,12 @@ const CANVAS_MARK_TYPES: ReadonlySet<ChartType> = new Set<ChartType>([
   'sankey',
   'choropleth',
 ]);
+
+/** Value charts whose number rolls up from 0 on entrance (kpi). */
+const COUNT_UP_TYPES: ReadonlySet<ChartType> = new Set<ChartType>(['kpi']);
+
+/** Radial charts whose wedges/needle sweep in on entrance (pie/gauge). */
+const SWEEP_TYPES: ReadonlySet<ChartType> = new Set<ChartType>(['pie', 'gauge']);
 
 /** Stable empty-data sentinel so the no-data path keeps a single reference. */
 const EMPTY_DATA: Datum[] = [];
@@ -257,6 +265,16 @@ export function render(
   let interaction: InteractionController | undefined;
   let entrance: AnimationHandle | undefined;
   let updateTransition: AnimationHandle | undefined;
+  // The value the most recent draw() resolved for a single-value visual
+  // (kpi/gauge), so a later data update() can tween the number/needle from
+  // it to the new value instead of snapping. Null for non-value visuals.
+  let lastValue: number | null = null;
+  // Parallel to lastValue for the gauge comparison arc, so a data update() tweens
+  // the "prior period" arc from its previous value like the main value arc.
+  let lastCompare: number | null = null;
+  // Parallel to lastValue for a kpi sparkline, so a data update() can morph the
+  // trend line from its previous shape into the new one (see morphSparkline).
+  let lastSparkline: number[] | null = null;
   let destroyed = false;
   // The size we last actually drew at. The resize observer redraws only when the
   // container's measured size diverges from this, so a resize that lands between
@@ -302,7 +320,12 @@ export function render(
   }
   const hostListeners = new Set<SelectionChangeListener>();
 
-  const draw = (animateEntrance: boolean): void => {
+  const draw = (
+    animateEntrance: boolean,
+    valueTweenFrom?: number,
+    compareTweenFrom?: number,
+    sparklineTweenFrom?: number[],
+  ): void => {
     entrance?.cancel();
     entrance = undefined;
     updateTransition?.cancel();
@@ -341,6 +364,17 @@ export function render(
     let facetRpt: RenderReport | undefined;
     let legendSelect: { cfg: LegendSelectionConfig; hits: LegendHitRegion[] } | null = null;
     const type = currentSpec.type;
+    // Remember the value a single-value visual resolves this frame (over the
+    // possibly cross-filtered rows the renderer actually sees), so a later
+    // update() can tween the number/needle from it — see update()'s valueTween.
+    if (COUNT_UP_TYPES.has(type) || SWEEP_TYPES.has(type)) {
+      lastValue = resolveValueRef((effectiveSpec as { value?: ValueRef }).value, effectiveSpec.data ?? EMPTY_DATA);
+      lastCompare = SWEEP_TYPES.has(type)
+        ? resolveValueRef((effectiveSpec as { compare?: ValueRef }).compare, effectiveSpec.data ?? EMPTY_DATA)
+        : null;
+      lastSparkline =
+        type === 'kpi' ? kpiSparklineSeries(effectiveSpec as KpiSpec, effectiveSpec.data ?? EMPTY_DATA) : null;
+    }
     // Faceting: a trellis grid of comparable panels on one canvas. Static in v1
     // (no per-panel interaction), so it short-circuits the normal dispatch.
     const facetLayout = isFaceted(effectiveSpec) ? buildFacetModels(effectiveSpec, tokens, size) : null;
@@ -379,6 +413,7 @@ export function render(
           currentSpec.background,
           anim,
           finishEntrance,
+          type === 'bar' ? 'grow' : 'wipe',
         );
       }
     } else {
@@ -396,11 +431,55 @@ export function render(
           },
         };
         interactionModel = renderer(surface, effectiveSpec, tokens, size, ctx) ?? null;
+        if (anim.enabled) {
+          if (COUNT_UP_TYPES.has(type) || SWEEP_TYPES.has(type)) {
+            // Re-run the renderer each frame with an interpolation progress mixed
+            // into its context (number roll-up / arc sweep). The final frame is
+            // pixel-identical to the static draw above.
+            const key = COUNT_UP_TYPES.has(type) ? 'valueProgress' : 'sweepProgress';
+            entrance = runCustomProgress(anim, finishEntrance, (t) => {
+              surface.overlay.replaceChildren();
+              surface.marks.clear();
+              paintBackground(surface, tokens, currentSpec.background);
+              renderer(surface, effectiveSpec, tokens, size, { ...ctx, [key]: t });
+            });
+          } else {
+            entrance = runFadeEntrance(surface, anim, finishEntrance);
+          }
+        } else if (
+          (valueTweenFrom !== undefined || sparklineTweenFrom !== undefined) &&
+          (COUNT_UP_TYPES.has(type) || SWEEP_TYPES.has(type))
+        ) {
+          // Data update() on a value visual: tween the number/needle from the
+          // previously-shown value (valueTweenFrom) to the value just drawn above,
+          // reusing the entrance count-up/sweep loop. The synchronous draw already
+          // painted the final value (so SSR/no-rAF/test reads stay final); the first
+          // rAF frame rolls back to ~the old value and animates forward.
+          const tween = resolveUpdate(currentSpec.animation, {
+            reducedMotion: prefersReducedMotion(),
+            disabled: globalThis.__GRAPHEIN_DISABLE_ANIM === true,
+          });
+          if (tween.enabled) {
+            const key = COUNT_UP_TYPES.has(type) ? 'valueProgress' : 'sweepProgress';
+            entrance = runCustomProgress(tween, finishEntrance, (t) => {
+              surface.overlay.replaceChildren();
+              surface.marks.clear();
+              paintBackground(surface, tokens, currentSpec.background);
+              renderer(surface, effectiveSpec, tokens, size, {
+                ...ctx,
+                valueFrom: valueTweenFrom,
+                compareFrom: compareTweenFrom,
+                sparklineFrom: sparklineTweenFrom,
+                [key]: t,
+              });
+            });
+          }
+        }
       } else {
         drawPlaceholder(surface, tokens, `“${type}” renderer not yet registered`);
-      }
-      if (anim.enabled) {
-        entrance = runFadeEntrance(surface, anim, finishEntrance);
+        if (anim.enabled) {
+          entrance = runFadeEntrance(surface, anim, finishEntrance);
+        }
       }
     }
 
@@ -581,8 +660,34 @@ export function render(
         anim.enabled && CANVAS_MARK_TYPES.has(prevType) && CANVAS_MARK_TYPES.has(next.type);
       const before = wantFade ? snapshotLayer(surface.marks) : undefined;
 
+      // Value visuals (kpi/gauge) aren't canvas-mark kinds, so instead of a
+      // bitmap cross-fade we roll the number / sweep the needle from the value the
+      // last draw showed to the new one. Needs the same value type on both sides
+      // and a real previous value; draw() gates the actual motion on resolveUpdate
+      // (reduced-motion / screenshot kill-switch → snaps).
+      const prevValue = lastValue;
+      const prevCompare = lastCompare;
+      const prevSparkline = lastSparkline;
+      const wantValueTween =
+        prevType === next.type &&
+        (COUNT_UP_TYPES.has(next.type) || SWEEP_TYPES.has(next.type)) &&
+        prevValue != null;
+      // A KPI can morph its sparkline into the new shape even when the numeric
+      // value itself is unavailable (shows "—"), so drive that off the previous
+      // series independently of the value roll-up.
+      const wantSparklineTween =
+        prevType === next.type &&
+        next.type === 'kpi' &&
+        prevSparkline != null &&
+        prevSparkline.length > 0;
+
       currentSpec = next;
-      draw(false);
+      draw(
+        false,
+        wantValueTween ? (prevValue ?? undefined) : undefined,
+        wantValueTween ? (prevCompare ?? undefined) : undefined,
+        wantValueTween || wantSparklineTween ? (prevSparkline ?? undefined) : undefined,
+      );
 
       if (
         before &&
@@ -611,9 +716,11 @@ export function render(
 }
 
 /**
- * Cartesian entrance: a left-to-right wipe with a brief fade. Gridlines + axis
- * baselines stay fully drawn while the data marks sweep in. The final frame is
- * pixel-identical to a static draw.
+ * Cartesian entrance. Two modes: a left-to-right `wipe` with a brief fade
+ * (line/area/scatter/box), or `grow` where the renderer re-runs each frame with
+ * an `entranceProgress` so bars rise out of the value baseline. Gridlines + axis
+ * baselines stay fully drawn throughout; the final frame is pixel-identical to a
+ * static draw.
  */
 function runCartesianEntrance(
   surface: Surface,
@@ -623,6 +730,7 @@ function runCartesianEntrance(
   background: string | undefined,
   anim: ResolvedEntrance,
   onDone: () => void,
+  mode: 'wipe' | 'grow' = 'wipe',
 ): AnimationHandle {
   const ctx = surface.marks.ctx;
   const { plot } = model;
@@ -635,6 +743,16 @@ function runCartesianEntrance(
     ctx.fillRect(0, 0, surface.width, surface.height);
     ctx.restore();
     drawAxesUnderlay(surface, model);
+    if (mode === 'grow') {
+      // Marks grow from the baseline; leave the shared model clean afterwards so
+      // interaction/report code always sees the fully-drawn state.
+      model.entranceProgress = t;
+      renderer(surface, model);
+      model.entranceProgress = undefined;
+      drawTrendlines(surface, model);
+      drawAnnotations(surface, model);
+      return;
+    }
     if (t <= 0) return;
     ctx.save();
     ctx.globalAlpha = Math.min(1, 0.2 + 0.8 * t);
@@ -654,6 +772,34 @@ function runCartesianEntrance(
     onUpdate: paintFrame,
     onComplete: () => {
       paintFrame(1);
+      onDone();
+    },
+  });
+}
+
+/**
+ * Custom-chart entrance that re-renders the visual each frame with an
+ * interpolation progress (0..1) mixed into its RenderContext — the number
+ * roll-up (kpi) and arc sweep (pie/gauge). `paint` clears the layers and
+ * repaints; the final frame (t=1) is pixel-identical to a static draw.
+ *
+ * Note we do *not* paint frame 0 synchronously: the caller already rendered the
+ * final state, and `animate()` schedules the first frame via rAF (which runs
+ * before the browser's first paint, so the roll still starts from ~0 with no
+ * flash). This keeps the synchronous DOM — and thus SSR / no-rAF / test reads —
+ * showing the final value rather than 0.
+ */
+function runCustomProgress(
+  anim: ResolvedEntrance,
+  onDone: () => void,
+  paint: (t: number) => void,
+): AnimationHandle {
+  return animate({
+    duration: anim.duration,
+    easing: anim.easing,
+    onUpdate: paint,
+    onComplete: () => {
+      paint(1);
       onDone();
     },
   });

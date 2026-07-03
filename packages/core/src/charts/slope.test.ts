@@ -74,8 +74,9 @@ describe('buildSlopeModel', () => {
 
 // --- End-to-end draw smoke ------------------------------------------------
 
-function fakeContext(): { ctx: CanvasRenderingContext2D; calls: () => number } {
+function fakeContext(): { ctx: CanvasRenderingContext2D; calls: () => number; alphas: number[] } {
   let count = 0;
+  const alphas: number[] = [];
   const grad = { addColorStop() {} };
   const data: Record<string, unknown> = {
     canvas: { width: 640, height: 400 },
@@ -93,23 +94,25 @@ function fakeContext(): { ctx: CanvasRenderingContext2D; calls: () => number } {
         return undefined;
       };
     },
-    set() {
+    set(t, prop: string, value) {
+      if (prop === 'globalAlpha') alphas.push(value as number);
+      t[prop] = value;
       return true;
     },
   }) as unknown as CanvasRenderingContext2D;
-  return { ctx, calls: () => count };
+  return { ctx, calls: () => count, alphas };
 }
 
 describe('drawSlope — smoke', () => {
   const makeSurface = () => {
-    const { ctx, calls } = fakeContext();
+    const { ctx, calls, alphas } = fakeContext();
     const surface = {
       marks: { ctx },
       overlay: document.createElement('div'),
       width: 640,
       height: 400,
     } as unknown as Surface;
-    return { surface, calls };
+    return { surface, calls, alphas };
   };
 
   it('renders without throwing and emits direct series labels', () => {
@@ -128,5 +131,15 @@ describe('drawSlope — smoke', () => {
     });
     const text = surface.overlay.textContent ?? '';
     expect(text).not.toContain('A');
+  });
+
+  it('dims non-matching series under emphasis', () => {
+    const { surface, alphas } = makeSurface();
+    drawSlope(surface, slopeSpec(), resolveTheme('light'), { width: 640, height: 400 }, {
+      emphasis: { match: (row) => row.team === 'A', dim: 0.3 },
+    });
+
+    expect(alphas).toContain(0.3);
+    expect(alphas).toContain(1);
   });
 });

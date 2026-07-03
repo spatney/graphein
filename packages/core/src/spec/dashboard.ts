@@ -54,6 +54,15 @@ export interface DashboardView {
   padding?: 'none' | 'standard';
   /** Per-view responsive span overrides; smallest matching maxWidth wins. */
   responsive?: DashboardResponsiveSpan[];
+  /**
+   * This view's role in `interactions: 'auto'` cross-interaction. Default:
+   * full participation (it both drives and reacts).
+   * - 'none': inert — never filters/highlights others and never reacts.
+   * - 'source': can drive filters/highlights but is never filtered or dimmed.
+   * - 'target': reacts to others but never drives (e.g. a read-only detail chart).
+   * Ignored when `interactions` is `'none'` or an explicit {@link InteractionLink} array.
+   */
+  interact?: 'auto' | 'none' | 'source' | 'target';
 }
 
 /** Explicit cross-interaction from one view to others (overrides auto-wiring). */

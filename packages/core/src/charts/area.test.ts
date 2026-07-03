@@ -35,10 +35,21 @@ function spec(over: Partial<AreaSpec> = {}): AreaSpec {
   };
 }
 
-function fakeContext(): { ctx: CanvasRenderingContext2D; calls: () => number; methodCalls: (name: string) => number; alphas: () => number[] } {
+type ArcCall = { x: number; y: number; alpha: number };
+
+function fakeContext(): {
+  ctx: CanvasRenderingContext2D;
+  calls: () => number;
+  methodCalls: (name: string) => number;
+  alphas: () => number[];
+  methodAlphas: (name: string) => number[];
+  arcs: () => ArcCall[];
+} {
   let count = 0;
   const methods = new Map<string, number>();
   const alphaValues: number[] = [];
+  const alphaByMethod = new Map<string, number[]>();
+  const arcCalls: ArcCall[] = [];
   const grad = { addColorStop() {} };
   const data: Record<PropertyKey, unknown> = {
     canvas: { width: 640, height: 400 },
@@ -52,9 +63,15 @@ function fakeContext(): { ctx: CanvasRenderingContext2D; calls: () => number; me
     get(t, prop: PropertyKey) {
       if (prop in t) return t[prop];
       return (...args: unknown[]) => {
-        void args;
+        const name = String(prop);
         count++;
-        methods.set(String(prop), (methods.get(String(prop)) ?? 0) + 1);
+        methods.set(name, (methods.get(name) ?? 0) + 1);
+        if (name === 'stroke' || name === 'fill') {
+          alphaByMethod.set(name, [...(alphaByMethod.get(name) ?? []), Number(t.globalAlpha)]);
+        }
+        if (name === 'arc') {
+          arcCalls.push({ x: Number(args[0]), y: Number(args[1]), alpha: Number(t.globalAlpha) });
+        }
         return undefined;
       };
     },
@@ -64,16 +81,25 @@ function fakeContext(): { ctx: CanvasRenderingContext2D; calls: () => number; me
       return true;
     },
   }) as unknown as CanvasRenderingContext2D;
-  return { ctx, calls: () => count, methodCalls: (name) => methods.get(name) ?? 0, alphas: () => alphaValues };
+  return {
+    ctx,
+    calls: () => count,
+    methodCalls: (name) => methods.get(name) ?? 0,
+    alphas: () => alphaValues,
+    methodAlphas: (name) => alphaByMethod.get(name) ?? [],
+    arcs: () => arcCalls,
+  };
 }
 
 function makeSurface() {
-  const { ctx, calls, methodCalls, alphas } = fakeContext();
+  const { ctx, calls, methodCalls, alphas, methodAlphas, arcs } = fakeContext();
   return {
     surface: { marks: { ctx }, overlay: document.createElement('div'), width: 640, height: 400 } as unknown as Surface,
     calls,
     methodCalls,
     alphas,
+    methodAlphas,
+    arcs,
   };
 }
 
@@ -107,6 +133,39 @@ describe('drawArea', () => {
     model.emphasis = { dim: 0.2, match: (row) => row.region === 'South' };
     drawArea(surface, model);
     expect(alphas()).toContain(0.2);
+  });
+
+  it('dims a partially emphasized single-series area and overlays matching points', () => {
+    const { surface, methodAlphas, arcs } = makeSurface();
+    const s = spec({
+      data: [
+        { month: '2024-01', value: 10 },
+        { month: '2024-02', value: 18 },
+        { month: '2024-03', value: 12 },
+      ],
+      encoding: { x: { field: 'month', type: 'temporal' }, y: { field: 'value' } },
+    });
+    const model = modelFor(s);
+    const selectedX = model.x.pixel('2024-02');
+    model.emphasis = { dim: 0.25, match: (row) => row.month === '2024-02' };
+
+    drawArea(surface, model);
+
+    expect(methodAlphas('fill')).toContain(0.25);
+    expect(arcs().some((arc) => arc.alpha === 1 && Math.abs(arc.x - (selectedX ?? NaN)) < 0.001)).toBe(true);
+  });
+
+  it('uses full fill alpha without emphasis and dim fill alpha when no rows match', () => {
+    const s = spec({ data: data.slice(0, 3), encoding: { x: { field: 'month', type: 'temporal' }, y: { field: 'value' } } });
+    const noEmphasis = makeSurface();
+    drawArea(noEmphasis.surface, modelFor(s));
+    expect(noEmphasis.methodAlphas('fill')).toContain(1);
+
+    const none = makeSurface();
+    const model = modelFor(s);
+    model.emphasis = { dim: 0.25, match: () => false };
+    drawArea(none.surface, model);
+    expect(none.methodAlphas('fill')).toContain(0.25);
   });
 
   it('renders stacked areas in sketch mode', () => {

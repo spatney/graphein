@@ -12,12 +12,14 @@ import { decimate } from '../decimate';
 import { resolveCurve, type CartesianModel, type ResolvedSeries } from '../runtime/cartesian';
 import { RoughPen } from '../rough';
 import { minFinite, verticalFill } from './fill';
-import { seriesAlpha } from './emphasis';
+import { seriesEmphasisMode, type SeriesEmphasisMode } from './emphasis';
 
 interface SeriesPoints {
   series: ResolvedSeries;
   points: Point[];
   alpha: number;
+  mode: SeriesEmphasisMode;
+  matchPoints: Point[];
 }
 
 function buildSeriesPoints(model: CartesianModel, s: ResolvedSeries): Point[] {
@@ -43,6 +45,25 @@ function buildSeriesPoints(model: CartesianModel, s: ResolvedSeries): Point[] {
     getY: (p) => p.y,
     gap: () => ({ x: NaN, y: NaN }),
   });
+}
+
+function matchPointPixels(model: CartesianModel, s: ResolvedSeries): Point[] {
+  const emphasis = model.emphasis;
+  if (!emphasis) return [];
+  const readX = accessor(model.x.field);
+  const readY = accessor(model.y.field ?? '');
+  const out: Point[] = [];
+  for (const d of s.rows) {
+    if (!emphasis.match(d)) continue;
+    const px = model.x.pixel(readX(d));
+    if (px == null) continue;
+    const yRaw = readY(d);
+    if (yRaw == null || yRaw === '') continue;
+    const py = model.y.pixel(yRaw);
+    if (Number.isNaN(py)) continue;
+    out.push({ x: px, y: py });
+  }
+  return out;
 }
 
 /** Split a point list into contiguous runs of finite points (gap-aware). */
@@ -108,6 +129,19 @@ function drawLineSketch(
       if (alpha !== 1) ctx.globalAlpha = prev;
     }
   }
+
+  for (const { series, mode, matchPoints } of allSeries) {
+    if (mode !== 'partial') continue;
+    ctx.globalAlpha = 1;
+    for (const p of matchPoints) {
+      pen.circle(p.x, p.y, 3.4, {
+        fill: series.color,
+        stroke: model.tokens.color.background,
+        strokeWidth: 1.5,
+      });
+    }
+  }
+  ctx.globalAlpha = 1;
 }
 
 export function drawLine(surface: Surface, model: CartesianModel): void {
@@ -118,11 +152,16 @@ export function drawLine(surface: Surface, model: CartesianModel): void {
   const lineGen = line({ curve });
   const areaGen = spec.area ? area({ curve }) : null;
 
-  const allSeries: SeriesPoints[] = model.series.map((s) => ({
-    series: s,
-    points: buildSeriesPoints(model, s),
-    alpha: seriesAlpha(model.emphasis, s),
-  }));
+  const allSeries: SeriesPoints[] = model.series.map((s) => {
+    const mode = seriesEmphasisMode(model.emphasis, s);
+    return {
+      series: s,
+      points: buildSeriesPoints(model, s),
+      alpha: mode === 'all' ? 1 : (model.emphasis?.dim ?? 1),
+      mode,
+      matchPoints: matchPointPixels(model, s),
+    };
+  });
 
   const showPoints = spec.points || allSeries.some((s) => s.points.filter((p) => !Number.isNaN(p.x)).length === 1);
 
@@ -187,6 +226,21 @@ export function drawLine(surface: Surface, model: CartesianModel): void {
       ctx.globalAlpha = 1;
     }
   }
+
+  for (const { series, mode, matchPoints } of allSeries) {
+    if (mode !== 'partial') continue;
+    ctx.fillStyle = series.color;
+    ctx.strokeStyle = tokens.color.background;
+    ctx.lineWidth = 1.5;
+    ctx.globalAlpha = 1;
+    for (const p of matchPoints) {
+      ctx.beginPath();
+      ctx.arc(p.x, p.y, 3, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.stroke();
+    }
+  }
+  ctx.globalAlpha = 1;
 
   ctx.restore();
 }

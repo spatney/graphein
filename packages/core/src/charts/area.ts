@@ -18,12 +18,14 @@ import { resolveCurve, type CartesianModel, type ResolvedSeries } from '../runti
 import { RoughPen } from '../rough';
 import type { Point } from '../types';
 import { maxFinite, minFinite, verticalFill } from './fill';
-import { seriesAlpha } from './emphasis';
+import { seriesEmphasisMode, type SeriesEmphasisMode } from './emphasis';
 
 interface BandPoints {
   series: ResolvedSeries;
   points: AreaPoint[];
   alpha: number;
+  mode: SeriesEmphasisMode;
+  matchPoints: Point[];
 }
 
 /** Build per-series area bands, stacking cumulatively in value-space when asked. */
@@ -36,6 +38,8 @@ function buildBands(model: CartesianModel, stacked: boolean): BandPoints[] {
   const threshold = stacked ? Infinity : Math.max(2, Math.round(model.plot.width));
 
   return model.series.map((series) => {
+    const mode = seriesEmphasisMode(model.emphasis, series);
+    const matchPoints: Point[] = [];
     const points: Array<AreaPoint & { sortKey: number }> = [];
     for (const row of series.rows) {
       const xv = readX(row);
@@ -49,19 +53,23 @@ function buildBands(model: CartesianModel, stacked: boolean): BandPoints[] {
         const base = cumulative.get(key) ?? 0;
         const top = base + (missing ? 0 : value);
         cumulative.set(key, top);
+        const y1 = missing ? NaN : model.y.pixel(top);
         points.push({
           x: px == null ? NaN : px,
           y0: model.y.pixel(base),
-          y1: missing ? NaN : model.y.pixel(top),
+          y1,
           sortKey: px == null ? Number.POSITIVE_INFINITY : px,
         });
+        if (model.emphasis?.match(row) && px != null && !Number.isNaN(y1)) matchPoints.push({ x: px, y: y1 });
       } else {
+        const y1 = missing ? NaN : model.y.pixel(value);
         points.push({
           x: px == null ? NaN : px,
           y0: model.y.baseline,
-          y1: missing ? NaN : model.y.pixel(value),
+          y1,
           sortKey: px == null ? Number.POSITIVE_INFINITY : px,
         });
+        if (model.emphasis?.match(row) && px != null && !Number.isNaN(y1)) matchPoints.push({ x: px, y: y1 });
       }
     }
     points.sort((a, b) => a.sortKey - b.sortKey);
@@ -73,7 +81,7 @@ function buildBands(model: CartesianModel, stacked: boolean): BandPoints[] {
           gap: () => ({ x: NaN, y0: NaN, y1: NaN }),
         })
       : band;
-    return { series, points: reduced, alpha: seriesAlpha(model.emphasis, series) };
+    return { series, points: reduced, alpha: mode === 'all' ? 1 : (model.emphasis?.dim ?? 1), mode, matchPoints };
   });
 }
 
@@ -117,6 +125,19 @@ function drawAreaSketch(
     );
     if (alpha !== 1) ctx.globalAlpha = prev;
   }
+
+  for (const { series, mode, matchPoints } of bands) {
+    if (mode !== 'partial') continue;
+    ctx.globalAlpha = 1;
+    for (const p of matchPoints) {
+      pen.circle(p.x, p.y, 3.4, {
+        fill: series.color,
+        stroke: model.tokens.color.background,
+        strokeWidth: 1.5,
+      });
+    }
+  }
+  ctx.globalAlpha = 1;
 }
 
 export function drawArea(surface: Surface, model: CartesianModel): void {
@@ -181,6 +202,21 @@ export function drawArea(surface: Surface, model: CartesianModel): void {
     ctx.stroke();
     ctx.globalAlpha = 1;
   }
+
+  for (const { series, mode, matchPoints } of bands) {
+    if (mode !== 'partial') continue;
+    ctx.fillStyle = series.color;
+    ctx.strokeStyle = tokens.color.background;
+    ctx.lineWidth = 1.5;
+    ctx.globalAlpha = 1;
+    for (const p of matchPoints) {
+      ctx.beginPath();
+      ctx.arc(p.x, p.y, 3, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.stroke();
+    }
+  }
+  ctx.globalAlpha = 1;
 
   ctx.restore();
 }

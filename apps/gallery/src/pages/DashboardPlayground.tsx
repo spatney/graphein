@@ -110,6 +110,8 @@ export function DashboardPlayground() {
   });
   const [repair, setRepair] = useState<RepairState | null>(null);
   const [selection, setSelection] = useState<Record<string, SelectionValue>>({});
+  /** Bumping this remounts the preview, replaying entrance animations on demand. */
+  const [reloadKey, setReloadKey] = useState(0);
 
   const instanceRef = useRef<DashboardInstance | null>(null);
 
@@ -148,6 +150,7 @@ export function DashboardPlayground() {
       if (!preset) return;
       setSelectedPreset(preset.id);
       setSelection({});
+      setReloadKey((k) => k + 1);
       writeText(fullSpecJson(preset.build()));
     },
     [writeText],
@@ -321,11 +324,24 @@ export function DashboardPlayground() {
             <Kicker>Live preview</Kicker>
             <h2 className="mt-1.5 font-display text-xl font-semibold text-text">Rendered page</h2>
           </div>
-          <span className="text-xs text-faint">Full width · slicers and mark clicks cross-filter the page</span>
+          <div className="flex items-center gap-3">
+            <span className="hidden text-xs text-faint sm:inline">Full width · slicers and mark clicks cross-filter the page</span>
+            <Button
+              type="button"
+              variant="outline"
+              size="sm"
+              disabled={!valid || !parsed.spec}
+              onClick={() => setReloadKey((k) => k + 1)}
+              title="Re-mount the dashboard to replay entrance animations"
+            >
+              ↻ Reload
+            </Button>
+          </div>
         </div>
         {valid && parsed.spec ? (
           <div className="rounded-[20px] border border-border bg-surface-2/40 p-4 sm:p-6">
             <DashboardCanvas
+              key={reloadKey}
               spec={parsed.spec}
               className="mx-auto"
               onReady={(inst) => {

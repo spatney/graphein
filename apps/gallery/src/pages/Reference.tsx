@@ -30,7 +30,7 @@ const chartTypes = [
   { type: 'waterfall', group: 'Finance', required: 'encoding.stage, encoding.value', optional: 'totals, showTotal, labels, colors', purpose: 'Running total bridge from signed deltas.' },
   { type: 'slope', group: 'Change', required: 'encoding.x, encoding.y, encoding.series', optional: 'colorByChange, labels, format', purpose: 'Before/after or rank-change lines with direct labels.' },
   { type: 'dumbbell', group: 'Change', required: 'encoding.category, encoding.value, encoding.group', optional: 'sort, labels, format', purpose: 'Connected dots showing gaps between two or more groups.' },
-  { type: 'kpi', group: 'KPI', required: 'value', optional: 'label, delta, format, sparkline', purpose: 'Single metric card with optional delta and sparkline.' },
+  { type: 'kpi', group: 'KPI', required: 'value', optional: 'label, delta, sparkline, comparisons, align, labelPosition, unit, color, format', purpose: 'The single-number tile: degrades to a plain card, or grows into a scorecard with delta, sparkline, and comparison rows.' },
   { type: 'table', group: 'Tabular', required: 'data', optional: 'columns, sort, density, totals, stickyHeader', purpose: 'Virtualized sortable table with column formatting.' },
   { type: 'matrix', group: 'Tabular', required: 'rows, values', optional: 'columns, subtotals, grandTotals, showAs', purpose: 'Pivot/cross-tab over hierarchical rows, columns, and measures.' },
 ] as const;

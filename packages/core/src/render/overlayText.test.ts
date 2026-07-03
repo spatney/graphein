@@ -173,6 +173,37 @@ describe('overlayTextToCanvasCmd — transform vocabulary', () => {
     expect(c.rotate).toBeCloseTo(-Math.PI / 4);
   });
 
+  it('maps comma-form translate(-100%,-50%) to right-anchored + middle baseline', () => {
+    const c = overlayTextToCanvasCmd(
+      { left: 90, top: 40, text: 'T', color: '#000', size: 12, transform: 'translate(-100%,-50%)' },
+      font,
+    );
+    expect(c.align).toBe('right');
+    expect(c.baseline).toBe('middle');
+    expect(c.x).toBe(90); // right edge anchored at `left`, extends left
+  });
+
+  it('honors translateX(-100%) on a width-sized box (shifts the box left by its width)', () => {
+    const c = overlayTextToCanvasCmd(
+      { left: 100, top: 40, width: 54, text: 'T', color: '#000', size: 12, align: 'right', transform: 'translate(-100%,-50%)' },
+      font,
+    );
+    // right-align x would be left+width=154; the -100% translate shifts it back to `left`.
+    expect(c.align).toBe('right');
+    expect(c.baseline).toBe('middle');
+    expect(c.x).toBe(100);
+  });
+
+  it('honors translateX(-50%) on a width-sized box (shifts the box left by half its width)', () => {
+    const c = overlayTextToCanvasCmd(
+      { left: 100, top: 40, width: 40, text: 'T', color: '#000', size: 12, align: 'center', transform: 'translateX(-50%)' },
+      font,
+    );
+    // center-align x would be left+width/2=120; the -50% translate shifts it back to `left`.
+    expect(c.align).toBe('center');
+    expect(c.x).toBe(100);
+  });
+
   it('sizes the line-symbol footprint wider than square/circle', () => {
     expect(legendSwatchWidth('line')).toBe(14);
     expect(legendSwatchWidth('square')).toBe(11);
