@@ -1,5 +1,5 @@
 import { parseColor, rgbaToCss } from '../color';
-import { formatValue } from '../format';
+import { formatValue, formatCountUp } from '../format';
 import type { InteractionModel, TooltipRow } from '../interaction/types';
 import { resolveValueRef } from '../pivot';
 import { paintCanvasText, paintLegendSwatch } from '../render/overlayText';
@@ -254,7 +254,7 @@ export function drawGauge(
   const sweepT = context?.sweepProgress ?? 1;
   const from = context?.valueFrom ?? min;
   const displayValue = from + (value - from) * sweepT;
-  const shownText = formatValue(displayValue, gauge.format);
+  const shownText = formatCountUp(displayValue, value, gauge.format);
   const valueAngle = toAngle(displayValue);
 
   // 1) Full track ("Target").

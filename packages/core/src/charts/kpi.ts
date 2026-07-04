@@ -12,7 +12,7 @@
  * (dashboard cell) and `sketch` (hand-drawn).
  */
 
-import { formatNumber, formatValue } from '../format';
+import { formatNumber, formatValue, formatCountUp } from '../format';
 import { resolveValueRef } from '../pivot';
 import type { Surface } from '../render/surface';
 import { getDevicePixelRatio } from '../render/env';
@@ -574,7 +574,8 @@ export function drawKpi(
   // morphSparkline): a smooth shape tween on data update, an unfold on entrance.
   const displaySparkValues = morphSparkline(sparkValues, context?.sparklineFrom, progress);
   const valueText = value == null ? '—' : formatValue(value, kpi.format);
-  const displayText = displayValue == null ? '—' : formatValue(displayValue, kpi.format);
+  const displayText =
+    displayValue == null ? '—' : formatCountUp(displayValue, value as number, kpi.format);
   const fromText =
     context?.valueFrom != null && value != null ? formatValue(context.valueFrom, kpi.format) : valueText;
   const sizingText = fromText.length > valueText.length ? fromText : valueText;

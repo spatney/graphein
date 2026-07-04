@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { formatNumber } from './number';
 import { formatDate, smartDate } from './date';
-import { formatValue } from './index';
+import { formatValue, formatCountUp } from './index';
 
 describe('format/number', () => {
   it('groups thousands', () => {
@@ -30,6 +30,27 @@ describe('format/number', () => {
     expect(formatNumber(42)).toBe('42');
     expect(formatNumber(3.1400000000001)).toBe('3.14');
     expect(formatNumber(NaN)).toBe('');
+  });
+
+  describe('formatCountUp', () => {
+    it('mirrors an integer target under the smart default (no flashing decimals)', () => {
+      // A tween frame between integers rounds to a whole number instead of
+      // showing the raw interpolated float (e.g. 51.837948 → "52").
+      expect(formatCountUp(51.837948, 47)).toBe('52');
+      expect(formatCountUp(823.4491, 1284)).toBe('823');
+      expect(formatCountUp(47, 47)).toBe('47');
+    });
+
+    it('mirrors a fractional target’s own decimal places', () => {
+      expect(formatCountUp(3.14159, 2.5)).toBe('3.1');
+      expect(formatCountUp(12.98, 51.83)).toBe('12.98');
+    });
+
+    it('defers to an explicit format (decimals already fixed)', () => {
+      expect(formatCountUp(50, 100, ',.0f')).toBe('50');
+      expect(formatCountUp(0.213, 0.42, '.0%')).toBe('21%');
+      expect(formatCountUp(1234.5, 5000, '$,.0f')).toBe('$1,235');
+    });
   });
 
   it('clamps out-of-range precision instead of crashing (B12)', () => {

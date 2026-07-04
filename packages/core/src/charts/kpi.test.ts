@@ -105,6 +105,22 @@ describe('drawKpi — smoke', () => {
     );
     expect(surface.overlay.textContent ?? '').toContain('50');
   });
+
+  it('rolls a no-format integer target without flashing decimals (mirrors final precision)', () => {
+    const surface = makeSurface();
+    // Tween from 78 → 47 with no explicit format: a mid-frame like 62.5 would
+    // otherwise render as "62.5"; it should show a clean integer instead.
+    drawKpi(
+      surface,
+      kpiSpec({ value: 47, delta: undefined }),
+      resolveTheme('light'),
+      { width: 640, height: 400 },
+      { valueProgress: 0.5, valueFrom: 78 },
+    );
+    const text = surface.overlay.textContent ?? '';
+    expect(text).toContain('63');
+    expect(text).not.toMatch(/\d\.\d/);
+  });
 });
 
 describe('render — kpi DOM', () => {

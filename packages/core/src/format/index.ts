@@ -36,5 +36,28 @@ export function formatValue(value: unknown, hint?: string): string {
   return String(value);
 }
 
+/** Decimal places in a finite number's plain decimal string (0 for integers). */
+function decimalPlaces(n: number): number {
+  if (!Number.isFinite(n) || Number.isInteger(n)) return 0;
+  const s = Math.abs(n).toString();
+  if (s.indexOf('e') !== -1 || s.indexOf('E') !== -1) return 6; // sci-notation → cap
+  const dot = s.indexOf('.');
+  return dot === -1 ? 0 : s.length - dot - 1;
+}
+
+/**
+ * Format one frame of a count-up / value tween so it never shows finer precision
+ * than the final value. With an explicit format the decimals are already pinned,
+ * so this defers to {@link formatValue}. With the smart default it mirrors the
+ * final value's own precision (a whole-number target stays whole) — otherwise a
+ * tween between integers would flash up to 6 decimals mid-animation.
+ */
+export function formatCountUp(displayValue: number, finalValue: number, hint?: string): string {
+  if (hint) return formatValue(displayValue, hint);
+  const dp = decimalPlaces(finalValue);
+  const q = dp === 0 ? Math.round(displayValue) : Number(displayValue.toFixed(dp));
+  return formatValue(q, hint);
+}
+
 export * from './number';
 export * from './date';
