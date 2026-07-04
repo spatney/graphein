@@ -127,9 +127,12 @@ declare global {
 }
 
 /**
- * Chart kinds whose data marks are painted to the `marks` canvas (cartesian
- * plus pie/heatmap). Updates to these cross-fade the marks layer; the DOM-only
- * kinds (kpi/table/matrix) update instantly since there's no canvas to dissolve.
+ * Chart kinds whose data marks are painted to the `marks` canvas. Data updates
+ * to these bitmap cross-fade the marks layer — a whole-canvas dissolve from the
+ * previous frame to the new one, so any canvas-painted visual gets a smooth
+ * transition with no per-mark tween. Excludes the DOM-rendered kinds
+ * (table/matrix/slicers, whose marks canvas is empty) and the value visuals
+ * (kpi/gauge, which roll their number/needle instead).
  */
 const CANVAS_MARK_TYPES: ReadonlySet<ChartType> = new Set<ChartType>([
   'line',
@@ -141,6 +144,15 @@ const CANVAS_MARK_TYPES: ReadonlySet<ChartType> = new Set<ChartType>([
   'heatmap',
   'sankey',
   'choropleth',
+  'combo',
+  'histogram',
+  'funnel',
+  'treemap',
+  'waterfall',
+  'calendarHeatmap',
+  'slope',
+  'dumbbell',
+  'bullet',
 ]);
 
 /** Value charts whose number rolls up from 0 on entrance (kpi). */

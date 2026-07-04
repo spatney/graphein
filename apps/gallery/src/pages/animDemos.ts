@@ -3,7 +3,9 @@
  * `VisualPlayground` page and the headless render check import the exact
  * same specs (keeping the "everything renders headless" guarantee honest).
  */
-import type { ChartSpec } from 'graphein';
+import type { ChartSpec, GeoFeatureCollection } from 'graphein';
+import { choroplethMetric } from '../content/data';
+import usStatesRaw from '../content/us-states.albers.json';
 
 /** Which of the two bundled datasets a demo currently renders. */
 export type Variant = 0 | 1;
@@ -24,9 +26,9 @@ export const GROUP_BLURB: Record<Group, string> = {
   'Sweep & count-up':
     'Radial arcs sweep from the minimum and numbers roll up from zero. On data change they tween value-to-value (no re-sweep from scratch).',
   'Fade in · cross-fade':
-    'The whole visual fades in on load, then bitmap cross-fades between datasets (both are canvas-mark kinds).',
+    'The whole visual fades in on load, then bitmap cross-fades to the new data — a whole-canvas dissolve that works for any canvas-painted visual.',
   'Fade in · snap':
-    'The whole visual fades in on load, then snaps straight to the new data — these custom renderers do not tween on update.',
+    'DOM-rendered visuals (table, matrix) fade in on load, then snap straight to the new data — there is no marks canvas to dissolve.',
 };
 
 export interface AnimDemo {
@@ -49,6 +51,12 @@ function lcg(seed: number): () => number {
 
 const QUARTERS = ['Q1', 'Q2', 'Q3', 'Q4'];
 const WEEKS = [1, 2, 3, 4, 5, 6, 7, 8];
+
+// US-states geo (Albers-projected) + join keys, shared by the choropleth demo.
+const US_STATES = usStatesRaw as unknown as GeoFeatureCollection;
+const US_STATE_NAMES = US_STATES.features
+  .map((f) => (f.properties?.name as string | undefined) ?? '')
+  .filter(Boolean);
 
 // ── Mark-aware entrance ────────────────────────────────────────────────────
 const barRows = (v: Variant) => {
@@ -434,13 +442,32 @@ export const DEMOS: AnimDemo[] = [
       nodeValues: true,
     }),
   },
+  {
+    id: 'choropleth',
+    label: 'Choropleth · map',
+    group: 'Fade in · cross-fade',
+    watch: 'The US map fades in on load, then bitmap cross-fades to the new per-state values on data change.',
+    build: (v) => ({
+      type: 'choropleth',
+      title: 'Adoption index by state',
+      geo: US_STATES,
+      data: choroplethMetric(US_STATE_NAMES, { seed: v === 0 ? 51 : 88, base: 40 }),
+      encoding: {
+        key: { field: 'name' },
+        color: { field: 'value', title: 'Index', type: 'quantitative' },
+      },
+      featureId: 'name',
+      projection: 'identity',
+      scheme: 'teal',
+    }),
+  },
 
-  // ── Fade in · snap ──
+  // ── Fade in · cross-fade (canvas-painted customs) ──
   {
     id: 'combo',
     label: 'Combo',
-    group: 'Fade in · snap',
-    watch: 'Bar + line layers fade in together on load, then snap to the new data (dual-axis combos do not tween on update).',
+    group: 'Fade in · cross-fade',
+    watch: 'Bar + line layers fade in together on load, then bitmap cross-fade to the new data on change.',
     build: (v) => ({
       type: 'combo',
       title: 'Revenue & margin',
@@ -455,8 +482,8 @@ export const DEMOS: AnimDemo[] = [
   {
     id: 'histogram',
     label: 'Histogram',
-    group: 'Fade in · snap',
-    watch: 'Auto-binned bars fade in on load, then snap to the re-binned distribution on data change.',
+    group: 'Fade in · cross-fade',
+    watch: 'Auto-binned bars fade in on load, then bitmap cross-fade to the re-binned distribution on data change.',
     build: (v) => ({
       type: 'histogram',
       title: 'Latency distribution',
@@ -469,8 +496,8 @@ export const DEMOS: AnimDemo[] = [
   {
     id: 'funnel',
     label: 'Funnel',
-    group: 'Fade in · snap',
-    watch: 'Stage bars fade in on load, then snap to the new stage values (percent-of-first labels recompute).',
+    group: 'Fade in · cross-fade',
+    watch: 'Stage bars fade in on load, then cross-fade to the new stage values (percent-of-first labels recompute).',
     build: (v) => ({
       type: 'funnel',
       title: 'Signup funnel',
@@ -482,8 +509,8 @@ export const DEMOS: AnimDemo[] = [
   {
     id: 'treemap',
     label: 'Treemap',
-    group: 'Fade in · snap',
-    watch: 'Tiles fade in on load, then snap to the re-tiled layout on data change. Color encodes growth.',
+    group: 'Fade in · cross-fade',
+    watch: 'Tiles fade in on load, then cross-fade to the re-tiled layout on data change. Color encodes growth.',
     build: (v) => ({
       type: 'treemap',
       title: 'Revenue by product area',
@@ -500,8 +527,8 @@ export const DEMOS: AnimDemo[] = [
   {
     id: 'waterfall',
     label: 'Waterfall',
-    group: 'Fade in · snap',
-    watch: 'The running-total bridge fades in on load, then snaps to the new signed deltas. Opening / Closing are pinned totals.',
+    group: 'Fade in · cross-fade',
+    watch: 'The running-total bridge fades in on load, then cross-fades to the new signed deltas. Opening / Closing are pinned totals.',
     build: (v) => ({
       type: 'waterfall',
       title: 'Cash flow bridge',
@@ -514,8 +541,8 @@ export const DEMOS: AnimDemo[] = [
   {
     id: 'calendarHeatmap',
     label: 'Calendar heatmap',
-    group: 'Fade in · snap',
-    watch: 'The day grid fades in on load, then snaps to the new daily values on data change.',
+    group: 'Fade in · cross-fade',
+    watch: 'The day grid fades in on load, then cross-fades to the new daily values on data change.',
     build: (v) => ({
       type: 'calendarHeatmap',
       title: 'Daily activity',
@@ -527,8 +554,8 @@ export const DEMOS: AnimDemo[] = [
   {
     id: 'slope',
     label: 'Slope',
-    group: 'Fade in · snap',
-    watch: 'Before / after slopes fade in on load, then snap to the new endpoints. Rising lines colour green, falling red.',
+    group: 'Fade in · cross-fade',
+    watch: 'Before / after slopes fade in on load, then cross-fade to the new endpoints. Rising lines colour green, falling red.',
     build: (v) => ({
       type: 'slope',
       title: 'Market share shift',
@@ -541,8 +568,8 @@ export const DEMOS: AnimDemo[] = [
   {
     id: 'dumbbell',
     label: 'Dumbbell',
-    group: 'Fade in · snap',
-    watch: 'The two-dot rows fade in on load, then snap to the new pairs. The gap between Current and Market is the story.',
+    group: 'Fade in · cross-fade',
+    watch: 'The two-dot rows fade in on load, then cross-fade to the new pairs. The gap between Current and Market is the story.',
     build: (v) => ({
       type: 'dumbbell',
       title: 'Compensation vs. market',
@@ -556,8 +583,8 @@ export const DEMOS: AnimDemo[] = [
   {
     id: 'bullet',
     label: 'Bullet',
-    group: 'Fade in · snap',
-    watch: 'The measure bar, target tick, and qualitative range bands fade in on load, then snap to the new value on change.',
+    group: 'Fade in · cross-fade',
+    watch: 'The measure bar, target tick, and qualitative range bands fade in on load, then cross-fade to the new value on change.',
     build: (v) => ({
       type: 'bullet',
       title: 'Quarterly revenue attainment',
@@ -570,6 +597,7 @@ export const DEMOS: AnimDemo[] = [
       format: '$,.0f',
     }),
   },
+  // ── Fade in · snap (DOM-rendered — no marks canvas to dissolve) ──
   {
     id: 'table',
     label: 'Table',
