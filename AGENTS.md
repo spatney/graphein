@@ -134,6 +134,12 @@ spans, presets (`auto`, `kpi-first`, `sidebar`), and page chrome (`maxWidth`,
   (also on `render(...).report().summary` and the chart's `aria-description`) — alt-text
   with no LLM. Add `insights:true` to a `line`/`area`/`bar` to auto-mark the max ▲ and
   min ▼ (or `{ outliers:true }`) as labeled `point` annotations.
+- **The chart publishes itself to the DOM.** `render`/`renderDashboard` set
+  `data-graphein-spec` (the effective config, **minus `data`**) and `data-graphein-type` on
+  the root, so browser tools can find (`document.querySelectorAll('[data-graphein-spec]')`)
+  and **live-edit** a chart: editing the attribute re-renders it, merging the edit with the
+  chart's in-memory data (invalid edits are ignored). Opt out with
+  `render(el, spec, { inspect:false })`.
 - **Trendlines are derived, not hand-computed.** Set `trendline:true` on a `scatter`,
   `line`, or `area` for a linear line of best fit (one per `series`/`color` group; add
   `{ label:true }` for an R² readout). Needs a continuous/temporal x — a no-op warning on

@@ -10,6 +10,7 @@ import type { Datum, Size } from '../types';
 import type { ChartSpec, ChartType, KpiSpec, ValueRef } from '../spec/types';
 import { resolveSketch } from '../spec/sketch';
 import { applyTransforms } from '../spec/transform';
+import { validateSpec } from '../spec/validate';
 import { resolveTheme, withSketchFont, ensureSketchFont, type ThemeTokens } from '../theme';
 import { Surface } from '../render/surface';
 import type { CanvasLayer } from '../render/canvasLayer';
@@ -17,6 +18,7 @@ import { getDevicePixelRatio } from '../render/env';
 import { fontsLoading, onFontsReady } from '../render/fonts';
 import { buildCartesianModel, type CartesianChartSpec, type CartesianModel } from './cartesian';
 import { buildRenderReport, type RenderReport } from './report';
+import { createInspector } from './inspect';
 import { isFaceted, buildFacetModels, drawFacet, facetReport } from './facet';
 import { drawAxesUnderlay, drawOverlay } from '../axes';
 import {
@@ -75,6 +77,14 @@ export interface RenderOptions {
    * flat so the chrome isn't doubled. Optional; defaults to false.
    */
   frame?: boolean;
+  /**
+   * Publish the chart's effective config (spec minus `data`) to a
+   * `data-graphein-spec` DOM attribute on the root and re-render when an external
+   * tool edits it (merging the edit with the chart's in-memory data). Lets browser
+   * tools identify and live-edit the chart from the DOM. Optional; defaults to true.
+   * Set `false` to opt out (no attribute, no observer).
+   */
+  inspect?: boolean;
 }
 
 export interface ChartInstance {
@@ -502,6 +512,7 @@ export function render(
     }
 
     applyA11y(surface, currentSpec);
+    inspector?.write(currentSpec);
 
     // Derive the machine-readable render report from the resolved model. Pure
     // (reads the model + theme, never the canvas), so it works headlessly too.
@@ -586,6 +597,90 @@ export function render(
     observer.observe(container);
   }
 
+  // Apply a new spec: seed params, pick the right transition (marks cross-fade or
+  // value/needle tween), then redraw. Shared by the public update() and the DOM
+  // inspector's external-edit path.
+  const update = (next: ChartSpec): void => {
+    updateTransition?.cancel();
+    updateTransition = undefined;
+
+    // Seed any newly-introduced initial param values from the next spec.
+    for (const param of next.params ?? []) {
+      if (param.value !== undefined && store.get(param.name) == null) {
+        store.set(param.name, param.value ?? null);
+      }
+    }
+
+    // Decide whether to cross-fade the marks layer: both the outgoing and
+    // incoming chart must be canvas-mark kinds, motion must be enabled, and
+    // the surface size must be unchanged (a dimension change is a resize, not
+    // a data morph — those snap to avoid a stretched bitmap).
+    const prevType = currentSpec.type;
+    const prevW = surface.width;
+    const prevH = surface.height;
+    const anim = resolveUpdate(next.animation, {
+      reducedMotion: prefersReducedMotion(),
+      disabled: globalThis.__GRAPHEIN_DISABLE_ANIM === true,
+    });
+    const wantFade =
+      anim.enabled && CANVAS_MARK_TYPES.has(prevType) && CANVAS_MARK_TYPES.has(next.type);
+    const before = wantFade ? snapshotLayer(surface.marks) : undefined;
+
+    // Value visuals (kpi/gauge) aren't canvas-mark kinds, so instead of a
+    // bitmap cross-fade we roll the number / sweep the needle from the value the
+    // last draw showed to the new one. Needs the same value type on both sides
+    // and a real previous value; draw() gates the actual motion on resolveUpdate
+    // (reduced-motion / screenshot kill-switch → snaps).
+    const prevValue = lastValue;
+    const prevCompare = lastCompare;
+    const prevSparkline = lastSparkline;
+    const wantValueTween =
+      prevType === next.type &&
+      (COUNT_UP_TYPES.has(next.type) || SWEEP_TYPES.has(next.type)) &&
+      prevValue != null;
+    // A KPI can morph its sparkline into the new shape even when the numeric
+    // value itself is unavailable (shows "—"), so drive that off the previous
+    // series independently of the value roll-up.
+    const wantSparklineTween =
+      prevType === next.type &&
+      next.type === 'kpi' &&
+      prevSparkline != null &&
+      prevSparkline.length > 0;
+
+    currentSpec = next;
+    draw(
+      false,
+      wantValueTween ? (prevValue ?? undefined) : undefined,
+      wantValueTween ? (prevCompare ?? undefined) : undefined,
+      wantValueTween || wantSparklineTween ? (prevSparkline ?? undefined) : undefined,
+    );
+
+    if (
+      before &&
+      surface.width === prevW &&
+      surface.height === prevH &&
+      surface.marks.canvas.width === before.width &&
+      surface.marks.canvas.height === before.height
+    ) {
+      updateTransition = runUpdateCrossfade(surface, before, anim);
+    }
+  };
+
+  // Two-way DOM inspection: publish the config to `data-graphein-spec` (done in
+  // draw() via inspector.write) and re-render when an external tool edits it,
+  // merging the edited config with the chart's in-memory data. Edits that fail
+  // validation are ignored so a partial edit can't break the live chart.
+  const onExternalEdit = (config: Record<string, unknown>): void => {
+    if (destroyed) return;
+    const merged = { ...config, data: currentSpec.data } as ChartSpec;
+    if (validateSpec(merged).errors.length > 0) return;
+    update(merged);
+  };
+  // Publishes the config to the DOM (data-graphein-spec) and re-renders on
+  // external edits. Undefined when inspection is disabled (options.inspect:false).
+  const inspector =
+    options?.inspect === false ? undefined : createInspector(surface.root, { onExternalEdit });
+
   // React to selection changes: notify host listeners, then redraw if the change
   // touches a param this chart consumes (its highlight or a filter clause).
   const unsubscribe = store.subscribe((name, value) => {
@@ -635,69 +730,7 @@ export function render(
       hostListeners.delete(listener);
     },
     update(next: ChartSpec): void {
-      updateTransition?.cancel();
-      updateTransition = undefined;
-
-      // Seed any newly-introduced initial param values from the next spec.
-      for (const param of next.params ?? []) {
-        if (param.value !== undefined && store.get(param.name) == null) {
-          store.set(param.name, param.value ?? null);
-        }
-      }
-
-      // Decide whether to cross-fade the marks layer: both the outgoing and
-      // incoming chart must be canvas-mark kinds, motion must be enabled, and
-      // the surface size must be unchanged (a dimension change is a resize, not
-      // a data morph — those snap to avoid a stretched bitmap).
-      const prevType = currentSpec.type;
-      const prevW = surface.width;
-      const prevH = surface.height;
-      const anim = resolveUpdate(next.animation, {
-        reducedMotion: prefersReducedMotion(),
-        disabled: globalThis.__GRAPHEIN_DISABLE_ANIM === true,
-      });
-      const wantFade =
-        anim.enabled && CANVAS_MARK_TYPES.has(prevType) && CANVAS_MARK_TYPES.has(next.type);
-      const before = wantFade ? snapshotLayer(surface.marks) : undefined;
-
-      // Value visuals (kpi/gauge) aren't canvas-mark kinds, so instead of a
-      // bitmap cross-fade we roll the number / sweep the needle from the value the
-      // last draw showed to the new one. Needs the same value type on both sides
-      // and a real previous value; draw() gates the actual motion on resolveUpdate
-      // (reduced-motion / screenshot kill-switch → snaps).
-      const prevValue = lastValue;
-      const prevCompare = lastCompare;
-      const prevSparkline = lastSparkline;
-      const wantValueTween =
-        prevType === next.type &&
-        (COUNT_UP_TYPES.has(next.type) || SWEEP_TYPES.has(next.type)) &&
-        prevValue != null;
-      // A KPI can morph its sparkline into the new shape even when the numeric
-      // value itself is unavailable (shows "—"), so drive that off the previous
-      // series independently of the value roll-up.
-      const wantSparklineTween =
-        prevType === next.type &&
-        next.type === 'kpi' &&
-        prevSparkline != null &&
-        prevSparkline.length > 0;
-
-      currentSpec = next;
-      draw(
-        false,
-        wantValueTween ? (prevValue ?? undefined) : undefined,
-        wantValueTween ? (prevCompare ?? undefined) : undefined,
-        wantValueTween || wantSparklineTween ? (prevSparkline ?? undefined) : undefined,
-      );
-
-      if (
-        before &&
-        surface.width === prevW &&
-        surface.height === prevH &&
-        surface.marks.canvas.width === before.width &&
-        surface.marks.canvas.height === before.height
-      ) {
-        updateTransition = runUpdateCrossfade(surface, before, anim);
-      }
+      update(next);
     },
     resize(): void {
       draw(false);
@@ -709,6 +742,7 @@ export function render(
       entrance?.cancel();
       updateTransition?.cancel();
       observer?.disconnect();
+      inspector?.destroy();
       interaction?.destroy();
       surface.destroy();
     },

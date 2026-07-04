@@ -15,11 +15,20 @@ import type { SelectionValue } from '../spec/selection';
 import { resolveTheme, type ThemeTokens } from '../theme';
 import { createSelectionStore, type SelectionStore } from '../interaction/store';
 import { render, type ChartInstance, type SelectionChangeListener } from './render';
+import { createInspector, type Inspector } from './inspect';
+import { validateSpec } from '../spec/validate';
 import { wireViews, isSlicerType } from './wire';
 
 export interface RenderDashboardOptions {
   /** Share a bus with charts/dashboards outside this one. */
   store?: SelectionStore;
+  /**
+   * Publish each view's config (and the dashboard's) to `data-graphein-spec` DOM
+   * attributes and re-render on external edits, so browser tools can identify and
+   * live-edit the page from the DOM. Optional; defaults to true. Set `false` to opt
+   * out for the whole dashboard (propagates to every view).
+   */
+  inspect?: boolean;
 }
 
 export interface DashboardInstance {
@@ -287,6 +296,9 @@ export function renderDashboard(
   const hostListeners = new Set<SelectionChangeListener>();
   let root: HTMLElement | undefined;
   let resizeObs: ResizeObserver | undefined;
+  // Publishes the dashboard config to the DOM and rebuilds on external edits.
+  // Recreated each build() (the root is rebuilt); disconnected in teardown().
+  let dashboardInspector: Inspector | undefined;
   let destroyed = false;
   let sourceCells = new Map<string, HTMLElement>();
 
@@ -397,7 +409,7 @@ export function renderDashboard(
     const mount = (host: HTMLElement, view: WiredView): void => {
       const finalSpec = inheritInto(view.spec, currentSpec, tokens, !!(view.title || view.subtitle));
       try {
-        instances.push(render(host, finalSpec, { store, frame: view.frame ?? true }));
+        instances.push(render(host, finalSpec, { store, frame: view.frame ?? true, inspect: options?.inspect }));
       } catch (err) {
         host.textContent = String(err);
       }
@@ -721,12 +733,32 @@ export function renderDashboard(
       });
       resizeObs.observe(root);
     }
+
+    if (options?.inspect !== false && root) {
+      dashboardInspector = createInspector(root, { onExternalEdit: applyExternalEdit });
+      dashboardInspector.write(currentSpec);
+    }
+  };
+
+  // External DOM edit of the dashboard's data-graphein-spec: merge with in-memory
+  // data, validate, then rebuild. Invalid edits are ignored (last good kept).
+  const applyExternalEdit = (config: Record<string, unknown>): void => {
+    if (destroyed) return;
+    const merged = { ...config, data: currentSpec.data } as DashboardSpec;
+    if (validateSpec(merged).errors.length > 0) return;
+    teardown();
+    currentSpec = merged;
+    build();
   };
 
   const teardown = (): void => {
     if (resizeObs) {
       resizeObs.disconnect();
       resizeObs = undefined;
+    }
+    if (dashboardInspector) {
+      dashboardInspector.destroy();
+      dashboardInspector = undefined;
     }
     for (const inst of instances) inst.destroy();
     instances.length = 0;

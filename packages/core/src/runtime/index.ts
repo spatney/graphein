@@ -5,5 +5,6 @@ export * from './facet';
 export * from './report';
 export * from './headless';
 export * from './render';
+export * from './inspect';
 export * from './wire';
 export * from './dashboard';

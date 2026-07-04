@@ -18,6 +18,12 @@ export interface UseDashboardOptions {
   store?: SelectionStore;
   /** Called whenever any selection in the dashboard changes. */
   onSelectionChange?: SelectionChangeListener;
+  /**
+   * Publish each view's config (and the dashboard's) to `data-graphein-spec` DOM
+   * attributes and re-render on external edits. Defaults to `true`; set `false` to
+   * opt out for the whole dashboard. Read once at mount.
+   */
+  inspect?: boolean;
 }
 
 /**
@@ -45,16 +51,17 @@ export function useDashboard<T extends HTMLElement = HTMLDivElement>(
   onSelectionChangeRef.current = options.onSelectionChange;
   const storeRef = useRef(options.store);
   storeRef.current = options.store;
+  const inspectRef = useRef(options.inspect);
+  inspectRef.current = options.inspect;
   const skipNextUpdate = useRef(true);
 
   useEffect(() => {
     const el = ref.current;
     if (!el) return;
-    const instance = renderDashboard(
-      el,
-      specRef.current,
-      storeRef.current ? { store: storeRef.current } : undefined,
-    );
+    const instance = renderDashboard(el, specRef.current, {
+      store: storeRef.current,
+      inspect: inspectRef.current,
+    });
     instanceRef.current = instance;
     const offSelection = instance.on('selectionchange', (name, value) =>
       onSelectionChangeRef.current?.(name, value),

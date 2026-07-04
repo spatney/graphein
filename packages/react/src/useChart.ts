@@ -19,6 +19,12 @@ export interface UseChartOptions {
   store?: SelectionStore;
   /** Called whenever any selection this chart is bound to changes. */
   onSelectionChange?: SelectionChangeListener;
+  /**
+   * Publish the chart's config to a `data-graphein-spec` DOM attribute and
+   * re-render when an external tool edits it. Defaults to `true`; set `false` to
+   * opt out. Read once at mount.
+   */
+  inspect?: boolean;
 }
 
 /**
@@ -50,16 +56,17 @@ export function useChart<T extends HTMLElement = HTMLDivElement>(
   onSelectionChangeRef.current = options.onSelectionChange;
   const storeRef = useRef(options.store);
   storeRef.current = options.store;
+  const inspectRef = useRef(options.inspect);
+  inspectRef.current = options.inspect;
   const skipNextUpdate = useRef(true);
 
   useEffect(() => {
     const el = ref.current;
     if (!el) return;
-    const instance = render(
-      el,
-      specRef.current,
-      storeRef.current ? { store: storeRef.current } : undefined,
-    );
+    const instance = render(el, specRef.current, {
+      store: storeRef.current,
+      inspect: inspectRef.current,
+    });
     instanceRef.current = instance;
     const offSelection = instance.on('selectionchange', (name, value) =>
       onSelectionChangeRef.current?.(name, value),
