@@ -81,6 +81,21 @@ export class RoughPen {
     return { ...this.base, ...opts };
   }
 
+  /**
+   * Run `draw` with `factor` folded into the *ambient* `globalAlpha`, then restore
+   * it. Callers honoring a cross-highlight set `ctx.globalAlpha` below 1 to dim a
+   * non-selected mark; composing (rather than overwriting and resetting to 1) keeps
+   * that dim while still applying the pen's own fill/stroke translucency, so sketch
+   * marks dim during a highlight exactly like their solid-rendered counterparts.
+   */
+  private withAlpha(factor: number, draw: () => void): void {
+    const ctx = this.ctx;
+    const prev = ctx.globalAlpha;
+    ctx.globalAlpha = prev * factor;
+    draw();
+    ctx.globalAlpha = prev;
+  }
+
   /** A symmetric random offset in [-x, x], scaled by a length-based gain. */
   private off(x: number, gain: number): number {
     return gain * (this.rng() * 2 * x - x);
@@ -182,9 +197,7 @@ export class RoughPen {
     ctx.lineCap = 'round';
     ctx.lineJoin = 'round';
     ctx.strokeStyle = m.stroke ?? '#000';
-    ctx.globalAlpha = m.strokeAlpha ?? 1;
-    ctx.stroke();
-    ctx.globalAlpha = 1;
+    this.withAlpha(m.strokeAlpha ?? 1, () => ctx.stroke());
   }
 
   /** Fill a closed polygon with hachure / cross-hatch / solid. */
@@ -197,9 +210,7 @@ export class RoughPen {
       this.tracePolyline(points, { ...m, roughness: m.roughness * 0.6 }, true);
       ctx.closePath();
       ctx.fillStyle = m.fill;
-      ctx.globalAlpha = m.fillAlpha ?? 1;
-      ctx.fill();
-      ctx.globalAlpha = 1;
+      this.withAlpha(m.fillAlpha ?? 1, () => ctx.fill());
       return;
     }
 
@@ -218,9 +229,7 @@ export class RoughPen {
     ctx.lineWidth = weight;
     ctx.lineCap = 'round';
     ctx.strokeStyle = m.fill;
-    ctx.globalAlpha = m.fillAlpha ?? 0.85;
-    ctx.stroke();
-    ctx.globalAlpha = 1;
+    this.withAlpha(m.fillAlpha ?? 0.85, () => ctx.stroke());
   }
 
   /** Hand-drawn open polyline (axis rules, box-plot whiskers, short features). */
@@ -303,9 +312,7 @@ export class RoughPen {
       ctx.beginPath();
       this.traceSmoothClosed(pts);
       ctx.fillStyle = m.fill;
-      ctx.globalAlpha = m.fillAlpha ?? 1;
-      ctx.fill();
-      ctx.globalAlpha = 1;
+      this.withAlpha(m.fillAlpha ?? 1, () => ctx.fill());
     }
     if (m.stroke) {
       ctx.beginPath();

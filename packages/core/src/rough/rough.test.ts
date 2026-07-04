@@ -206,6 +206,72 @@ describe('RoughPen output shape', () => {
   });
 });
 
+// A cross-highlight dims non-selected marks by lowering the ambient `globalAlpha`
+// before the draw. The pen must *compose* with that ambient value (and restore it)
+// rather than overwrite it and reset to 1 — otherwise sketch marks never dim.
+describe('RoughPen ambient alpha (cross-highlight dimming)', () => {
+  const fillAlphas = (ctx: RecordingContext): number[] =>
+    ctx.ops.filter((o): o is ['fill', string, number] => o[0] === 'fill').map((o) => o[2]);
+  const strokeAlphas = (ctx: RecordingContext): number[] =>
+    ctx.ops.filter((o): o is ['stroke', string, number, number] => o[0] === 'stroke').map((o) => o[3]);
+
+  it('folds the ambient globalAlpha into a solid fill', () => {
+    const ctx = new RecordingContext();
+    ctx.globalAlpha = 0.3;
+    new RoughPen(ctx, { seed: 1, fillStyle: 'solid' }).rect(0, 0, 40, 20, { fill: '#222' });
+    expect(fillAlphas(ctx)).toContain(0.3);
+  });
+
+  it('multiplies the ambient alpha by the mark fillAlpha', () => {
+    const ctx = new RecordingContext();
+    ctx.globalAlpha = 0.5;
+    new RoughPen(ctx, { seed: 1, fillStyle: 'solid' }).polygon(SQUARE, { fill: '#222', fillAlpha: 0.6 });
+    expect(fillAlphas(ctx)).toContain(0.3); // 0.5 * 0.6
+  });
+
+  it('folds the ambient globalAlpha into a stroke', () => {
+    const ctx = new RecordingContext();
+    ctx.globalAlpha = 0.3;
+    new RoughPen(ctx, { seed: 1 }).polyline(
+      [
+        { x: 0, y: 0 },
+        { x: 10, y: 5 },
+      ],
+      { stroke: '#000' },
+    );
+    expect(strokeAlphas(ctx)).toContain(0.3);
+  });
+
+  it('dims a hachure fill proportionally (ambient × 0.85 default)', () => {
+    const ctx = new RecordingContext();
+    ctx.globalAlpha = 0.5;
+    new RoughPen(ctx, { seed: 1, fillStyle: 'hachure', hachureGap: 8 }).polygon(SQUARE, { fill: '#222' });
+    expect(strokeAlphas(ctx)).toContain(0.425); // 0.5 * 0.85
+  });
+
+  it('dims a circle fill by the ambient alpha', () => {
+    const ctx = new RecordingContext();
+    ctx.globalAlpha = 0.4;
+    new RoughPen(ctx, { seed: 1 }).circle(20, 20, 8, { fill: '#222', fillAlpha: 1 });
+    expect(fillAlphas(ctx)).toContain(0.4);
+  });
+
+  it('restores the ambient alpha (not 1) after drawing', () => {
+    const ctx = new RecordingContext();
+    ctx.globalAlpha = 0.4;
+    new RoughPen(ctx, { seed: 1, fillStyle: 'solid' }).rect(0, 0, 40, 20, { stroke: '#000', fill: '#222' });
+    expect(ctx.globalAlpha).toBe(0.4);
+  });
+
+  it('is identity when no highlight is active (ambient 1)', () => {
+    const ctx = new RecordingContext();
+    new RoughPen(ctx, { seed: 1, fillStyle: 'solid' }).rect(0, 0, 40, 20, { stroke: '#000', fill: '#222' });
+    expect(fillAlphas(ctx)).toContain(1);
+    expect(strokeAlphas(ctx)).toContain(1);
+    expect(ctx.globalAlpha).toBe(1);
+  });
+});
+
 describe('polygonHachureLines', () => {
   it('fills a square with parallel segments inside its bounds', () => {
     const segs = polygonHachureLines(SQUARE, 8, 0);

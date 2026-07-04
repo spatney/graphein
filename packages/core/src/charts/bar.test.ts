@@ -182,6 +182,49 @@ describe('drawBar', () => {
     expect(calls()).toBeGreaterThan(0);
   });
 
+  it('dims non-selected bars at draw time in sketch mode', () => {
+    // Records globalAlpha at each fill/stroke — the value the RoughPen actually
+    // draws with — so we verify the pen honors (not clobbers) the emphasis dim.
+    // The set-recording `alphas()` helper can't: the chart sets 0.4 either way.
+    const drawAlphas: number[] = [];
+    const grad = { addColorStop() {} };
+    const data: Record<PropertyKey, unknown> = {
+      canvas: { width: 640, height: 400 },
+      createLinearGradient: () => grad,
+      createRadialGradient: () => grad,
+      measureText: (t: string) => ({ width: String(t).length * 6 }),
+      setLineDash() {},
+      globalAlpha: 1,
+      fill() {
+        drawAlphas.push(Number(data.globalAlpha));
+      },
+      stroke() {
+        drawAlphas.push(Number(data.globalAlpha));
+      },
+    };
+    const ctx = new Proxy(data, {
+      get: (t, prop: PropertyKey) => (prop in t ? t[prop] : () => undefined),
+      set: (t, prop: PropertyKey, value: unknown) => {
+        t[prop] = value;
+        return true;
+      },
+    }) as unknown as CanvasRenderingContext2D;
+    const surface = {
+      marks: { ctx },
+      overlay: document.createElement('div'),
+      width: 640,
+      height: 400,
+    } as unknown as Surface;
+
+    const model = modelFor(spec({ sketch: true }));
+    model.emphasis = { dim: 0.4, match: (row) => row.segment === 'South' };
+    drawBar(surface, model);
+
+    // South stays full strength (≥ 0.85); North is dimmed to the emphasis floor.
+    expect(drawAlphas.some((a) => a >= 0.8)).toBe(true);
+    expect(drawAlphas.some((a) => a > 0 && a < 0.5)).toBe(true);
+  });
+
   it('returns without drawing when the x scale is not a band scale', () => {
     const { surface, calls } = makeSurface();
     const model = modelFor(spec()) as ReturnType<typeof modelFor>;
