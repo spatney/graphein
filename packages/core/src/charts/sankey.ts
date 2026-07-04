@@ -179,10 +179,13 @@ function layout(graph: Graph, area: Rect, nodeWidth: number, pad: number): void 
   const { columns, links, maxLayer } = graph;
   const kx = maxLayer > 0 ? (area.width - nodeWidth) / maxLayer : 0;
   const maxColumnSize = columns.reduce((m, col) => Math.max(m, col.length), 0);
+  // Node gaps should never dominate the height: cap the densest column's total
+  // padding at ~35% of the area so the node/flow bands (the data) fill the rest.
+  // This also subsumes the old overflow guard (pad * (n-1) >= height).
   const desiredPad = Math.max(0, pad);
   const effectivePad =
-    maxColumnSize > 1 && desiredPad * (maxColumnSize - 1) >= area.height && area.height > 0
-      ? (area.height * 0.25) / (maxColumnSize - 1)
+    maxColumnSize > 1
+      ? Math.min(desiredPad, (area.height * 0.35) / (maxColumnSize - 1))
       : desiredPad;
   for (const col of columns) {
     for (const n of col) {
@@ -332,15 +335,29 @@ export function drawSankey(
   if (graph.nodes.length === 0 || content.width <= 0 || content.height <= 0) return;
 
   const labelFont = fontString(f.size.small, f.family, f.weight.medium);
-  let maxLabel = 0;
-  for (const n of graph.nodes) maxLabel = Math.max(maxLabel, measureText(n.name, labelFont).width);
-  const gutter = Math.min(maxLabel + 12, content.width * 0.24);
+  const valueFont = fontString(f.size.tiny, f.family, f.weight.normal);
+  const showValues = sankey.nodeValues !== false;
+  // Only the outermost columns render labels *outward* (into a gutter); interior
+  // labels draw inward over the flows. So reserve horizontal room for the first
+  // and last columns' labels only — not a symmetric gutter on both edges, which
+  // previously left the whole opposite side empty.
+  const labelExtent = (n: SNode): number => {
+    const nameW = measureText(n.name, labelFont).width;
+    const valW = showValues ? measureText(formatValue(n.value, sankey.encoding.value.format), valueFont).width : 0;
+    return Math.max(nameW, valW);
+  };
+  const colExtent = (col: SNode[]): number => col.reduce((m, n) => Math.max(m, labelExtent(n)), 0);
+  const LABEL_GAP = 6;
+  const capGutter = content.width * 0.3;
+  const leftGutter = Math.min(colExtent(graph.columns[0] ?? []) + LABEL_GAP + 4, capGutter);
+  const rightGutter =
+    graph.maxLayer > 0 ? Math.min(colExtent(graph.columns[graph.maxLayer] ?? []) + LABEL_GAP + 4, capGutter) : 0;
   const nodeWidth = sankey.nodeWidth ?? 16;
   const pad = sankey.nodePadding ?? 14;
   const area: Rect = {
-    x: content.x + gutter,
+    x: content.x + leftGutter,
     y: content.y + 4,
-    width: Math.max(10, content.width - gutter * 2),
+    width: Math.max(10, content.width - leftGutter - rightGutter),
     height: Math.max(10, content.height - 8),
   };
 
@@ -371,13 +388,15 @@ export function drawSankey(
   }
   ctx.restore();
 
-  // Labels (in the gutter on the side with more room).
-  const showValues = sankey.nodeValues !== false;
+  // Labels: outermost columns sit outside the plot in their gutter; interior
+  // nodes draw toward the chart center so text stays over the flows, not clipped.
   const mid = area.x + area.width / 2;
   for (const n of graph.nodes) {
-    const labelRight = n.x0 < mid;
+    const outerLeft = n.layer === 0;
+    const outerRight = n.layer === graph.maxLayer && graph.maxLayer > 0;
+    const labelRight = outerRight ? true : outerLeft ? false : n.x0 < mid;
     const cy = center(n);
-    const left = labelRight ? n.x1 + 6 : n.x0 - 6;
+    const left = labelRight ? n.x1 + LABEL_GAP : n.x0 - LABEL_GAP;
     const transform = labelRight ? 'translateY(-50%)' : 'translate(-100%,-50%)';
     addOverlayText(surface, tokens, {
       left,

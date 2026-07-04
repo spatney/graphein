@@ -13,13 +13,14 @@
  */
 
 import type { Datum, RGBA, Rect, Size } from '../types';
-import type { ChartSpec, ChartType } from '../spec/types';
+import type { Annotation, ChartSpec, ChartType } from '../spec/types';
 import { applyPatch, type JsonPatchOp } from '../spec/jsonpatch';
 import type { ThemeTokens } from '../theme';
 import { accessor, extentOf } from '../util/data';
 import { parseColor, contrastRatio } from '../color';
 import { measureText, fontString } from '../render/text';
 import { summarize } from '../analyze/summarize';
+import { autoInsightAnnotations } from '../analyze/autoInsights';
 import type { CartesianModel } from './cartesian';
 
 export type ReportSeverity = 'error' | 'warning' | 'info';
@@ -83,6 +84,7 @@ const MARK_CONTRAST_MIN = 1.5;
 const TEXT_CONTRAST_MIN = 4.5;
 /** Distinct series beyond this are hard to tell apart by color alone. */
 const MAX_DISTINGUISHABLE_SERIES = 8;
+const DEFAULT_POINT_MARKER_RADIUS = 3.5;
 
 const SEVERITY_RANK: Record<ReportSeverity, number> = { error: 0, warning: 1, info: 2 };
 
@@ -165,6 +167,7 @@ export function buildRenderReport(input: ReportInput): RenderReport {
   if (model) {
     checkDegenerateAxis(model, add);
     checkClippedMarks(model, spec, add);
+    checkAnnotationOverflow(model, spec, tokens, add);
     checkAxisLabelOverlap(model, spec, tokens, add);
     checkLegendOverflow(model, spec, add);
   }
@@ -304,6 +307,88 @@ function checkClippedMarks(model: CartesianModel, spec: ChartSpec, add: (d: Rend
       }),
     });
   }
+}
+
+/** Point annotation halos/labels that still exceed the plot after automatic scale insets. */
+function checkAnnotationOverflow(
+  model: CartesianModel,
+  spec: ChartSpec,
+  tokens: ThemeTokens,
+  add: (d: RenderDiagnostic) => void,
+): void {
+  if (model.orientation === 'horizontal') return;
+  const explicit = (spec as { annotations?: Annotation[] }).annotations;
+  const points: Annotation[] = Array.isArray(explicit) ? explicit.filter((a) => a.type === 'point') : [];
+  for (const a of autoInsightAnnotations(spec)) points.push(a);
+  if (points.length === 0) return;
+
+  const { plot } = model;
+  const fontSize = tokens.font.size.small;
+  const font = fontString(fontSize, tokens.font.family, tokens.font.weight.medium);
+  const EPS = 0.75;
+  const sides = new Set<string>();
+  const artifacts = new Set<string>();
+  let clippedAnnotations = 0;
+  let clippedArtifacts = 0;
+
+  for (const ann of points) {
+    const cat = model.x.pixel(ann.x);
+    const val = model.y.pixel(ann.y);
+    if (cat == null || val == null || !Number.isFinite(cat) || !Number.isFinite(val)) continue;
+    const { x: px, y: py } = model.project(cat, val);
+    const r = ann.markerRadius ?? DEFAULT_POINT_MARKER_RADIUS;
+    const halo = r + 1.6;
+    const markerSides = overflowSides(px - halo, py - halo, px + halo, py + halo, plot, EPS);
+    let annClipped = false;
+    if (markerSides.length) {
+      clippedArtifacts++;
+      annClipped = true;
+      artifacts.add('marker');
+      markerSides.forEach((s) => sides.add(s));
+    }
+
+    if (!ann.label) continue;
+    const gap = r + 4;
+    const width = measureText(ann.label, font).width + 6;
+    const aboveTop = py - gap - fontSize;
+    const top = aboveTop < plot.y ? py + gap : aboveTop;
+    const labelSides = overflowSides(px - width / 2, top, px + width / 2, top + fontSize, plot, EPS);
+    if (labelSides.length) {
+      clippedArtifacts++;
+      annClipped = true;
+      artifacts.add('label');
+      labelSides.forEach((s) => sides.add(s));
+    }
+    if (annClipped) clippedAnnotations++;
+  }
+
+  if (clippedAnnotations > 0) {
+    const artifactList = [...artifacts].join(' and ');
+    const sideList = [...sides].join(', ');
+    add({
+      code: 'annotation-clipped',
+      severity: 'warning',
+      message: `${clippedAnnotations} point annotation ${artifactList} overflow${clippedAnnotations === 1 ? 's' : ''} the plot (${sideList}); the chart is too small to fit its annotation labels.`,
+      details: { clipped: clippedAnnotations, clippedArtifacts, artifacts: [...artifacts], sides: [...sides] },
+      hint: 'Enlarge the chart, shorten annotation labels, or remove labels/insights that cannot fit.',
+    });
+  }
+}
+
+function overflowSides(
+  left: number,
+  top: number,
+  right: number,
+  bottom: number,
+  plot: Rect,
+  eps: number,
+): string[] {
+  const sides: string[] = [];
+  if (left < plot.x - eps) sides.push('left');
+  if (right > plot.x + plot.width + eps) sides.push('right');
+  if (top < plot.y - eps) sides.push('top');
+  if (bottom > plot.y + plot.height + eps) sides.push('bottom');
+  return sides;
 }
 
 /** Adjacent x category labels that don't fit their slot collide / overlap. */

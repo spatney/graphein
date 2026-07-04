@@ -153,6 +153,18 @@ function labelFor(value: unknown): string {
   return key === '' ? '(blank)' : key;
 }
 
+/**
+ * A hand-drawn hachure shade for a tile fill: shifted *away* from the fill's own
+ * luminance (darker for light tiles, lighter for dark tiles) so the "marker"
+ * streaks stay visible on any colour in the sequential/ordinal scale.
+ */
+function textureShade(fill: RGBA): string {
+  const lum = (0.299 * fill.r + 0.587 * fill.g + 0.114 * fill.b) / 255;
+  const k = lum > 0.5 ? 0.68 : 1.4;
+  const c = (n: number) => Math.max(0, Math.min(255, Math.round(n * k)));
+  return rgbaToCss({ r: c(fill.r), g: c(fill.g), b: c(fill.b), a: 1 });
+}
+
 function buildLeaves(treemap: TreemapSpec): Leaf[] {
   const readCategory = accessor(treemap.encoding.category.field);
   const readValue = accessor(treemap.encoding.value.field);
@@ -246,13 +258,24 @@ function tileProbe(treemap: TreemapSpec, tile: Tile): Datum {
   return probe;
 }
 
-function drawRect(ctx: CanvasRenderingContext2D, pen: RoughPen | null, rect: Rect, fill: string, stroke: string): void {
+function drawRect(ctx: CanvasRenderingContext2D, pen: RoughPen | null, rect: Rect, fill: RGBA, fillCss: string, stroke: string): void {
   if (rect.width <= 0 || rect.height <= 0) return;
   if (pen) {
-    pen.rect(rect.x, rect.y, rect.width, rect.height, { fill, stroke, fillStyle: 'solid' });
+    // A solid base keeps the value-encoding colour crisp (light tiles stay
+    // legible on a dark page), while a same-family hachure overlay adds
+    // hand-drawn "marker shading" so the tile doesn't read as a flat digital
+    // block trapped inside a wobbly outline. The overlay carries the outline.
+    pen.rect(rect.x, rect.y, rect.width, rect.height, { fill: fillCss, fillStyle: 'solid' });
+    pen.rect(rect.x, rect.y, rect.width, rect.height, {
+      fill: textureShade(fill),
+      fillStyle: 'hachure',
+      fillAlpha: 0.4,
+      hachureGap: 7,
+      stroke,
+    });
     return;
   }
-  ctx.fillStyle = fill;
+  ctx.fillStyle = fillCss;
   ctx.fillRect(rect.x, rect.y, rect.width, rect.height);
   ctx.strokeStyle = stroke;
   ctx.lineWidth = 1;
@@ -344,7 +367,7 @@ export function drawTreemap(
   const drawTile = (tile: Tile) => {
     const alpha = emphasis ? (emphasis.match(tileProbe(treemap, tile)) ? 1 : emphasis.dim) : 1;
     if (alpha !== 1) ctx.globalAlpha = alpha;
-    drawRect(ctx, pen, tile.rect, tile.fillCss, stroke);
+    drawRect(ctx, pen, tile.rect, tile.fill, tile.fillCss, stroke);
     if (alpha !== 1) ctx.globalAlpha = 1;
   };
 
@@ -383,11 +406,13 @@ export function drawTreemap(
         ctx.strokeRect(rect.x + 0.5, rect.y + 0.5, Math.max(0, rect.width - 1), Math.max(0, rect.height - 1));
       }
       if (headerH > 0) {
+        const headerFont = fontString(tokens.font.size.tiny, tokens.font.family, tokens.font.weight.bold);
+        const headerW = Math.max(0, rect.width - 10);
         addOverlayText(surface, tokens, {
           left: rect.x + 5,
           top: rect.y + 4,
-          width: Math.max(0, rect.width - 10),
-          text: group.label,
+          width: headerW,
+          text: ellipsize(group.label, headerW, headerFont),
           color: tokens.color.text,
           size: tokens.font.size.tiny,
           weight: tokens.font.weight.bold,

@@ -20,7 +20,15 @@ import {
   type LegendSymbol,
 } from '../render/overlayText';
 
-export const CHROME_PAD = { top: 14, right: 16, bottom: 14, left: 16 } as const;
+/**
+ * Default outer inset for custom (non-cartesian) charts and slicers: none. The
+ * visual reaches the container edges so the consuming application owns all outer
+ * spacing. Functional space (title band, legend strips, internal element gaps,
+ * vertical-centering) is reserved on top of this by the helpers below, so nothing
+ * clips. Kept as an object so the many `.top/.left/...` references stay valid and
+ * a visual can reintroduce a local inset where a mark would otherwise clip.
+ */
+export const CHROME_PAD = { top: 0, right: 0, bottom: 0, left: 0 } as const;
 
 export interface ResolvedTitle {
   text?: string;

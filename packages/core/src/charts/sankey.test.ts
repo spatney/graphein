@@ -146,6 +146,35 @@ describe('drawSankey — smoke', () => {
     expect(calls()).toBeGreaterThan(0);
     expect(surface.overlay.textContent ?? '').toContain('A');
     expect(model).toBeTruthy();
-    expect(model!.hitTest(40, 200)?.content.title).toBe('A');
+    expect(model!.hitTest(26, 200)?.content.title).toBe('A');
+  });
+
+  it('places outer-column labels outward into asymmetric gutters', () => {
+    const { ctx } = fakeContext();
+    const surface = {
+      marks: { ctx },
+      overlay: document.createElement('div'),
+      width: 640,
+      height: 400,
+    } as unknown as Surface;
+    const spec = sankeySpec([
+      { source: 'Source', target: 'Middle', value: 10 },
+      { source: 'Middle', target: 'Sink', value: 8 },
+    ]);
+
+    drawSankey(surface, spec, resolveTheme('light'), { width: 640, height: 400 });
+
+    const labels = [...surface.overlay.querySelectorAll('div')];
+    const sourceLabel = labels.find((el) => el.textContent === 'Source');
+    const middleLabel = labels.find((el) => el.textContent === 'Middle');
+    const sinkLabel = labels.find((el) => el.textContent === 'Sink');
+
+    expect(sourceLabel).toBeTruthy();
+    expect(middleLabel).toBeTruthy();
+    expect(sinkLabel).toBeTruthy();
+    expect(sourceLabel!.style.transform).toBe('translate(-100%,-50%)');
+    expect(sinkLabel!.style.transform).toBe('translateY(-50%)');
+    expect(Number.parseFloat(sourceLabel!.style.left)).toBeLessThan(Number.parseFloat(middleLabel!.style.left));
+    expect(Number.parseFloat(sinkLabel!.style.left)).toBeGreaterThan(Number.parseFloat(middleLabel!.style.left));
   });
 });

@@ -277,3 +277,33 @@ describe('cartesian palette assignment', () => {
     expect(model.series.map((s) => s.color)).toEqual(categorical('graphein').slice(0, 3).map(css));
   });
 });
+
+describe('cartesian annotation scale insets', () => {
+  const annotationSpec = (annotated = false): LineSpec => ({
+    type: 'line',
+    data: [
+      { x: 'Jan', y: 0 },
+      { x: 'Feb', y: 40 },
+      { x: 'Mar', y: 100 },
+    ],
+    encoding: { x: { field: 'x' }, y: { field: 'y' } },
+    ...(annotated ? { annotations: [{ type: 'point' as const, x: 'Mar', y: 100, label: 'Peak' }] } : {}),
+  });
+
+  it('keeps the value range flush to the plot when no annotations are present', () => {
+    const model = build(annotationSpec());
+
+    expect(model.y.scale.map(100)).toBeCloseTo(model.plot.y, 6);
+    expect(model.y.scale.map(0)).toBeCloseTo(model.plot.y + model.plot.height, 6);
+  });
+
+  it('insets the value range so point callouts at the max have top room', () => {
+    const plain = build(annotationSpec());
+    const annotated = build(annotationSpec(true));
+
+    expect(annotated.plot).toEqual(plain.plot);
+    expect(annotated.y.scale.map(100)).toBeGreaterThan(plain.y.scale.map(100));
+    expect(annotated.y.scale.map(100)).toBeGreaterThan(annotated.plot.y);
+    expect(annotated.y.scale.map(0)).toBeCloseTo(plain.y.scale.map(0), 6);
+  });
+});

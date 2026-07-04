@@ -13,6 +13,17 @@ import { resolveCurve, type CartesianModel, type ResolvedSeries } from '../runti
 import { RoughPen } from '../rough';
 import { minFinite, verticalFill } from './fill';
 import { seriesEmphasisMode, type SeriesEmphasisMode } from './emphasis';
+import { lineStrokeWidth, markerRadius, markerStroke } from '../render/metrics';
+
+/** Longest single-series point run — drives density-aware marker sizing. */
+function maxSeriesLength(allSeries: SeriesPoints[]): number {
+  let n = 0;
+  for (const s of allSeries) {
+    const finite = s.points.filter((p) => !Number.isNaN(p.x) && !Number.isNaN(p.y)).length;
+    if (finite > n) n = finite;
+  }
+  return n;
+}
 
 interface SeriesPoints {
   series: ResolvedSeries;
@@ -90,6 +101,9 @@ function drawLineSketch(
   pen: RoughPen,
   filled: boolean,
   showPoints: boolean,
+  strokeWidth: number,
+  markerR: number,
+  markerSW: number,
 ): void {
   if (filled) {
     for (const { series, points, alpha } of allSeries) {
@@ -110,7 +124,7 @@ function drawLineSketch(
   for (const { series, points, alpha } of allSeries) {
     const prev = ctx.globalAlpha;
     if (alpha !== 1) ctx.globalAlpha = alpha;
-    pen.trendStroke(points, { stroke: series.color });
+    pen.trendStroke(points, { stroke: series.color, strokeWidth });
     if (alpha !== 1) ctx.globalAlpha = prev;
   }
 
@@ -120,10 +134,10 @@ function drawLineSketch(
       if (alpha !== 1) ctx.globalAlpha = alpha;
       for (const p of points) {
         if (Number.isNaN(p.x) || Number.isNaN(p.y)) continue;
-        pen.circle(p.x, p.y, 3.4, {
+        pen.circle(p.x, p.y, markerR, {
           fill: series.color,
           stroke: model.tokens.color.background,
-          strokeWidth: 1.5,
+          strokeWidth: markerSW,
         });
       }
       if (alpha !== 1) ctx.globalAlpha = prev;
@@ -134,10 +148,10 @@ function drawLineSketch(
     if (mode !== 'partial') continue;
     ctx.globalAlpha = 1;
     for (const p of matchPoints) {
-      pen.circle(p.x, p.y, 3.4, {
+      pen.circle(p.x, p.y, markerR, {
         fill: series.color,
         stroke: model.tokens.color.background,
-        strokeWidth: 1.5,
+        strokeWidth: markerSW,
       });
     }
   }
@@ -165,13 +179,19 @@ export function drawLine(surface: Surface, model: CartesianModel): void {
 
   const showPoints = spec.points || allSeries.some((s) => s.points.filter((p) => !Number.isNaN(p.x)).length === 1);
 
+  // Adaptive geometry: line weight grows with plot size; markers grow with size
+  // but shrink as points get denser, so the same spec reads well at any extent.
+  const strokeWidth = lineStrokeWidth(plot, Math.max(1.75, tokens.stroke.thick));
+  const markerR = markerRadius(plot, maxSeriesLength(allSeries));
+  const markerSW = markerStroke(markerR);
+
   ctx.save();
   ctx.beginPath();
   ctx.rect(plot.x, plot.y, plot.width, plot.height);
   ctx.clip();
 
   if (model.sketch) {
-    drawLineSketch(ctx, model, allSeries, new RoughPen(ctx, model.sketch), Boolean(areaGen), showPoints);
+    drawLineSketch(ctx, model, allSeries, new RoughPen(ctx, model.sketch), Boolean(areaGen), showPoints, strokeWidth, markerR, markerSW);
     ctx.restore();
     return;
   }
@@ -198,7 +218,7 @@ export function drawLine(surface: Surface, model: CartesianModel): void {
 
   ctx.lineJoin = 'round';
   ctx.lineCap = 'round';
-  ctx.lineWidth = Math.max(1.75, tokens.stroke.thick);
+  ctx.lineWidth = strokeWidth;
 
   for (const { series, points, alpha } of allSeries) {
     ctx.beginPath();
@@ -214,12 +234,12 @@ export function drawLine(surface: Surface, model: CartesianModel): void {
     for (const { series, points, alpha } of allSeries) {
       ctx.fillStyle = series.color;
       ctx.strokeStyle = tokens.color.background;
-      ctx.lineWidth = 1.5;
+      ctx.lineWidth = markerSW;
       ctx.globalAlpha = alpha;
       for (const p of points) {
         if (Number.isNaN(p.x) || Number.isNaN(p.y)) continue;
         ctx.beginPath();
-        ctx.arc(p.x, p.y, 3, 0, Math.PI * 2);
+        ctx.arc(p.x, p.y, markerR, 0, Math.PI * 2);
         ctx.fill();
         ctx.stroke();
       }
@@ -231,11 +251,11 @@ export function drawLine(surface: Surface, model: CartesianModel): void {
     if (mode !== 'partial') continue;
     ctx.fillStyle = series.color;
     ctx.strokeStyle = tokens.color.background;
-    ctx.lineWidth = 1.5;
+    ctx.lineWidth = markerSW;
     ctx.globalAlpha = 1;
     for (const p of matchPoints) {
       ctx.beginPath();
-      ctx.arc(p.x, p.y, 3, 0, Math.PI * 2);
+      ctx.arc(p.x, p.y, markerR, 0, Math.PI * 2);
       ctx.fill();
       ctx.stroke();
     }

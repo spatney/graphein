@@ -57,8 +57,12 @@ import {
 import { categorical, ordinalColorScale } from '../color';
 import { rgbaToCss } from '../color';
 import { formatNumber, formatValue, smartDate } from '../format';
-import { computeFrame, type Frame, type LegendItem } from '../layout';
+import { computeFrame, NO_PADDING, type Frame, type LegendItem } from '../layout';
 import { resolveSketch, type ResolvedSketch } from '../spec/sketch';
+import { maxScatterRadius } from '../charts/scatter';
+import { measureText, fontString } from '../render/text';
+import { autoInsightAnnotations } from '../analyze/autoInsights';
+import type { Annotation, ChartSpec } from '../spec/types';
 import type { Emphasis, LegendHitRegion } from '../interaction/types';
 
 export type CartesianChartSpec = LineSpec | AreaSpec | BarSpec | ScatterSpec | BoxSpec;
@@ -284,8 +288,74 @@ function formatNumericTick(value: number, userFormat: string | undefined): strin
   return formatNumber(value, ',');
 }
 
-const DEFAULT_PADDING = { top: 12, right: 16, bottom: 12, left: 12 };
 const LEGEND_SWATCH = 11;
+/** Extra px beyond the bubble radius reserved at scatter plot edges (1px stroke + breathing room). */
+const SCATTER_EDGE_MARGIN = 2;
+
+interface EdgeInsets {
+  top: number;
+  right: number;
+  bottom: number;
+  left: number;
+}
+
+const ZERO_INSETS: EdgeInsets = { top: 0, right: 0, bottom: 0, left: 0 };
+
+/**
+ * Point annotations — explicit `type:'point'` marks plus the auto-insight ▲/▼
+ * callouts (`insights:true`) — draw a haloed marker with a label centered above
+ * it. At the data extremes those artifacts extend past the plot rect and clip
+ * (worse now that the decorative padding is zero). Reserve per-edge pixel room by
+ * insetting the scale ranges (mirroring `scatterInset`), so a peak's label near
+ * the top edge or a marker at the last x still fits. Vertical reservations are
+ * gated by each annotation's fractional height in the y-domain so an edge with
+ * nothing near it keeps its full extent.
+ */
+function annotationEdgeInsets(
+  spec: CartesianChartSpec,
+  yDomain: [number, number],
+  fontFamily: string,
+  fontSize: number,
+  fontWeight: number,
+): EdgeInsets {
+  const explicit = (spec as { annotations?: Annotation[] }).annotations;
+  const points: Annotation[] = Array.isArray(explicit) ? explicit.filter((a) => a.type === 'point') : [];
+  for (const a of autoInsightAnnotations(spec as ChartSpec)) points.push(a);
+  if (points.length === 0) return ZERO_INSETS;
+
+  const span = yDomain[1] - yDomain[0] || 1;
+  const font = fontString(fontSize, fontFamily, fontWeight);
+  let maxR = 0;
+  let maxLabelHalf = 0;
+  let anyLabel = false;
+  let maxFy = -Infinity;
+  let minFy = Infinity;
+  for (const ann of points) {
+    const r = ann.markerRadius ?? 3.5;
+    if (r > maxR) maxR = r;
+    if (ann.label) {
+      anyLabel = true;
+      const half = (measureText(ann.label, font).width + 6) / 2; // +pill padding
+      if (half > maxLabelHalf) maxLabelHalf = half;
+    }
+    const yv = toNumber(ann.y);
+    if (!Number.isNaN(yv)) {
+      const fy = (yv - yDomain[0]) / span;
+      if (fy > maxFy) maxFy = fy;
+      if (fy < minFy) minFy = fy;
+    }
+  }
+  const halo = maxR + 1.6;
+  const gap = maxR + 4;
+  // Horizontal: label is centered on the point, so reserve half its width (or the
+  // marker halo) on BOTH sides — an extreme point can sit at either edge.
+  const hReserve = Math.ceil(Math.max(maxLabelHalf, halo)) + 2;
+  // Top: a high point's label sits above it → reserve the gap + one text line.
+  const top = maxFy >= 0.5 ? Math.ceil((anyLabel ? gap + fontSize : halo)) + 2 : 0;
+  // Bottom: a low point's label stays above the marker, so only its halo clips.
+  const bottom = minFy <= 0.5 ? Math.ceil(halo) + 2 : 0;
+  return { top, right: hReserve, bottom, left: hReserve };
+}
 
 function legendInteractive(spec: CartesianChartSpec): boolean {
   return typeof spec.legend === 'object' && spec.legend.interactive === true;
@@ -515,7 +585,7 @@ export function buildCartesianModel(
     color: s.color,
     symbol: spec.type === 'scatter' ? 'circle' : spec.type === 'line' ? 'line' : 'square',
   }));
-  const padding = { ...DEFAULT_PADDING, ...spec.padding };
+  const padding = { ...NO_PADDING, ...spec.padding };
   const titleInput = resolveTitle(spec);
 
   // The category axis carries the (possibly rotated) band labels; the value axis
@@ -570,12 +640,41 @@ export function buildCartesianModel(
       : undefined;
   const plot = frame.plot;
 
+  // Scatter bubbles are drawn with a pixel radius around each point, but the
+  // scale domains end exactly at the data extremes — so a mark at an extreme
+  // extends past the plot rect and is clipped. Reserve the largest possible
+  // bubble radius on every edge (in pixel space, so it works for linear/log/time
+  // x alike) by insetting the scale ranges; the clip + axis frame stay at the
+  // full plot rect. `maxScatterRadius` mirrors the renderer's sizing so the inset
+  // always matches the biggest bubble drawn. Capped so tiny facet cells never
+  // invert their range.
+  const scatterInset =
+    spec.type === 'scatter'
+      ? Math.min(
+          maxScatterRadius(spec as ScatterSpec, plot.width, plot.height) + SCATTER_EDGE_MARGIN,
+          Math.min(plot.width, plot.height) * 0.4,
+        )
+      : 0;
+
+  // Point annotations / auto-insight callouts can overflow the extremes too; fold
+  // their per-edge reservation together with the scatter inset. (Horizontal bars
+  // swap axes and annotate rarely, so keep them on the symmetric scatter inset.)
+  const annIns = horizontal
+    ? ZERO_INSETS
+    : annotationEdgeInsets(spec, yDomain, tokens.font.family, tokens.font.size.small, tokens.font.weight.medium);
+  const capV = plot.height * 0.4;
+  const capH = plot.width * 0.4;
+  const insTop = Math.min(Math.max(scatterInset, annIns.top), capV);
+  const insBottom = Math.min(Math.max(scatterInset, annIns.bottom), capV);
+  const insLeft = Math.min(Math.max(scatterInset, annIns.left), capH);
+  const insRight = Math.min(Math.max(scatterInset, annIns.right), capH);
+
   // --- Build scales with final ranges ---
   // The value scale runs vertically for vertical bars (and every other chart) and
   // horizontally for horizontal bars; the band scale takes the opposite direction.
   const valueRange: [number, number] = horizontal
-    ? [plot.x, plot.x + plot.width]
-    : [plot.y + plot.height, plot.y];
+    ? [plot.x + insLeft, plot.x + plot.width - insRight]
+    : [plot.y + plot.height - insBottom, plot.y + insTop];
   const yScale = yIsLog
     ? logScale({ domain: yDomain, range: valueRange, base: yBase, clamp: yClamp })
     : linearScale({ domain: yDomain, range: valueRange, clamp: yClamp });
@@ -591,7 +690,9 @@ export function buildCartesianModel(
     type: xType,
     categories,
     domainNum: xDomainNum,
-    range: horizontal ? [plot.y, plot.y + plot.height] : [plot.x, plot.x + plot.width],
+    range: horizontal
+      ? [plot.y + insTop, plot.y + plot.height - insBottom]
+      : [plot.x + insLeft, plot.x + plot.width - insRight],
     paddingInner: spec.type === 'bar' ? 0.2 : spec.type === 'box' ? 0.32 : 0.5,
     scaleCfg: enc.x.scale,
   });

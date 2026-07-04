@@ -120,6 +120,35 @@ describe('drawScatter', () => {
     expect(methodCalls('fill')).toBe(data.length);
   });
 
+  it('keeps every bubble fully inside the plot rect (extremes are not clipped)', () => {
+    // Big bubbles sit at all four data corners; the scale range must reserve room
+    // for the radius so a mark at a domain extreme renders in full, not clipped.
+    const edgy = [
+      { x: 0, y: 0, size: 100, group: 'A' },
+      { x: 100, y: 100, size: 100, group: 'B' },
+      { x: 0, y: 100, size: 100, group: 'A' },
+      { x: 100, y: 0, size: 100, group: 'B' },
+      { x: 50, y: 50, size: 1, group: 'A' },
+    ];
+    const model = modelFor(spec({ data: edgy }));
+    const { surface, arcs } = makeSurface();
+    drawScatter(surface, model);
+    const { plot } = model;
+    const EPS = 0.5;
+    const drawn = arcs();
+    expect(drawn.length).toBe(edgy.length);
+    for (const p of drawn) {
+      expect(p.x - p.r).toBeGreaterThanOrEqual(plot.x - EPS);
+      expect(p.x + p.r).toBeLessThanOrEqual(plot.x + plot.width + EPS);
+      expect(p.y - p.r).toBeGreaterThanOrEqual(plot.y - EPS);
+      expect(p.y + p.r).toBeLessThanOrEqual(plot.y + plot.height + EPS);
+    }
+    // A corner bubble must actually approach an edge (proves points still reach the
+    // extremes — the inset didn't just shrink the plot arbitrarily).
+    const maxR = Math.max(...drawn.map((p) => p.r));
+    expect(Math.min(...drawn.map((p) => p.x - p.r))).toBeLessThan(plot.x + maxR + 2);
+  });
+
   it('skips invalid point positions but keeps valid rows', () => {
     const { surface, methodCalls } = makeSurface();
     drawScatter(surface, modelFor(spec({ data: [...data, { x: Number.NaN, y: 9, size: 10, group: 'A' }, { x: 25, y: '', size: 3, group: 'B' }] })));

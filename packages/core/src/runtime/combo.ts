@@ -21,7 +21,7 @@ import { ticks as numericTicks, timeTicks } from '../ticks';
 import { bandScale, linearScale, pointScale, timeScale } from '../scales';
 import { ordinalColorScale, rgbaToCss } from '../color';
 import { formatNumber, formatValue, smartDate } from '../format';
-import { computeFrame, type Frame, type LegendItem } from '../layout';
+import { computeFrame, NO_PADDING, type Frame, type LegendItem } from '../layout';
 import { resolveSketch, type ResolvedSketch } from '../spec/sketch';
 import type { Emphasis } from '../interaction/types';
 import type { CartesianChartSpec, CartesianModel, Tick, XKind, XModel } from './cartesian';
@@ -60,8 +60,6 @@ export interface ComboModel {
   sketch: ResolvedSketch | null;
   emphasis?: Emphasis | null;
 }
-
-const DEFAULT_PADDING = { top: 12, right: 16, bottom: 12, left: 12 };
 
 function fmtTick(v: number, f?: string): string {
   return f ? formatValue(v, f) : formatNumber(v, ',');
@@ -304,7 +302,7 @@ export function buildComboModel(spec: ComboSpec, tokens: ThemeTokens, opts: Buil
   // --- Frame (reserve title / legend / both y gutters / x axis) ---
   const xShow = xAxisCfg.show !== false;
   const yShow = spec.axes?.y?.show !== false;
-  const padding = { ...DEFAULT_PADDING, ...spec.padding };
+  const padding = { ...NO_PADDING, ...spec.padding };
   const titleInput =
     typeof spec.title === 'string'
       ? { text: spec.title }

@@ -15,12 +15,11 @@ import { ticks as numericTicks } from '../ticks';
 import { pointScale, linearScale } from '../scales';
 import { ordinalColorScale, rgbaToCss } from '../color';
 import { formatNumber, formatValue } from '../format';
+import { fontString, measureText } from '../render/text';
 import { computeFrame, type Frame } from '../layout';
 import { resolveSketch, type ResolvedSketch } from '../spec/sketch';
 import type { CartesianChartSpec, CartesianModel, Tick, XModel } from './cartesian';
 import type { BuildOptions } from './cartesian';
-
-const DEFAULT_PADDING = { top: 16, right: 76, bottom: 26, left: 76 };
 
 export interface SlopePoint {
   catKey: string;
@@ -47,6 +46,9 @@ export interface SlopeModel {
   categories: string[];
   format?: string;
   showLabels: boolean;
+  /** Measured width of the left/right direct end-label boxes (px). */
+  leftLabelW: number;
+  rightLabelW: number;
   base: CartesianModel;
   sketch: ResolvedSketch | null;
 }
@@ -91,7 +93,52 @@ export function buildSlopeModel(spec: SlopeSpec, tokens: ThemeTokens, opts: Buil
   const fmt = spec.format ?? spec.encoding.y.format ?? spec.axes?.y?.format;
   const yLabels = yTickValues.map((v) => fmtTick(v, fmt));
 
-  const padding = { ...DEFAULT_PADDING, ...spec.padding };
+  // Group rows into one series per key up-front so we can measure the direct
+  // end-labels and reserve exactly the functional left/right space they need.
+  const grouped = new Map<string, { key: string; label: string; value: unknown; values: Map<string, number> }>();
+  for (const row of data) {
+    const rawSeries = readSeries(row);
+    const key = toKey(rawSeries);
+    let group = grouped.get(key);
+    if (!group) {
+      group = { key, label: labelFor(rawSeries), value: rawSeries, values: new Map() };
+      grouped.set(key, group);
+    }
+    const rawX = readX(row);
+    const catKey = labelFor(rawX);
+    const value = toNumber(readY(row));
+    if (!Number.isNaN(value) && !group.values.has(catKey)) group.values.set(catKey, value);
+  }
+
+  // The left end carries the series name + first value, the right end the last
+  // value. Measure them so the gutters fit the actual labels — short labels then let
+  // the lines fill more width instead of a fixed decorative margin.
+  const showLabels = spec.labels !== false;
+  let leftLabelW = 0;
+  let rightLabelW = 0;
+  if (showLabels) {
+    const boldTiny = fontString(tokens.font.size.tiny, tokens.font.family, tokens.font.weight.bold);
+    const normTiny = fontString(tokens.font.size.tiny, tokens.font.family, tokens.font.weight.normal);
+    for (const group of grouped.values()) {
+      const present = categories.filter((c) => group.values.has(c));
+      if (present.length === 0) continue;
+      const firstV = group.values.get(present[0]) as number;
+      const lastV = group.values.get(present[present.length - 1]) as number;
+      leftLabelW = Math.max(
+        leftLabelW,
+        measureText(group.label, boldTiny).width,
+        measureText(fmtTick(firstV, fmt), normTiny).width,
+      );
+      rightLabelW = Math.max(rightLabelW, measureText(fmtTick(lastV, fmt), normTiny).width);
+    }
+    leftLabelW = Math.ceil(leftLabelW);
+    rightLabelW = Math.ceil(rightLabelW);
+  }
+  const labelBand = tokens.font.size.tiny + 4;
+  const basePadding = showLabels
+    ? { top: labelBand, right: rightLabelW + 8, bottom: labelBand, left: leftLabelW + 8 }
+    : { top: 0, right: 0, bottom: 0, left: 0 };
+  const padding = { ...basePadding, ...spec.padding };
   const xShow = spec.axes?.x?.show !== false;
   const yShow = spec.axes?.y?.show === true;
   const xTitle = spec.axes?.x?.title ?? spec.encoding.x.title;
@@ -109,21 +156,6 @@ export function buildSlopeModel(spec: SlopeSpec, tokens: ThemeTokens, opts: Buil
 
   const point = pointScale({ domain: categories, range: [plot.x, plot.x + plot.width], padding: 0.5 });
   const yScale = linearScale({ domain: yDomain, range: [plot.y + plot.height, plot.y] });
-
-  const grouped = new Map<string, { key: string; label: string; value: unknown; values: Map<string, number> }>();
-  for (const row of data) {
-    const rawSeries = readSeries(row);
-    const key = toKey(rawSeries);
-    let group = grouped.get(key);
-    if (!group) {
-      group = { key, label: labelFor(rawSeries), value: rawSeries, values: new Map() };
-      grouped.set(key, group);
-    }
-    const rawX = readX(row);
-    const catKey = labelFor(rawX);
-    const value = toNumber(readY(row));
-    if (!Number.isNaN(value) && !group.values.has(catKey)) group.values.set(catKey, value);
-  }
 
   const palette = ordinalColorScale({ domain: [...grouped.keys()], palette: tokens.color.palette });
   const series: SlopeSeries[] = [...grouped.values()].map((group) => {
@@ -203,7 +235,9 @@ export function buildSlopeModel(spec: SlopeSpec, tokens: ThemeTokens, opts: Buil
     series,
     categories,
     format: fmt,
-    showLabels: spec.labels !== false,
+    showLabels,
+    leftLabelW,
+    rightLabelW,
     base,
     sketch,
   };

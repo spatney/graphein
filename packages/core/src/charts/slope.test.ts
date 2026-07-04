@@ -74,9 +74,17 @@ describe('buildSlopeModel', () => {
 
 // --- End-to-end draw smoke ------------------------------------------------
 
-function fakeContext(): { ctx: CanvasRenderingContext2D; calls: () => number; alphas: number[] } {
+function fakeContext(): {
+  ctx: CanvasRenderingContext2D;
+  calls: () => number;
+  alphas: number[];
+  lineWidths: number[];
+  arcRadii: number[];
+} {
   let count = 0;
   const alphas: number[] = [];
+  const lineWidths: number[] = [];
+  const arcRadii: number[] = [];
   const grad = { addColorStop() {} };
   const data: Record<string, unknown> = {
     canvas: { width: 640, height: 400 },
@@ -89,6 +97,7 @@ function fakeContext(): { ctx: CanvasRenderingContext2D; calls: () => number; al
     get(t, prop: string) {
       if (prop in t) return t[prop];
       return (...args: unknown[]) => {
+        if (prop === 'arc') arcRadii.push(args[2] as number);
         void args;
         count++;
         return undefined;
@@ -96,23 +105,24 @@ function fakeContext(): { ctx: CanvasRenderingContext2D; calls: () => number; al
     },
     set(t, prop: string, value) {
       if (prop === 'globalAlpha') alphas.push(value as number);
+      if (prop === 'lineWidth') lineWidths.push(value as number);
       t[prop] = value;
       return true;
     },
   }) as unknown as CanvasRenderingContext2D;
-  return { ctx, calls: () => count, alphas };
+  return { ctx, calls: () => count, alphas, lineWidths, arcRadii };
 }
 
 describe('drawSlope — smoke', () => {
-  const makeSurface = () => {
-    const { ctx, calls, alphas } = fakeContext();
+  const makeSurface = (width = 640, height = 400) => {
+    const { ctx, calls, alphas, lineWidths, arcRadii } = fakeContext();
     const surface = {
       marks: { ctx },
       overlay: document.createElement('div'),
-      width: 640,
-      height: 400,
+      width,
+      height,
     } as unknown as Surface;
-    return { surface, calls, alphas };
+    return { surface, calls, alphas, lineWidths, arcRadii };
   };
 
   it('renders without throwing and emits direct series labels', () => {
@@ -141,5 +151,15 @@ describe('drawSlope — smoke', () => {
 
     expect(alphas).toContain(0.3);
     expect(alphas).toContain(1);
+  });
+
+  it('uses thicker adaptive strokes and larger endpoint dots on large plots', () => {
+    const tiny = makeSurface(220, 150);
+    drawSlope(tiny.surface, slopeSpec(), resolveTheme('light'), { width: 220, height: 150 });
+    const large = makeSurface(1400, 900);
+    drawSlope(large.surface, slopeSpec(), resolveTheme('light'), { width: 1400, height: 900 });
+
+    expect(Math.max(...large.lineWidths)).toBeGreaterThan(Math.max(...tiny.lineWidths));
+    expect(Math.max(...large.arcRadii)).toBeGreaterThan(Math.max(...tiny.arcRadii));
   });
 });

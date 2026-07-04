@@ -19,6 +19,25 @@ interface ScatterPoint {
 const QUANTIZE_MIN_POINTS = 4000;
 const QUANTIZE_AREA_DIVISOR = 4;
 
+/** Radius (px) of every point when there is no `size` channel. */
+const FIXED_RADIUS = 3.75;
+/** Smallest bubble radius (px) for a size-encoded scatter. */
+const MIN_SIZED_RADIUS = 3;
+
+/** Largest bubble radius (px) a size-encoded scatter draws at this plot size. */
+function maxSizedRadius(plotSize: number): number {
+  return clamp(plotSize * 0.05, 10, 26);
+}
+
+/**
+ * Largest circle radius (px) {@link drawScatter} can draw for `spec` at the given
+ * plot size. The cartesian model uses this to reserve edge room so a bubble at a
+ * data extreme renders in full instead of being clipped by the plot rect.
+ */
+export function maxScatterRadius(spec: ScatterSpec, plotW: number, plotH: number): number {
+  return spec.encoding.size?.field ? maxSizedRadius(Math.min(plotW, plotH)) : FIXED_RADIUS;
+}
+
 function isMissing(value: unknown): boolean {
   return value == null || value === '';
 }
@@ -32,7 +51,7 @@ function isInvalidPositionValue(value: unknown): boolean {
 }
 
 function fixedRadius(): number {
-  return 3.75;
+  return FIXED_RADIUS;
 }
 
 function shouldQuantize(count: number, plot: CartesianModel['plot'], hasSize: boolean): boolean {
@@ -69,8 +88,8 @@ function quantizePoints(points: readonly ScatterPoint[]): ScatterPoint[] {
 }
 
 function radiusScale(rows: readonly Datum[], field: string, plotSize: number): (value?: unknown) => number {
-  const rMin = 3;
-  const rMax = clamp(plotSize * 0.05, 10, 26);
+  const rMin = MIN_SIZED_RADIUS;
+  const rMax = maxSizedRadius(plotSize);
   const mid = (rMin + rMax) / 2;
   const domain = extent(rows, field);
 

@@ -46,7 +46,7 @@ import {
 export const FACETABLE_TYPES: ReadonlySet<string> = new Set<string>(['line', 'area', 'bar', 'scatter']);
 
 const FACET_GAP = 16;
-const FACET_PADDING = { top: 12, right: 16, bottom: 12, left: 12 };
+const FACET_PADDING = { top: 0, right: 0, bottom: 0, left: 0 };
 const SEVERITY_RANK: Record<ReportSeverity, number> = { error: 0, warning: 1, info: 2 };
 
 /** One panel of a facet grid: its facet value plus the resolved model. */

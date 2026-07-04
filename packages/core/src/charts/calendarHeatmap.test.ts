@@ -146,4 +146,27 @@ describe('drawCalendarHeatmap — smoke', () => {
     expect(alphas).toContain(0.3);
     expect(alphas).toContain(1);
   });
+
+  it('scales cells beyond the old fixed cap and fills a large width', () => {
+    const { ctx } = fakeContext();
+    const surface = {
+      marks: { ctx },
+      overlay: document.createElement('div'),
+      width: 1400,
+      height: 600,
+    } as unknown as Surface;
+    const spec = calSpec({ data: rows(366, '2024-01-01') });
+    const model = drawCalendarHeatmap(surface, spec, resolveTheme('light'), { width: 1400, height: 600 });
+
+    expect(model).toBeTruthy();
+    const grid = buildCalendarGrid(new Map(spec.data.map((d) => [d.date, d.value])));
+    expect(grid.weeks).toBe(53);
+    const stepX = (model!.region.width + 2) / grid.weeks;
+    const cellW = stepX - 2;
+    const cellH = (model!.region.height - 6 * 2) / 7;
+
+    expect(cellW).toBeGreaterThan(16);
+    expect(cellH).toBeGreaterThan(16);
+    expect(model!.region.width).toBeGreaterThan(1300);
+  });
 });

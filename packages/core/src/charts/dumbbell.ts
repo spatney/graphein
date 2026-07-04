@@ -35,7 +35,7 @@ function valueLabel(value: number, format?: string): string {
   return format ? formatValue(value, format) : formatNumber(value, ',');
 }
 
-function drawConnector(ctx: CanvasRenderingContext2D, pen: RoughPen | null, x1: number, x2: number, y: number, tokens: ThemeTokens): void {
+function drawConnector(ctx: CanvasRenderingContext2D, pen: RoughPen | null, x1: number, x2: number, y: number, width: number, tokens: ThemeTokens): void {
   if (pen) {
     pen.polyline(
       [
@@ -51,14 +51,13 @@ function drawConnector(ctx: CanvasRenderingContext2D, pen: RoughPen | null, x1: 
   ctx.moveTo(x1, y);
   ctx.lineTo(x2, y);
   ctx.strokeStyle = tokens.color.axis;
-  ctx.lineWidth = 3;
+  ctx.lineWidth = width;
   ctx.lineCap = 'round';
   ctx.stroke();
   ctx.restore();
 }
 
-function drawDot(ctx: CanvasRenderingContext2D, pen: RoughPen | null, x: number, y: number, color: string, tokens: ThemeTokens): void {
-  const r = 5;
+function drawDot(ctx: CanvasRenderingContext2D, pen: RoughPen | null, x: number, y: number, r: number, color: string, tokens: ThemeTokens): void {
   if (pen) {
     pen.circle(x, y, r + 1.5, { fill: tokens.color.background, stroke: tokens.color.background });
     pen.circle(x, y, r, { fill: color, stroke: tokens.color.background });
@@ -69,17 +68,17 @@ function drawDot(ctx: CanvasRenderingContext2D, pen: RoughPen | null, x: number,
   ctx.arc(x, y, r, 0, Math.PI * 2);
   ctx.fillStyle = color;
   ctx.fill();
-  ctx.lineWidth = 1.5;
+  ctx.lineWidth = Math.max(1.5, r * 0.3);
   ctx.strokeStyle = tokens.color.background;
   ctx.stroke();
   ctx.restore();
 }
 
-function layoutPlot(content: Rect, labelWidth: number, tokens: ThemeTokens): { plot: Rect; leftGutter: number; axisHeight: number } {
+function layoutPlot(content: Rect, labelWidth: number, rightReserve: number, tokens: ThemeTokens): { plot: Rect; leftGutter: number; axisHeight: number } {
   const leftGutter = Math.ceil(Math.min(content.width * 0.3, Math.max(42, labelWidth + tokens.spacing.sm)));
   const axisHeight = 28;
   const topPad = Math.min(6, CHROME_PAD.top / 2);
-  const rightPad = 8;
+  const rightPad = Math.max(8, Math.ceil(rightReserve));
   return {
     leftGutter,
     axisHeight,
@@ -124,7 +123,16 @@ export function drawDumbbell(
 
   const labelFont = fontString(tokens.font.size.small, tokens.font.family, tokens.font.weight.normal);
   const widestCategory = measureMax(model.rows.map((row) => row.catLabel), labelFont);
-  const { plot, leftGutter } = layoutPlot(content, widestCategory, tokens);
+  let valueReserve = 0;
+  if (dumbbell.labels) {
+    const valueFont = fontString(tokens.font.size.tiny, tokens.font.family, tokens.font.weight.normal);
+    const widestValue = measureMax(
+      model.rows.flatMap((row) => row.dots.map((dot) => formatDumbbellValue(dot.value, model.format))),
+      valueFont,
+    );
+    valueReserve = Math.min(content.width * 0.2, widestValue + 9);
+  }
+  const { plot, leftGutter } = layoutPlot(content, widestCategory, valueReserve, tokens);
   if (plot.width <= 8 || plot.height <= 8) return;
 
   const xScale = linearScale({ domain: model.valueDomain, range: [plot.x, plot.x + plot.width] });
@@ -154,6 +162,11 @@ export function drawDumbbell(
   ctx.restore();
 
   const pixelRows: PixelRow[] = [];
+  // Size dots (and their connector) to the row band so sparse, tall charts read
+  // as substantial rather than a few small dots lost in whitespace.
+  const dotR = Math.max(4, Math.min(13, yBand.bandwidth * 0.16));
+  const connectorW = Math.max(3, Math.min(9, dotR * 0.7));
+  const labelGap = Math.round(dotR + 4);
   for (const row of model.rows) {
     const bandTop = yBand.map(row.catKey);
     if (bandTop === undefined) continue;
@@ -175,8 +188,8 @@ export function drawDumbbell(
     pixelRows.push({ ...row, y: cy, pixelDots });
 
     ctx.globalAlpha = rowAlpha(emphasis, { [categoryField]: row.catRawValue });
-    drawConnector(ctx, pen, pixelDots[0].x, pixelDots[pixelDots.length - 1].x, cy, tokens);
-    for (const dot of pixelDots) drawDot(ctx, pen, dot.x, cy, dot.color, tokens);
+    drawConnector(ctx, pen, pixelDots[0].x, pixelDots[pixelDots.length - 1].x, cy, connectorW, tokens);
+    for (const dot of pixelDots) drawDot(ctx, pen, dot.x, cy, dotR, dot.color, tokens);
     ctx.globalAlpha = 1;
 
     addOverlayText(surface, tokens, {
@@ -195,7 +208,7 @@ export function drawDumbbell(
         const dot = pixelDots[i];
         const atLeft = i === 0 && pixelDots.length > 1;
         addOverlayText(surface, tokens, {
-          left: atLeft ? dot.x - 7 : dot.x + 7,
+          left: atLeft ? dot.x - labelGap : dot.x + labelGap,
           top: cy,
           width: 54,
           text: formatDumbbellValue(dot.value, model.format),

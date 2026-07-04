@@ -86,6 +86,15 @@ export interface Frame {
 }
 
 export const TICK_SIZE = 6;
+
+/**
+ * The default outer padding for a visual: none. Charts reach the container edges
+ * so the consuming application owns all outer spacing. Functional space (axis
+ * gutters, title band, legend strips, mark-extent insets) is reserved on top of
+ * this by {@link computeFrame} and the renderers, so nothing clips. Callers merge
+ * `spec.padding` over it (`{ ...NO_PADDING, ...spec.padding }`) to allow overrides.
+ */
+export const NO_PADDING: Insets = { top: 0, right: 0, bottom: 0, left: 0 };
 const AXIS_LABEL_GAP = 6;
 const AXIS_TITLE_GAP = 4;
 const LEGEND_SWATCH = 11;

@@ -18,12 +18,10 @@ import { accessor, toKey, toNumber } from '../util/data';
 import { ticks as numericTicks } from '../ticks';
 import { bandScale, linearScale } from '../scales';
 import { formatNumber, formatValue } from '../format';
-import { computeFrame, type Frame } from '../layout';
+import { computeFrame, NO_PADDING, type Frame } from '../layout';
 import { resolveSketch, type ResolvedSketch } from '../spec/sketch';
 import type { CartesianChartSpec, CartesianModel, Tick, XModel } from './cartesian';
 import type { BuildOptions } from './cartesian';
-
-const DEFAULT_PADDING = { top: 12, right: 16, bottom: 12, left: 12 };
 
 /** Whether a bar is an upward step, a downward step, or an absolute total. */
 export type WaterfallKind = 'increase' | 'decrease' | 'total';
@@ -208,7 +206,7 @@ export function buildWaterfallModel(
   const categories = bars.map((b) => b.label);
 
   // --- Frame ---
-  const padding = { ...DEFAULT_PADDING, ...spec.padding };
+  const padding = { ...NO_PADDING, ...spec.padding };
   const xShow = spec.axes?.x?.show !== false;
   const yShow = spec.axes?.y?.show !== false;
   const xTitle = spec.axes?.x?.title ?? spec.encoding.stage.title;

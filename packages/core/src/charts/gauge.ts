@@ -233,12 +233,15 @@ export function drawGauge(
   const legendW = legendEntries.length ? measureLegendWidth(legendEntries, legendFont) + 12 : 0;
 
   const dialW = Math.max(40, content.width - legendW);
-  const radius = clamp(
-    Math.min((dialW - 16) / 2, content.height - captionReserve - 16),
-    18,
-    Math.min(dialW, content.height * 2),
-  );
-  const trackWidth = clamp(radius * 0.17, 14, 54);
+  // The painted semicircle spans `radius + trackWidth/2` (plus a small target-marker
+  // overhang) on each side of the center, so size the radius to fit BOTH the dial
+  // width and the available height at any aspect ratio — otherwise a wide/short gauge
+  // clips its arc at the left/right edges once the outer padding is 0.
+  const availH = Math.max(0, content.height - captionReserve);
+  const provR = Math.max(18, Math.min(dialW / 2, availH));
+  const trackWidth = clamp(provR * 0.17, 14, 54);
+  const edgeGuard = trackWidth / 2 + clamp(trackWidth * 0.3, 4, 10) + 1;
+  const radius = Math.max(18, Math.min(provR, dialW / 2 - edgeGuard, availH - edgeGuard));
   const cx = content.x + dialW / 2;
   const blockH = radius + trackWidth / 2 + captionReserve;
   const topMargin = Math.max(0, (content.height - blockH) / 2);

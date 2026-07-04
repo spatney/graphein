@@ -19,6 +19,17 @@ import { RoughPen } from '../rough';
 import type { Point } from '../types';
 import { maxFinite, minFinite, verticalFill } from './fill';
 import { seriesEmphasisMode, type SeriesEmphasisMode } from './emphasis';
+import { lineStrokeWidth, markerRadius, markerStroke } from '../render/metrics';
+
+/** Longest single-band point run — drives density-aware marker sizing. */
+function maxBandLength(bands: BandPoints[]): number {
+  let n = 0;
+  for (const b of bands) {
+    const finite = b.points.filter((p) => !Number.isNaN(p.x) && !Number.isNaN(p.y1)).length;
+    if (finite > n) n = finite;
+  }
+  return n;
+}
 
 interface BandPoints {
   series: ResolvedSeries;
@@ -92,6 +103,9 @@ function drawAreaSketch(
   bands: BandPoints[],
   pen: RoughPen,
   stacked: boolean,
+  strokeWidth: number,
+  markerR: number,
+  markerSW: number,
 ): void {
   for (const { series, points, alpha } of bands) {
     const prev = ctx.globalAlpha;
@@ -121,7 +135,7 @@ function drawAreaSketch(
     if (alpha !== 1) ctx.globalAlpha = alpha;
     pen.trendStroke(
       points.map((p) => ({ x: p.x, y: p.y1 })),
-      { stroke: series.color },
+      { stroke: series.color, strokeWidth },
     );
     if (alpha !== 1) ctx.globalAlpha = prev;
   }
@@ -130,10 +144,10 @@ function drawAreaSketch(
     if (mode !== 'partial') continue;
     ctx.globalAlpha = 1;
     for (const p of matchPoints) {
-      pen.circle(p.x, p.y, 3.4, {
+      pen.circle(p.x, p.y, markerR, {
         fill: series.color,
         stroke: model.tokens.color.background,
-        strokeWidth: 1.5,
+        strokeWidth: markerSW,
       });
     }
   }
@@ -153,13 +167,19 @@ export function drawArea(surface: Surface, model: CartesianModel): void {
   // edge sits above neighbours; bottom-up matches the resolved series order.
   const bands = buildBands(model, stacked);
 
+  // Adaptive: top-edge weight grows with plot size; markers scale with size and
+  // density so overlapping areas read cleanly at any extent.
+  const strokeWidth = lineStrokeWidth(plot, Math.max(1.5, tokens.stroke.base));
+  const markerR = markerRadius(plot, maxBandLength(bands));
+  const markerSW = markerStroke(markerR);
+
   ctx.save();
   ctx.beginPath();
   ctx.rect(plot.x, plot.y, plot.width, plot.height);
   ctx.clip();
 
   if (model.sketch) {
-    drawAreaSketch(ctx, model, bands, new RoughPen(ctx, model.sketch), stacked);
+    drawAreaSketch(ctx, model, bands, new RoughPen(ctx, model.sketch), stacked, strokeWidth, markerR, markerSW);
     ctx.restore();
     return;
   }
@@ -190,7 +210,7 @@ export function drawArea(surface: Surface, model: CartesianModel): void {
   // Top edge strokes for crisp band separation.
   ctx.lineJoin = 'round';
   ctx.lineCap = 'round';
-  ctx.lineWidth = Math.max(1.5, tokens.stroke.base);
+  ctx.lineWidth = strokeWidth;
   for (const { series, points, alpha } of bands) {
     ctx.beginPath();
     lineGen(
@@ -207,11 +227,11 @@ export function drawArea(surface: Surface, model: CartesianModel): void {
     if (mode !== 'partial') continue;
     ctx.fillStyle = series.color;
     ctx.strokeStyle = tokens.color.background;
-    ctx.lineWidth = 1.5;
+    ctx.lineWidth = markerSW;
     ctx.globalAlpha = 1;
     for (const p of matchPoints) {
       ctx.beginPath();
-      ctx.arc(p.x, p.y, 3, 0, Math.PI * 2);
+      ctx.arc(p.x, p.y, markerR, 0, Math.PI * 2);
       ctx.fill();
       ctx.stroke();
     }

@@ -16,7 +16,6 @@ import { rowAlpha } from './emphasis';
 
 const DAY_MS = 86_400_000;
 const GAP = 2;
-const MAX_CELL = 16;
 const WEEKDAY_LABELS = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'] as const;
 const MONTH_LABELS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'] as const;
 
@@ -50,7 +49,8 @@ export interface CalendarGrid {
 interface LaidOutCell extends CalendarGridCell {
   x: number;
   y: number;
-  size: number;
+  w: number;
+  h: number;
   fill: string;
 }
 
@@ -80,9 +80,9 @@ function addDays(date: Date, days: number): Date {
   return d;
 }
 
-function drawRoundedCell(ctx: CanvasRenderingContext2D, x: number, y: number, size: number, radius: number): void {
+function drawRoundedCell(ctx: CanvasRenderingContext2D, x: number, y: number, w: number, h: number, radius: number): void {
   ctx.beginPath();
-  roundedRect(ctx, x, y, size, size, radius);
+  roundedRect(ctx, x, y, w, h, radius);
   ctx.fill();
 }
 
@@ -215,18 +215,32 @@ export function drawCalendarHeatmap(
   const labelHeight = Math.ceil(labelSize * 1.7) + 2;
   const availableW = Math.max(0, content.width - leftGutter);
   const availableH = Math.max(0, content.height - labelHeight);
-  const cell = Math.floor(Math.min(MAX_CELL, (availableW - GAP * Math.max(0, grid.weeks - 1)) / grid.weeks, (availableH - GAP * 6) / 7));
+  // Fill the container on both axes. Cells prefer to be square, but may stretch
+  // (up to MAX_ASPECT:1) toward the roomier axis so a year of days uses the whole
+  // extent instead of a thin centered band. No fixed cap — size scales with the card.
+  const MAX_ASPECT = 1.75;
+  const rawW = (availableW - GAP * Math.max(0, grid.weeks - 1)) / grid.weeks;
+  const rawH = (availableH - GAP * 6) / 7;
+  const cellW = Math.floor(Math.max(1, Math.min(rawW, rawH * MAX_ASPECT)));
+  const cellH = Math.floor(Math.max(1, Math.min(rawH, rawW * MAX_ASPECT)));
 
-  if (!Number.isFinite(cell) || cell <= 0) {
+  if (!Number.isFinite(cellW) || !Number.isFinite(cellH) || cellW <= 0 || cellH <= 0) {
     noData(surface, tokens, content);
     return;
   }
 
+  const stepX = cellW + GAP;
+  const stepY = cellH + GAP;
+  const gridW = grid.weeks * cellW + Math.max(0, grid.weeks - 1) * GAP;
+  const gridH = 7 * cellH + 6 * GAP;
+  // Center the block in any leftover space so the labels + grid sit balanced.
+  const vpad = Math.max(0, (availableH - gridH) / 2);
+  const hpad = Math.max(0, (availableW - gridW) / 2);
   const gridRect: Rect = {
-    x: content.x + leftGutter,
-    y: content.y + labelHeight,
-    width: grid.weeks * cell + Math.max(0, grid.weeks - 1) * GAP,
-    height: 7 * cell + 6 * GAP,
+    x: content.x + leftGutter + hpad,
+    y: content.y + labelHeight + vpad,
+    width: gridW,
+    height: gridH,
   };
   const values = days.map((d) => d.value);
   const min = Math.min(...values);
@@ -235,29 +249,29 @@ export function drawCalendarHeatmap(
   const cscale = sequentialColorScale({ domain: [min, max], interpolator: interp });
   const sketch = resolveSketch(spec);
   const pen = sketch ? new RoughPen(ctx, sketch) : null;
-  const radius = Math.min(3, tokens.radius.sm, cell / 3);
+  const radius = Math.min(3, tokens.radius.sm, Math.min(cellW, cellH) / 3);
   const laidOut = new Map<string, LaidOutCell>();
 
   ctx.save();
   for (const c of grid.cells) {
-    const x = gridRect.x + c.week * (cell + GAP);
-    const y = gridRect.y + c.weekday * (cell + GAP);
+    const x = gridRect.x + c.week * stepX;
+    const y = gridRect.y + c.weekday * stepY;
     const fill = c.present && c.value !== undefined ? rgbaToCss(cscale.map(c.value)) : tokens.color.surface;
-    laidOut.set(c.isoDate, { ...c, x, y, size: cell, fill });
+    laidOut.set(c.isoDate, { ...c, x, y, w: cellW, h: cellH, fill });
 
     ctx.globalAlpha = c.present ? rowAlpha(emphasis, c.row ?? { [dateField]: c.isoDate }) : 1;
     if (pen) {
-      pen.rect(x, y, cell, cell, {
+      pen.rect(x, y, cellW, cellH, {
         fill,
         fillStyle: 'solid',
         stroke: c.present ? fill : tokens.color.border,
       });
     } else {
       ctx.fillStyle = fill;
-      drawRoundedCell(ctx, x, y, cell, radius);
+      drawRoundedCell(ctx, x, y, cellW, cellH, radius);
       ctx.strokeStyle = tokens.color.border;
       ctx.lineWidth = 1;
-      ctx.strokeRect(x + 0.5, y + 0.5, Math.max(0, cell - 1), Math.max(0, cell - 1));
+      ctx.strokeRect(x + 0.5, y + 0.5, Math.max(0, cellW - 1), Math.max(0, cellH - 1));
     }
     ctx.globalAlpha = 1;
   }
@@ -265,8 +279,8 @@ export function drawCalendarHeatmap(
 
   for (const m of monthAnchors(grid)) {
     addOverlayText(surface, tokens, {
-      left: gridRect.x + m.week * (cell + GAP),
-      top: content.y,
+      left: gridRect.x + m.week * stepX,
+      top: gridRect.y - labelHeight,
       text: m.label,
       color: tokens.color.textMuted,
       size: labelSize,
@@ -276,7 +290,7 @@ export function drawCalendarHeatmap(
   for (const weekday of [1, 3, 5]) {
     addOverlayText(surface, tokens, {
       left: content.x,
-      top: gridRect.y + weekday * (cell + GAP) + cell / 2,
+      top: gridRect.y + weekday * stepY + cellH / 2,
       width: Math.max(0, leftGutter - tokens.spacing.xs),
       text: WEEKDAY_LABELS[weekday],
       color: tokens.color.textMuted,
@@ -289,11 +303,11 @@ export function drawCalendarHeatmap(
   const colorLabel = cal.encoding.color.title ?? cal.encoding.color.field;
   const hitCell = (px: number, py: number): LaidOutCell | null => {
     if (px < gridRect.x || py < gridRect.y || px > gridRect.x + gridRect.width || py > gridRect.y + gridRect.height) return null;
-    const week = Math.floor((px - gridRect.x) / (cell + GAP));
-    const weekday = Math.floor((py - gridRect.y) / (cell + GAP));
-    const x = gridRect.x + week * (cell + GAP);
-    const y = gridRect.y + weekday * (cell + GAP);
-    if (week < 0 || week >= grid.weeks || weekday < 0 || weekday > 6 || px > x + cell || py > y + cell) return null;
+    const week = Math.floor((px - gridRect.x) / stepX);
+    const weekday = Math.floor((py - gridRect.y) / stepY);
+    const x = gridRect.x + week * stepX;
+    const y = gridRect.y + weekday * stepY;
+    if (week < 0 || week >= grid.weeks || weekday < 0 || weekday > 6 || px > x + cellW || py > y + cellH) return null;
     const match = grid.cells.find((c) => c.week === week && c.weekday === weekday);
     if (!match || !match.present) return null;
     return laidOut.get(match.isoDate) ?? null;

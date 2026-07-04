@@ -278,6 +278,54 @@ describe('buildRenderReport — clipped marks', () => {
   });
 });
 
+// --- Annotation overflow ----------------------------------------------------
+
+describe('buildRenderReport — annotation overflow', () => {
+  it('does not warn for normal auto-insight callouts after scale insets', () => {
+    const spec: LineSpec = {
+      type: 'line',
+      data: [
+        { x: 'Jan', y: 10 },
+        { x: 'Feb', y: 30 },
+        { x: 'Mar', y: 15 },
+        { x: 'Apr', y: 42 },
+      ],
+      encoding: { x: { field: 'x', type: 'nominal' }, y: { field: 'y' } },
+      insights: true,
+    };
+    const model = buildCartesianModel(spec, tokens(), SIZE);
+    const r = buildRenderReport({ type: 'line', spec, data: spec.data!, tokens: tokens(), size: SIZE, model });
+    expect(codes(r)).not.toContain('annotation-clipped');
+  });
+
+  it('warns when a tiny chart cannot fit a point annotation label', () => {
+    const spec: LineSpec = {
+      type: 'line',
+      data: [
+        { x: 'A', y: 1 },
+        { x: 'B', y: 10 },
+        { x: 'C', y: 2 },
+      ],
+      encoding: { x: { field: 'x', type: 'nominal' }, y: { field: 'y' } },
+      annotations: [
+        {
+          type: 'point',
+          x: 'B',
+          y: 10,
+          label: 'This annotation label is far too long for a tiny chart',
+        },
+      ],
+    };
+    const size = { width: 160, height: 130 };
+    const model = buildCartesianModel(spec, tokens(), size);
+    const r = buildRenderReport({ type: 'line', spec, data: spec.data!, tokens: tokens(), size, model });
+    const d = r.diagnostics.find((x) => x.code === 'annotation-clipped');
+    expect(d).toBeDefined();
+    expect(d?.severity).toBe('warning');
+    expect((d?.details as { artifacts: string[] } | undefined)?.artifacts).toContain('label');
+  });
+});
+
 // --- Contrast (generic, no-model path) ------------------------------------
 
 describe('buildRenderReport — contrast', () => {

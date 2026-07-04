@@ -13,7 +13,7 @@ import type { Surface } from '../render/surface';
 import type { CartesianModel } from '../runtime/cartesian';
 import type { TrendlineConfig } from '../spec/types';
 import { linearRegression, type RegressionFit } from '../analyze/regression';
-import { fontString } from '../render/text';
+import { fontString, measureText } from '../render/text';
 import { overlayTextToCanvasCmd, paintCanvasText } from '../render/overlayText';
 import { accessor, toDate, toNumber } from '../util/data';
 import { crisp } from '../util/math';
@@ -159,8 +159,10 @@ export function drawTrendlineLabels(surface: Surface, model: CartesianModel): vo
     if (x1 == null || !Number.isFinite(x1) || !Number.isFinite(y1)) continue;
 
     const text = `R\u00B2=${g.fit.r2.toFixed(2)}`;
-    // Anchor just past the line end; nudge left if it would overflow the plot.
-    const nearRight = x1 > plot.x + plot.width - 44;
+    // Anchor just past the line end; flip to the left of it when a right-anchored
+    // label of the *measured* width would spill past the plot's right edge.
+    const labelW = measureText(text, font).width;
+    const nearRight = x1 + 6 + labelW > plot.x + plot.width;
     const left = nearRight ? x1 - 6 : x1 + 6;
     const align: 'left' | 'right' = nearRight ? 'right' : 'left';
     const transform = nearRight ? 'translateX(-100%) translateY(-50%)' : 'translateY(-50%)';

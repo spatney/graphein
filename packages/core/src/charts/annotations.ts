@@ -198,11 +198,16 @@ function labelBox(
   const inset = 6;
   if (horizontalRule) {
     // Horizontal line/band: label sits just above the rule, anchored horizontally.
+    // Anchor (rather than span a full-width box) so the backing pill hugs the text
+    // instead of drawing a band across the whole plot.
     const top = p - 3;
-    const transform = 'translateY(-100%)';
-    if (pos === 'start') return { left: plot.x + inset, top, width: plot.width - inset, align: 'left', transform };
-    if (pos === 'middle') return { left: plot.x, top, width: plot.width, align: 'center', transform };
-    return { left: plot.x, top, width: plot.width - inset, align: 'right', transform };
+    if (pos === 'start') {
+      return { left: plot.x + inset, top, align: 'left', transform: 'translateY(-100%)' };
+    }
+    if (pos === 'middle') {
+      return { left: plot.x + plot.width / 2, top, align: 'center', transform: 'translateX(-50%) translateY(-100%)' };
+    }
+    return { left: plot.x + plot.width - inset, top, align: 'right', transform: 'translateX(-100%) translateY(-100%)' };
   }
   // Vertical line/band: label anchored at top (end), bottom (start), or middle.
   const left = p;

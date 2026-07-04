@@ -103,10 +103,9 @@ export function drawBullet(
 
   const labelFont = fontString(tokens.font.size.small, tokens.font.family, tokens.font.weight.bold);
   const valueFont = fontString(tokens.font.size.small, tokens.font.family, tokens.font.weight.normal);
-  const labelW = Math.min(
-    Math.max(72, content.width * 0.18, measureText(caption, labelFont).width + 18),
-    Math.max(72, content.width * 0.38),
-  );
+  // Size the label gutter to the actual caption width (+ a small gap) so short labels
+  // don't leave a huge void before the track; cap it so long labels still leave room.
+  const labelW = clamp(measureText(caption, labelFont).width + 14, 44, Math.max(72, content.width * 0.4));
   const axisReserve = Math.max(24, tokens.font.size.tiny * 2);
   const availableTrackW = Math.max(0, content.width - labelW);
   const trackW = Math.max(0, availableTrackW - 4);

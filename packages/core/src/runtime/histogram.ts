@@ -18,7 +18,7 @@ import { ticks as numericTicks } from '../ticks';
 import { linearScale } from '../scales';
 import { ordinalColorScale, rgbaToCss } from '../color';
 import { formatNumber, formatValue } from '../format';
-import { computeFrame, type Frame } from '../layout';
+import { computeFrame, NO_PADDING, type Frame } from '../layout';
 import { resolveSketch, type ResolvedSketch } from '../spec/sketch';
 import type { CartesianChartSpec, CartesianModel, Tick, XModel } from './cartesian';
 import type { BuildOptions } from './cartesian';
@@ -53,8 +53,6 @@ export interface HistogramModel {
   base: CartesianModel;
   sketch: ResolvedSketch | null;
 }
-
-const DEFAULT_PADDING = { top: 12, right: 16, bottom: 12, left: 12 };
 
 function firstPaletteColor(tokens: ThemeTokens): string {
   return rgbaToCss(ordinalColorScale({ domain: ['0'], palette: tokens.color.palette }).map('0'));
@@ -123,7 +121,7 @@ export function buildHistogramModel(
   const yLabels = yTickValues.map((v) => (yFmt ? formatValue(v, yFmt) : formatNumber(v, ',')));
 
   // --- Frame (no legend; single series) ---
-  const padding = { ...DEFAULT_PADDING, ...spec.padding };
+  const padding = { ...NO_PADDING, ...spec.padding };
   const titleInput =
     typeof spec.title === 'string'
       ? { text: spec.title }

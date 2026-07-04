@@ -15,11 +15,11 @@ import { drawAxesUnderlay, drawOverlay } from '../axes';
 import { addOverlayText } from './chrome';
 import { formatValue, formatNumber } from '../format';
 import { buildSlopeModel, type SlopeModel, type SlopePoint, type SlopeSeries } from '../runtime/slope';
+import { lineStrokeWidth, markerRadius, markerStroke } from '../render/metrics';
 import type { RenderContext } from './index';
 import type { Emphasis } from '../interaction/types';
 
 const HIT_RADIUS = 8;
-const LABEL_WIDTH = 68;
 
 function fmtValue(v: number, format?: string): string {
   return format ? formatValue(v, format) : formatNumber(v, ',');
@@ -28,6 +28,11 @@ function fmtValue(v: number, format?: string): string {
 function drawLines(surface: Surface, model: SlopeModel, alphaOf: (series: SlopeSeries) => number): void {
   const ctx = surface.marks.ctx;
   const pen = model.sketch ? new RoughPen(ctx, model.sketch) : null;
+  // Adaptive: line weight + endpoint dots scale with the plot so a slope reads
+  // strongly on a big card and stays neat when small.
+  const strokeW = lineStrokeWidth(model.plot);
+  const dotR = Math.min(6, markerRadius(model.plot, 2));
+  const dotSW = markerStroke(dotR);
 
   ctx.save();
   ctx.beginPath();
@@ -39,11 +44,11 @@ function drawLines(surface: Surface, model: SlopeModel, alphaOf: (series: SlopeS
     if (points.length === 0) continue;
     ctx.globalAlpha = alphaOf(series);
     if (pen && points.length >= 2) {
-      pen.polyline(points, { stroke: series.color });
+      pen.polyline(points, { stroke: series.color, strokeWidth: strokeW });
     } else if (points.length >= 2) {
       ctx.beginPath();
       ctx.strokeStyle = series.color;
-      ctx.lineWidth = 2;
+      ctx.lineWidth = strokeW;
       ctx.lineJoin = 'round';
       ctx.lineCap = 'round';
       ctx.moveTo(points[0].x, points[0].y);
@@ -53,13 +58,13 @@ function drawLines(surface: Surface, model: SlopeModel, alphaOf: (series: SlopeS
 
     for (const p of points) {
       if (pen) {
-        pen.circle(p.x, p.y, 3.5, { fill: series.color, stroke: series.color });
+        pen.circle(p.x, p.y, dotR, { fill: series.color, stroke: series.color });
       } else {
         ctx.beginPath();
         ctx.fillStyle = series.color;
         ctx.strokeStyle = model.tokens.color.background;
-        ctx.lineWidth = 1.5;
-        ctx.arc(p.x, p.y, 3.5, 0, Math.PI * 2);
+        ctx.lineWidth = dotSW;
+        ctx.arc(p.x, p.y, dotR, 0, Math.PI * 2);
         ctx.fill();
         ctx.stroke();
       }
@@ -74,6 +79,8 @@ function drawEndLabels(surface: Surface, model: SlopeModel, alphaOf: (series: Sl
   const { tokens } = model;
   const labelSize = tokens.font.size.tiny;
   const valueSize = tokens.font.size.tiny;
+  const leftW = model.leftLabelW;
+  const rightW = model.rightLabelW;
 
   for (const series of model.series) {
     if (series.points.length === 0) continue;
@@ -82,9 +89,9 @@ function drawEndLabels(surface: Surface, model: SlopeModel, alphaOf: (series: Sl
     const last = series.points[series.points.length - 1];
 
     addOverlayText(surface, tokens, {
-      left: first.x - 8 - LABEL_WIDTH,
+      left: first.x - 8 - leftW,
       top: first.y - labelSize - 2,
-      width: LABEL_WIDTH,
+      width: leftW,
       text: series.label,
       color: series.color,
       size: labelSize,
@@ -93,9 +100,9 @@ function drawEndLabels(surface: Surface, model: SlopeModel, alphaOf: (series: Sl
       opacity,
     });
     addOverlayText(surface, tokens, {
-      left: first.x - 8 - LABEL_WIDTH,
+      left: first.x - 8 - leftW,
       top: first.y + 1,
-      width: LABEL_WIDTH,
+      width: leftW,
       text: fmtValue(first.value, model.format),
       color: tokens.color.textMuted,
       size: valueSize,
@@ -107,7 +114,7 @@ function drawEndLabels(surface: Surface, model: SlopeModel, alphaOf: (series: Sl
       addOverlayText(surface, tokens, {
         left: last.x + 8,
         top: last.y - valueSize / 2,
-        width: LABEL_WIDTH,
+        width: rightW,
         text: fmtValue(last.value, model.format),
         color: series.color,
         size: valueSize,
