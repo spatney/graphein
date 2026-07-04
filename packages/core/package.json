@@ -1,6 +1,6 @@
 {
   "name": "graphein",
-  "version": "0.16.0",
+  "version": "0.16.1",
   "type": "module",
   "description": "Graphein — framework-agnostic, zero-dependency, agent-first data visualization engine.",
   "license": "MIT",
