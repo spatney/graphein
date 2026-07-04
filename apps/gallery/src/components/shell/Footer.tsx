@@ -9,7 +9,7 @@ const COLS: { title: string; links: { label: string; to: string; external?: bool
     links: [
       { label: 'Overview', to: '/' },
       { label: 'Learn Track', to: '/learn' },
-      { label: 'Playground', to: '/playground' },
+      { label: 'Visual Playground', to: '/playground' },
     ],
   },
   {

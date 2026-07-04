@@ -19,9 +19,7 @@ export const NAV: NavSection[] = [
     items: [
       { label: 'Overview', to: '/' },
       { label: 'Learn Track', to: '/learn' },
-      { label: 'Playground', to: '/playground' },
-      { label: 'Dashboard Playground', to: '/playground/dashboard' },
-      { label: 'Animation Playground', to: '/playground/animation' },
+      { label: 'Visual Playground', to: '/playground' },
     ],
   },
   { id: 'charts', title: 'Chart Catalog', kind: 'charts' },

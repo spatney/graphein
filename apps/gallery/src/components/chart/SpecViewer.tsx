@@ -28,7 +28,7 @@ export function SpecViewer({ spec, playground = true, maxHeight = 460 }: SpecVie
             }}
             className="inline-flex items-center gap-1.5 rounded-md border border-accent/30 bg-accent-soft px-2.5 py-1 text-xs font-semibold text-accent transition-colors hover:border-accent/60"
           >
-            Open in Playground →
+            Open in Visual Playground →
           </button>
         </div>
       )}

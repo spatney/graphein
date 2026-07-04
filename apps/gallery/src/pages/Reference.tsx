@@ -262,7 +262,7 @@ export function Reference() {
           Read Learn Track
         </ButtonLink>
         <ButtonLink to="/playground" variant="spectrum">
-          Open Playground
+          Open Visual Playground
         </ButtonLink>
         <ButtonLink
           to="https://github.com/spatney/graphein/blob/main/docs/spec-reference.md"

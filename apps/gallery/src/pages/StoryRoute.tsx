@@ -151,7 +151,7 @@ function StoryDetail({ story }: { story: Story }) {
                 ))}
               </div>
               <div className="mt-7 flex flex-wrap gap-3">
-                <PlaygroundButton spec={spec}>Edit in Playground</PlaygroundButton>
+                <PlaygroundButton spec={spec}>Edit in Visual Playground</PlaygroundButton>
                 <Button
                   type="button"
                   variant="outline"
@@ -225,9 +225,9 @@ function StoryDetail({ story }: { story: Story }) {
               )}
             </Card>
             <Card className="p-4">
-              <Kicker>Playground handoff</Kicker>
+              <Kicker>Visual Playground handoff</Kicker>
               <p className="mt-2 text-sm leading-relaxed text-muted">
-                Send the current args and ChartSpec to the Playground for validation, repair, and iteration.
+                Send the current ChartSpec to the Visual Playground to edit its data and config live.
               </p>
               <div className="mt-4">
                 <PlaygroundButton spec={spec}>Open current spec</PlaygroundButton>

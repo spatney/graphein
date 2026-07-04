@@ -21,9 +21,7 @@ const Mcp = page(() => import('./pages/Mcp'), 'Mcp');
 const Packages = page(() => import('./pages/Packages'), 'Packages');
 const ReactUsage = page(() => import('./pages/ReactUsage'), 'ReactUsage');
 const Reference = page(() => import('./pages/Reference'), 'Reference');
-const Playground = page(() => import('./pages/Playground'), 'Playground');
-const DashboardPlayground = page(() => import('./pages/DashboardPlayground'), 'DashboardPlayground');
-const AnimationPlayground = page(() => import('./pages/AnimationPlayground'), 'AnimationPlayground');
+const VisualPlayground = page(() => import('./pages/VisualPlayground'), 'VisualPlayground');
 const NotFound = page(() => import('./pages/NotFound'), 'NotFound');
 
 export function App() {
@@ -42,9 +40,7 @@ export function App() {
           <Route path="packages" element={<Packages />} />
           <Route path="react" element={<ReactUsage />} />
           <Route path="reference" element={<Reference />} />
-          <Route path="playground" element={<Playground />} />
-          <Route path="playground/dashboard" element={<DashboardPlayground />} />
-          <Route path="playground/animation" element={<AnimationPlayground />} />
+          <Route path="playground" element={<VisualPlayground />} />
           <Route path="*" element={<NotFound />} />
         </Route>
       </Routes>

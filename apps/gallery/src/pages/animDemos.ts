@@ -1,6 +1,6 @@
 /**
- * Animation-playground demo registry — pure data, no React, so both the
- * `AnimationPlayground` page and the headless render check import the exact
+ * Visual-playground demo registry — pure data, no React, so both the
+ * `VisualPlayground` page and the headless render check import the exact
  * same specs (keeping the "everything renders headless" guarantee honest).
  */
 import type { ChartSpec } from 'graphein';
