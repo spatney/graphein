@@ -1,6 +1,6 @@
 {
   "name": "graphein-monorepo",
-  "version": "0.16.1",
+  "version": "0.16.2",
   "private": true,
   "type": "module",
   "description": "Graphein — a beautiful, high-performance, agent-first data visualization library.",

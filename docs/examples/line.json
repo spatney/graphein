@@ -1,13 +1,19 @@
 {
   "type": "line",
-  "title": { "text": "Monthly active users", "subtitle": "Trailing 6 months" },
+  "title": { "text": "Monthly active users", "subtitle": "Full year 2025" },
   "data": [
-    { "month": "2024-01", "users": 4200 },
-    { "month": "2024-02", "users": 4650 },
-    { "month": "2024-03", "users": 5010 },
-    { "month": "2024-04", "users": 4880 },
-    { "month": "2024-05", "users": 5430 },
-    { "month": "2024-06", "users": 6120 }
+    { "month": "2025-01", "users": 4200 },
+    { "month": "2025-02", "users": 4650 },
+    { "month": "2025-03", "users": 5010 },
+    { "month": "2025-04", "users": 4880 },
+    { "month": "2025-05", "users": 5430 },
+    { "month": "2025-06", "users": 6120 },
+    { "month": "2025-07", "users": 6340 },
+    { "month": "2025-08", "users": 6580 },
+    { "month": "2025-09", "users": 7010 },
+    { "month": "2025-10", "users": 7250 },
+    { "month": "2025-11", "users": 7680 },
+    { "month": "2025-12", "users": 8120 }
   ],
   "encoding": {
     "x": { "field": "month", "type": "temporal" },

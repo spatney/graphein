@@ -1,6 +1,6 @@
 {
   "name": "@graphein/node",
-  "version": "0.16.1",
+  "version": "0.16.2",
   "type": "module",
   "description": "Headless Graphein rendering for Node — render any ChartSpec to a PNG buffer with a RenderReport, no browser required.",
   "license": "MIT",
@@ -56,6 +56,6 @@
   },
   "dependencies": {
     "@napi-rs/canvas": "^1.0.1",
-    "graphein": "^0.16.1"
+    "graphein": "^0.16.2"
   }
 }

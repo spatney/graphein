@@ -52,6 +52,12 @@ function lcg(seed: number): () => number {
 const QUARTERS = ['Q1', 'Q2', 'Q3', 'Q4'];
 const WEEKS = [1, 2, 3, 4, 5, 6, 7, 8];
 
+/** Every month of 2025, as ISO strings the temporal scale coerces to dates. */
+const MONTHS_2025 = [
+  '2025-01', '2025-02', '2025-03', '2025-04', '2025-05', '2025-06',
+  '2025-07', '2025-08', '2025-09', '2025-10', '2025-11', '2025-12',
+];
+
 // US-states geo (Albers-projected) + join keys, shared by the choropleth demo.
 const US_STATES = usStatesRaw as unknown as GeoFeatureCollection;
 const US_STATE_NAMES = US_STATES.features
@@ -69,8 +75,8 @@ const barRows = (v: Variant) => {
 };
 
 const LINE_USERS: number[][] = [
-  [12, 18, 15, 22, 28, 25, 31, 36],
-  [34, 29, 31, 22, 26, 19, 16, 13],
+  [12, 18, 15, 22, 28, 25, 31, 36, 34, 40, 44, 48],
+  [34, 29, 31, 22, 26, 19, 16, 13, 15, 11, 9, 7],
 ];
 
 const areaRows = (v: Variant) => {
@@ -277,16 +283,16 @@ export const DEMOS: AnimDemo[] = [
     watch: 'The stroke wipes on left-to-right on load; cross-fade on change. The max ▲ / min ▼ markers and the R² trendline are derived, not hand-placed.',
     build: (v) => ({
       type: 'line',
-      title: 'Weekly active users',
-      data: WEEKS.map((week, i) => ({ week, users: LINE_USERS[v][i] })),
+      title: 'Monthly active users',
+      data: MONTHS_2025.map((date, i) => ({ date, users: LINE_USERS[v][i] })),
       encoding: {
-        x: { field: 'week', type: 'quantitative', title: 'Week' },
+        x: { field: 'date', type: 'temporal', title: 'Month' },
         y: { field: 'users', title: 'Users (k)' },
       },
       points: true,
       insights: true,
       trendline: { label: true },
-      annotations: [{ type: 'band', axis: 'x', from: 5, to: 6, label: 'Launch', fillOpacity: 0.1 }],
+      annotations: [{ type: 'band', axis: 'x', from: '2025-05', to: '2025-06', label: 'Launch', fillOpacity: 0.1 }],
     }),
   },
   {
