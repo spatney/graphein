@@ -621,6 +621,24 @@ optional `seed`. Reach for it for a casual, low‑fidelity, "napkin sketch" feel
 (brainstorms, draft dashboards, playful reports); keep it off for precise/formal
 charts. The output is deterministic, so the same spec always looks identical.
 
+## Debug mode
+
+Add `"debug": true` to **any** spec to replace the chart with an interactive **debug
+view** — a diagnostic layout that visualizes the spec and its data instead of drawing
+the chart. It composes a **live preview** of the real chart with the resolved **spec**
+(collapsible JSON), a **data** sample (with inferred column types + row count), the
+**validation** errors/warnings, the **render report** diagnostics, and the NL
+**summary**. The original `type` is preserved, so clearing the flag restores the chart.
+
+```jsonc
+{ "type": "bar", "data": [/* … */], "encoding": { "x": { "field": "q" }, "y": { "field": "v" } }, "debug": true }
+```
+
+Pass an object to narrow it: `sections` (`preview`|`spec`|`data`|`validation`|`report`|
+`summary`) and `rows` (data-sample cap). Reach for it when a chart doesn't look right and
+you want to see exactly what the spec resolved to. It's a browser/DOM view; headless PNG
+export gets a plain-text fallback, and `chart.report()` still reflects the real chart.
+
 ## Validation & gotchas
 
 - **`encoding` is required** for `line`/`area`/`bar`/`scatter`/`box` (`x`+`y`), `pie`

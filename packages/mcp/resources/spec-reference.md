@@ -50,6 +50,7 @@ Runnable JSON for every chart type lives in [`docs/examples/`](./examples).
 - [Conditional formatting](#conditional-formatting)
 - [Themes](#themes)
 - [Sketch (hand-drawn) mode](#sketchconfig)
+- [Debug mode](#debugconfig)
 - [Format mini‑language](#format-mini-language)
 - [Enumerations](#enumerations)
 - [Runtime API](#runtime-api)
@@ -78,6 +79,7 @@ Shared by **all** chart types.
 | `padding` | `Partial<Insets>` | auto | Extra `{ top, right, bottom, left }` px around the plot. |
 | `background` | `string` | theme bg | CSS color override for the chart surface. |
 | `sketch` | `boolean \| SketchConfig` | `false` | Render with the hand‑drawn ("sketch") look — wobbly outlines, hachure fills, and a handwriting font (see [`SketchConfig`](#sketchconfig)). |
+| `debug` | `boolean \| DebugConfig` | `false` | Replace the chart with a **debug view** — live preview + resolved spec + data sample + validation + report + summary (see [`DebugConfig`](#debugconfig)). |
 | `params` | `SelectionParam[]` | — | Named selections this visual **publishes** (click/brush/slicer). See [Interactivity](#interactivity-selection--highlight--filter). |
 | `highlight` | `HighlightConfig \| HighlightConfig[]` | — | Emphasize rows matching a param; dim the rest. An array unions sources. |
 | `filter` | `FilterClause[]` | — | Subset rows to those matching **every** clause (a `{ param }` or a literal predicate). |
@@ -134,6 +136,45 @@ Rendering is **deterministic**: a given spec always produces the same drawing, s
 sketch charts are safe to snapshot/screenshot‑test. Turning sketch off restores the
 default crisp rendering path exactly (zero cost when unused — the font and engine are
 code‑split and only loaded on the sketch path).
+
+### `DebugConfig`
+
+Set **`debug: true`** on *any* spec to swap the chart for an interactive **debug
+view** — a diagnostic panel layout that visualizes the spec and its data instead of
+drawing the chart. The original `type` is preserved, so removing the flag restores
+the chart exactly. Useful for inspecting *why* a chart renders the way it does.
+
+The view shows, side by side:
+
+- **Live preview** — the real chart, rendered from the same spec with debug off.
+- **Summary** — the deterministic natural‑language one‑liner ([`summarize`](#render-report)).
+- **Validation** — every `error`/`warning` from [`validateSpec`](#validation--linting).
+- **Render report** — [`RenderReport`](#render-report) diagnostics (mark count, clipped
+  labels, low‑contrast colors, …) for the previewed chart.
+- **Spec** — the resolved spec as syntax‑highlighted, collapsible JSON (the `data`
+  array is summarized to a row count; see the Data panel for the rows).
+- **Data** — a scrollable table of the rows with inferred per‑column types and the
+  total row/column count.
+
+Pass an object to narrow it:
+
+| Field | Type | Default | Notes |
+| --- | --- | --- | --- |
+| `sections` | `('preview' \| 'spec' \| 'data' \| 'validation' \| 'report' \| 'summary')[]` | all | Which panels to show, in order. |
+| `rows` | `number` | `50` | Max data rows listed in the Data panel (the true total is always shown). |
+
+```jsonc
+// Everything
+{ "type": "bar", "data": [/* … */], "encoding": { /* … */ }, "debug": true }
+
+// Just the resolved spec + a 10-row data sample
+{ "type": "line", "data": [/* … */], "encoding": { /* … */ }, "debug": { "sections": ["spec", "data"], "rows": 10 } }
+```
+
+The debug view is a **browser/DOM** experience (rich HTML panels). Headless PNG export
+(`@graphein/node`) instead paints a plain‑text fallback (type + validation summary +
+spec JSON). `chart.report()` on a debug chart returns the *underlying* chart's report,
+so programmatic diagnostics keep working.
 
 ---
 

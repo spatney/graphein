@@ -164,6 +164,21 @@ export interface SketchConfig {
   font?: boolean;
 }
 
+/** Individual panels the debug view can render. */
+export type DebugSection = 'preview' | 'spec' | 'data' | 'validation' | 'report' | 'summary';
+
+/**
+ * Debug-view options. Set `debug: true` on any spec to replace the chart with a
+ * diagnostic view, or pass this object to tune it. All fields are plain JSON so
+ * specs still round-trip through `JSON.stringify`. See {@link BaseSpec.debug}.
+ */
+export interface DebugConfig {
+  /** Which panels to show, in order. Omit for all of them. */
+  sections?: DebugSection[];
+  /** Max number of data rows to list in the data table (default 50). */
+  rows?: number;
+}
+
 /** Fields shared by all spec types. */
 export interface BaseSpec {
   /** Row-oriented (tidy) data. Required for all charts/tables. */
@@ -201,6 +216,17 @@ export interface BaseSpec {
    * to tune it. Omit (or `false`) for the default clean rendering.
    */
   sketch?: boolean | SketchConfig;
+  /**
+   * Replace the chart with an interactive **debug view** — a live preview of the
+   * real chart alongside the resolved spec (JSON), a sample of the data (with
+   * inferred column types and row count), validation errors/warnings,
+   * render-report diagnostics, and the plain-English summary. `true` shows every
+   * panel; pass a {@link DebugConfig} to select panels or cap the data sample.
+   * Omit (or `false`) to render normally. The original `type` is preserved, so
+   * clearing the flag restores the chart. Rich HTML view in the browser; headless
+   * PNG export (`@graphein/node`) gets a simple text fallback.
+   */
+  debug?: boolean | DebugConfig;
   /**
    * Named selections this visual publishes. Clicking marks, brushing, or
    * changing a slicer updates the param's value on the shared selection store,

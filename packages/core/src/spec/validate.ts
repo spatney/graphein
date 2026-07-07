@@ -99,6 +99,7 @@ const COMBO_MARKS = ['line', 'bar', 'area', 'scatter'];
 const COMBO_AXES = ['left', 'right'];
 const NEGATIVE_STYLES = ['sign', 'parens', 'red', 'parens-red'];
 const SHOW_AS = ['value', 'percentOfRow', 'percentOfColumn', 'percentOfTotal'];
+const DEBUG_SECTIONS = ['preview', 'spec', 'data', 'validation', 'report', 'summary'];
 
 function isObject(v: unknown): v is Record<string, unknown> {
   return typeof v === 'object' && v !== null && !Array.isArray(v);
@@ -641,6 +642,33 @@ export function validateSpec(spec: unknown): ValidationResult {
         if (v !== undefined && (typeof v !== 'number' || !Number.isFinite(v))) {
           err(`sketch.${key}`, `"${key}" must be a finite number.`);
         }
+      }
+    }
+  }
+
+  const debug = spec.debug;
+  if (debug !== undefined && typeof debug !== 'boolean') {
+    if (!isObject(debug)) {
+      err('debug', '"debug" must be a boolean or a DebugConfig object.');
+    } else {
+      const sections = debug.sections;
+      if (sections !== undefined) {
+        if (!Array.isArray(sections)) {
+          err('debug.sections', '"sections" must be an array of section names.');
+        } else {
+          for (const s of sections) {
+            if (!DEBUG_SECTIONS.includes(s as string)) {
+              err(
+                'debug.sections',
+                `Unknown debug section "${String(s)}". Expected one of: ${DEBUG_SECTIONS.join(', ')}.`,
+              );
+            }
+          }
+        }
+      }
+      const rows = debug.rows;
+      if (rows !== undefined && (typeof rows !== 'number' || !Number.isFinite(rows) || rows < 0)) {
+        err('debug.rows', '"rows" must be a non-negative number.');
       }
     }
   }

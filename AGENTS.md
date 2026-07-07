@@ -148,6 +148,11 @@ spans, presets (`auto`, `kpi-first`, `sidebar`), and page chrome (`maxWidth`,
   `bar`, or `scatter` to split it into a trellis grid of panels sharing identical scales
   (one shared y-domain, x categories, colors, legend). Don't pre-split the data or emit one
   chart per group — `facet:{field, columns?, sort?}` does it and stays comparable.
+- **The chart can debug itself.** Add `debug:true` to **any** spec to swap the chart for a
+  diagnostic view — a live preview beside the resolved spec (JSON), a data sample (with
+  inferred column types), validation errors/warnings, the render report, and the summary.
+  The `type` is preserved, so clearing the flag restores the chart; `{ sections, rows }`
+  narrows it. Browser/DOM only (headless gets a text fallback).
 - Full field-by-field docs: [`docs/spec-reference.md`](./docs/spec-reference.md);
   machine-readable [`docs/chart-spec.schema.json`](./docs/chart-spec.schema.json)
   (generated from the TypeScript types — see Contributing); runnable specs in

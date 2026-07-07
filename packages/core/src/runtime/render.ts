@@ -19,6 +19,7 @@ import { fontsLoading, onFontsReady } from '../render/fonts';
 import { buildCartesianModel, type CartesianChartSpec, type CartesianModel } from './cartesian';
 import { buildRenderReport, type RenderReport } from './report';
 import { createInspector } from './inspect';
+import { renderDebugView } from './debug';
 import { isFaceted, buildFacetModels, drawFacet, facetReport } from './facet';
 import { drawAxesUnderlay, drawOverlay } from '../axes';
 import {
@@ -287,6 +288,10 @@ export function render(
   let interaction: InteractionController | undefined;
   let entrance: AnimationHandle | undefined;
   let updateTransition: AnimationHandle | undefined;
+  // The nested chart instance backing the debug view's live preview (when
+  // spec.debug is set). Destroyed and recreated on every draw() so it never
+  // leaks observers/rAF when the overlay is cleared.
+  let preview: ChartInstance | undefined;
   // The value the most recent draw() resolved for a single-value visual
   // (kpi/gauge), so a later data update() can tween the number/needle from
   // it to the new value instead of snapping. Null for non-value visuals.
@@ -352,6 +357,8 @@ export function render(
     entrance = undefined;
     updateTransition?.cancel();
     updateTransition = undefined;
+    preview?.destroy();
+    preview = undefined;
 
     const tokens = resolveSketchTokens(currentSpec);
     const size = resolveSize(container, currentSpec);
@@ -384,6 +391,7 @@ export function render(
     let interactionModel: InteractionModel | null = null;
     let reportModel: CartesianModel | undefined;
     let facetRpt: RenderReport | undefined;
+    let debugReport: RenderReport | undefined;
     let legendSelect: { cfg: LegendSelectionConfig; hits: LegendHitRegion[] } | null = null;
     const type = currentSpec.type;
     // Remember the value a single-value visual resolves this frame (over the
@@ -397,10 +405,21 @@ export function render(
       lastSparkline =
         type === 'kpi' ? kpiSparklineSeries(effectiveSpec as KpiSpec, effectiveSpec.data ?? EMPTY_DATA) : null;
     }
+    // Debug view: replace the chart with a diagnostic panel view (live preview +
+    // spec + data + validation + report + summary). Opt in with `debug: true`; it
+    // short-circuits the normal dispatch like faceting does.
     // Faceting: a trellis grid of comparable panels on one canvas. Static in v1
     // (no per-panel interaction), so it short-circuits the normal dispatch.
-    const facetLayout = isFaceted(effectiveSpec) ? buildFacetModels(effectiveSpec, tokens, size) : null;
-    if (facetLayout) {
+    const facetLayout =
+      !currentSpec.debug && isFaceted(effectiveSpec) ? buildFacetModels(effectiveSpec, tokens, size) : null;
+    if (currentSpec.debug) {
+      const result = renderDebugView(surface, effectiveSpec, tokens, size, {
+        renderPreview: (host, previewSpec) => render(host, previewSpec, { inspect: false }),
+      });
+      preview = result.preview ?? undefined;
+      debugReport = result.report;
+      interactionModel = null;
+    } else if (facetLayout) {
       drawFacet(surface, effectiveSpec, facetLayout, tokens);
       facetRpt = facetReport(effectiveSpec, facetLayout, tokens, size);
     } else if (CARTESIAN_TYPES.has(type)) {
@@ -528,7 +547,7 @@ export function render(
 
     // Derive the machine-readable render report from the resolved model. Pure
     // (reads the model + theme, never the canvas), so it works headlessly too.
-    lastReport = facetRpt ?? buildRenderReport({
+    lastReport = debugReport ?? facetRpt ?? buildRenderReport({
       type,
       spec: currentSpec,
       data: filtered,
@@ -753,6 +772,7 @@ export function render(
       hostListeners.clear();
       entrance?.cancel();
       updateTransition?.cancel();
+      preview?.destroy();
       observer?.disconnect();
       inspector?.destroy();
       interaction?.destroy();

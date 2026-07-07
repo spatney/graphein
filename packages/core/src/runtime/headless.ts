@@ -21,6 +21,7 @@ import { resolveTheme, withSketchFont } from '../theme';
 import type { Surface } from '../render/surface';
 import { buildCartesianModel, type CartesianChartSpec } from './cartesian';
 import { buildRenderReport, type RenderReport } from './report';
+import { drawDebugCanvas } from './debug';
 import { isFaceted, buildFacetModels, drawFacet, facetReport } from './facet';
 import { drawAxesUnderlay, drawOverlay } from '../axes';
 import { renderDashboardToContext } from './dashboardHeadless';
@@ -100,6 +101,16 @@ export function renderToContext(target: HeadlessTarget, spec: ChartSpec): Render
   const src: Datum[] = spec.data ?? [];
   const data: Datum[] = spec.transform?.length ? applyTransforms(spec.transform, src) : src;
   const effectiveSpec = data === src ? spec : ({ ...spec, data } as ChartSpec);
+
+  // Debug view: no DOM headless, so paint a plain-text dump (type + validation
+  // summary + spec JSON). The report still describes the underlying chart.
+  if (spec.debug) {
+    drawDebugCanvas(surface, effectiveSpec, tokens, size);
+    const model = CARTESIAN_TYPES.has(type)
+      ? buildCartesianModel(effectiveSpec as CartesianChartSpec, tokens, size)
+      : undefined;
+    return buildRenderReport({ type, spec, data, tokens, size, model });
+  }
 
   // Faceting: a trellis grid of comparable panels on one canvas.
   if (isFaceted(effectiveSpec)) {

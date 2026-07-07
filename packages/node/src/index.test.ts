@@ -253,3 +253,15 @@ describe('@graphein/node — formerly DOM-only kinds', () => {
     expect(d.png.length).toBeGreaterThan(2000);
   });
 });
+
+describe('@graphein/node — debug view', () => {
+  it('rasterizes a debug spec to a valid PNG and reports on the underlying chart', () => {
+    const debugSpec = { ...SPECS.bar, debug: true } as ChartSpec;
+    const { png, report } = renderChart(debugSpec, { width: 640, height: 400 });
+    expect(isPng(png)).toBe(true);
+    expect(png.length).toBeGreaterThan(2000);
+    // The report describes the underlying chart, not the debug wrapper.
+    expect(report.type).toBe('bar');
+    expect(report.markCount).toBeGreaterThan(0);
+  });
+});

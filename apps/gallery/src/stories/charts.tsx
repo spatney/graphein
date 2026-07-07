@@ -1083,4 +1083,26 @@ export const chartStories: Story[] = [
       title: 'Profit and sales mix by category',
     }),
   }),
+  story({
+    id: 'debug-inspector',
+    group: 'Debug',
+    title: 'Debug — Spec & Data Inspector',
+    blurb:
+      'Set debug:true on any spec to swap the chart for a diagnostic view: a live preview beside the resolved spec (JSON), a data sample with inferred types, validation, the render report, and the summary. Toggle it off to see the real chart.',
+    tags: ['debug', 'introspection', 'preview'],
+    wide: true,
+    height: 560,
+    controls: [ctl.toggle('debug', 'Debug view', true), ctl.toggle('previewOnly', 'Preview + spec only')],
+    spec: (a: StoryArgs = {}) => ({
+      type: 'bar',
+      data: REGIONS.map((region, i) => ({
+        region,
+        revenue: Math.round(120 + i * 48 + Math.sin(i) * 30),
+        orders: Math.round(40 + i * 12),
+      })),
+      encoding: { x: { field: 'region' }, y: { field: 'revenue', title: 'Revenue ($k)', format: money } },
+      title: { text: 'Revenue by region', subtitle: 'Toggle the debug flag to compare the chart with its spec' },
+      debug: a.debug ? (a.previewOnly ? { sections: ['preview', 'spec'] } : true) : undefined,
+    }),
+  }),
 ];
