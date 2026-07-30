@@ -1,6 +1,6 @@
 {
   "name": "graphein",
-  "version": "0.17.0",
+  "version": "0.18.0",
   "type": "module",
   "description": "Graphein — framework-agnostic, zero-dependency, agent-first data visualization engine.",
   "license": "MIT",
@@ -50,12 +50,14 @@
     "access": "public"
   },
   "scripts": {
-    "build": "tsup",
+    "sync:version": "node scripts/sync-version.mjs",
+    "build": "npm run sync:version && tsup",
     "dev": "tsup --watch",
     "test": "vitest run",
     "test:watch": "vitest",
     "test:coverage": "vitest run --coverage",
+    "stress:budget": "node scripts/stress-budget.mjs",
     "typecheck": "tsc --noEmit",
-    "prepack": "tsup"
+    "prepack": "npm run sync:version && tsup"
   }
 }

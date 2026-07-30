@@ -1,6 +1,6 @@
 {
   "name": "graphein-monorepo",
-  "version": "0.17.0",
+  "version": "0.18.0",
   "private": true,
   "type": "module",
   "description": "Graphein — a beautiful, high-performance, agent-first data visualization library.",
@@ -47,7 +47,8 @@
   "scripts": {
     "build": "npm run build --workspace graphein --workspace @graphein/react --workspace @graphein/node --workspace graphein-mcp",
     "build:all": "npm run build --workspaces --if-present",
-    "test": "npm run test --workspaces --if-present",
+    "test": "npm run test --workspace graphein --workspace @graphein/react --workspace @graphein/node --workspace graphein-mcp",
+    "test:visual": "npm test --workspace @graphein/visual",
     "test:coverage": "npm run test:coverage --workspace graphein",
     "typecheck": "npm run typecheck --workspaces --if-present",
     "lint": "eslint .",
