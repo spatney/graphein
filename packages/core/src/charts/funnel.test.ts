@@ -4,6 +4,7 @@ import { validateSpec } from '../spec/validate';
 import type { FunnelSpec } from '../spec/types';
 import { resolveTheme } from '../theme';
 import type { Surface } from '../render/surface';
+import { boxesOverlap, LabelLedger } from '../render/labelLedger';
 import { buildStages, drawFunnel, funnelPercents } from './funnel';
 
 beforeAll(() => {
@@ -135,5 +136,44 @@ describe('drawFunnel — smoke', () => {
 
     const hover = model && 'hitTest' in model ? model.hitTest(320, 200) : null;
     expect(hover?.content.title).toBe('Later');
+  });
+
+  it('keeps dense stage labels inside the canvas without collisions', () => {
+    const { ctx } = fakeContext();
+    const labels = new LabelLedger();
+    const surface = {
+      marks: { ctx },
+      overlay: document.createElement('div'),
+      labels,
+      width: 240,
+      height: 160,
+    } as unknown as Surface;
+
+    drawFunnel(
+      surface,
+      funnelSpec({
+        data: Array.from({ length: 24 }, (_, i) => ({
+          stage: i % 6 === 0 ? `S${i}` : `Long conversion stage name ${i}`,
+          users: 100 - i,
+        })),
+      }),
+      resolveTheme('light'),
+      { width: 240, height: 160 },
+    );
+
+    const records = labels.byRole('data-label');
+    expect(records.length).toBeGreaterThan(0);
+    expect(records.length).toBeLessThan(24 * 3);
+    for (const record of records) {
+      expect(record.box.x).toBeGreaterThanOrEqual(-1e-6);
+      expect(record.box.x + record.box.width).toBeLessThanOrEqual(240 + 1e-6);
+      expect(record.box.y).toBeGreaterThanOrEqual(-1e-6);
+      expect(record.box.y + record.box.height).toBeLessThanOrEqual(160 + 1e-6);
+    }
+    for (let i = 1; i < records.length; i += 1) {
+      for (let j = 0; j < i; j += 1) {
+        expect(boxesOverlap(records[i].box, records[j].box, 1)).toBe(false);
+      }
+    }
   });
 });

@@ -44,3 +44,43 @@ jobs:
 
       - name: Test
         run: npm test
+
+  visual:
+    name: Visual regression
+    runs-on: ubuntu-latest
+    container:
+      image: mcr.microsoft.com/playwright:v1.61.1-noble
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+
+      # The pinned image already ships the Chromium build matching
+      # @playwright/test@1.61.1, so no browser download or cache is needed —
+      # and rendering in this exact image is what makes the committed
+      # baselines reproducible.
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Build packages
+        run: npm run build
+
+      - name: Build gallery
+        run: npm run build --workspace @graphein/gallery
+
+      - name: Run visual tests
+        run: npm test --workspace @graphein/visual
+
+      - name: Upload Playwright artifacts
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: visual-playwright-artifacts
+          path: |
+            tests/visual/playwright-report
+            tests/visual/test-results

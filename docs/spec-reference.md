@@ -1365,6 +1365,17 @@ loop server-side, [`@graphein/node`](https://www.npmjs.com/package/@graphein/nod
 | `low-contrast-mark` | warning | A series color is nearly invisible against the background. |
 | `low-contrast-text` | warning | Axis/legend label color fails the 4.5:1 text-contrast minimum. |
 | `too-many-colors` | info | More than ~8 series share one color scale — hard to tell apart. |
+| `too-many-categories` | info | More than ~30 bands on one axis — too thin to compare individually. |
+| `truncated-baseline` | warning | A bar value axis starts above 0, so bar length no longer encodes magnitude. Carries a `fix`. |
+| `text-clipped` | info / warning | A label was ellipsized to fit. `warning` when it lost more than half its text. |
+| `label-collision` | warning | Two drawn labels' boxes overlap. |
+| `text-occluded` | warning | A label extends past the canvas edge and is cut off. |
+
+The last three come from a ledger of the text each renderer actually drew, so they
+apply to **every** chart type — a pie callout, a sankey node name or a treemap tile
+label is checked exactly like an axis tick. Mild `text-clipped` is a healthy outcome
+(it is how the layout stays intact); treat it as a prompt to widen the chart or shorten
+the values rather than as a failure.
 
 In `@graphein/react`, read the report from the instance handed to `onReady`:
 `<Chart spec onReady={(c) => console.log(c.report())} />`.

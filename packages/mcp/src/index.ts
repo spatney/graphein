@@ -8,6 +8,8 @@
  */
 export { createServer, VERSION } from './create-server.js';
 export {
+  critiqueChartHandler,
+  listChartTypesHandler,
   renderChartHandler,
   validateChartHandler,
   repairChartHandler,
@@ -15,7 +17,10 @@ export {
   type ToolResult,
   type McpContent,
   type RenderArgs,
+  type CritiqueArgs,
+  type RepairChartArgs,
 } from './handlers.js';
+export { parseInlineData, parseTabularText, TabularParseError, type TabularRow } from './tabular.js';
 export {
   RESOURCES,
   readResourceFile,

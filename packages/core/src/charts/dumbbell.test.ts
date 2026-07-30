@@ -4,6 +4,7 @@ import { validateSpec } from '../spec/validate';
 import type { ChartSpec, DumbbellSpec } from '../spec/types';
 import { resolveTheme } from '../theme';
 import type { Surface } from '../render/surface';
+import { boxesOverlap, LabelLedger } from '../render/labelLedger';
 import { buildDumbbellModel } from '../runtime/dumbbell';
 import { drawDumbbell } from './dumbbell';
 
@@ -115,6 +116,7 @@ describe('drawDumbbell — smoke', () => {
       overlay: document.createElement('div'),
       width: 640,
       height: 400,
+      labels: new LabelLedger(),
     } as unknown as Surface;
     return { surface, calls, alphas };
   };
@@ -140,5 +142,31 @@ describe('drawDumbbell — smoke', () => {
 
     expect(alphas).toContain(0.3);
     expect(alphas).toContain(1);
+  });
+
+  it('flips or drops edge value labels so they stay inside without collisions', () => {
+    const { surface } = makeSurface();
+    drawDumbbell(
+      surface,
+      dumbbellSpec({
+        labels: true,
+        data: [
+          { country: 'Only', year: 'A', life: 1 },
+          { country: 'Only', year: 'B', life: 100 },
+        ],
+      }),
+      resolveTheme('light'),
+      { width: 640, height: 400 },
+    );
+    const labels = surface.labels.records.filter((r) => r.role === 'data-label' && /^\d/.test(r.fullText));
+    for (const label of labels) {
+      expect(label.box.x).toBeGreaterThanOrEqual(-1);
+      expect(label.box.x + label.box.width).toBeLessThanOrEqual(641);
+    }
+    for (let i = 0; i < labels.length; i += 1) {
+      for (let j = i + 1; j < labels.length; j += 1) {
+        expect(boxesOverlap(labels[i].box, labels[j].box, 2)).toBe(false);
+      }
+    }
   });
 });

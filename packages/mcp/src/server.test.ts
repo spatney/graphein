@@ -2,9 +2,12 @@ import { describe, it, expect } from 'vitest';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { InMemoryTransport } from '@modelcontextprotocol/sdk/inMemory.js';
 import {
+  critiqueChartHandler,
+  listChartTypesHandler,
   renderChartHandler,
   validateChartHandler,
   repairChartHandler,
+  recommendChartHandler,
   summarizeChartHandler,
 } from './handlers.js';
 import { createServer } from './create-server.js';
@@ -70,6 +73,42 @@ describe('handlers', () => {
       const p = textPayload(out);
       expect(p.valid).toBe(true);
       expect(p.applied).toHaveLength(0);
+    });
+
+    it('can use data-aware repair and surfaces patch rationales', () => {
+      const out = repairChartHandler({
+        level: 'data',
+        spec: {
+          type: 'bar',
+          data: [
+            { region: 'North', sales: 120 },
+            { region: 'South', sales: 95 },
+          ],
+          encoding: { x: { field: 'region' } },
+        },
+      });
+      const p = textPayload(out);
+      expect(p.valid).toBe(true);
+      expect(p.level).toBe('data');
+      expect(p.applied).toContainEqual({
+        op: 'add',
+        path: '/encoding/y',
+        value: expect.objectContaining({ field: 'sales' }),
+      });
+      expect(p.appliedDetails[0].rationale).toMatch(/inferred from data shape/);
+    });
+  });
+
+  describe('listChartTypesHandler', () => {
+    it('returns chart metadata with starter specs', () => {
+      const out = listChartTypesHandler();
+      const p = textPayload(out);
+      expect(p.ok).toBe(true);
+      const line = p.chartTypes.find((t: { type: string }) => t.type === 'line');
+      expect(line.purpose).toMatch(/Trend/i);
+      expect(line.requiredChannels).toEqual(expect.arrayContaining(['x', 'y']));
+      expect(line.example.type).toBe('line');
+      expect(Array.isArray(line.example.data)).toBe(true);
     });
   });
 
@@ -142,6 +181,42 @@ describe('handlers', () => {
       expect(p.rendered).toBe(true);
       expect(p.type).toBe('kpi');
     });
+
+    it('accepts CSV text in spec.data', () => {
+      const out = renderChartHandler({
+        spec: { ...lineSpec, data: 'month,users\n2024-01,4200\n2024-02,4650' },
+        dpr: 1,
+      });
+      expect(out.isError).toBe(false);
+      expect(out.content.some((c) => c.type === 'image')).toBe(true);
+    });
+  });
+
+  describe('critiqueChartHandler', () => {
+    it('returns report-only diagnostics without a PNG', () => {
+      const out = critiqueChartHandler({ spec: lineSpec, width: 480, height: 300, dpr: 1 });
+      expect(out.isError).toBe(false);
+      expect(out.content.some((c) => c.type === 'image')).toBe(false);
+      const p = textPayload(out);
+      expect(p.rendered).toBe(true);
+      expect(p.type).toBe('line');
+      expect(p.pixelSize).toEqual({ width: 480, height: 300 });
+      expect(p.report.ok).toBeTypeOf('boolean');
+      expect(typeof p.summary).toBe('string');
+    });
+  });
+
+  describe('recommendChartHandler', () => {
+    it('accepts CSV text data', () => {
+      const out = recommendChartHandler({
+        data: 'month,users\n2024-01,4200\n2024-02,4650\n2024-03,6010',
+        intent: 'trend',
+      });
+      const p = textPayload(out);
+      expect(p.ok).toBe(true);
+      expect(p.recommendations.length).toBeGreaterThan(0);
+      expect(p.recommendations[0].spec.data[0].users).toBe(4200);
+    });
   });
 });
 
@@ -159,12 +234,31 @@ describe('createServer (in-memory round trip)', () => {
     const { tools } = await client.listTools();
     const names = tools.map((t) => t.name).sort();
     expect(names).toEqual([
+      'critique_chart',
+      'list_chart_types',
       'recommend_chart',
       'render_chart',
       'repair_chart',
       'summarize_chart',
       'validate_chart',
     ]);
+  });
+
+  it('advertises recommend_chart intent as an enum', async () => {
+    const { client } = await connected();
+    const { tools } = await client.listTools();
+    const recommend = tools.find((t) => t.name === 'recommend_chart');
+    const schema = recommend?.inputSchema as {
+      properties?: { intent?: { enum?: string[]; description?: string } };
+    };
+    expect(schema.properties?.intent?.enum).toEqual([
+      'trend',
+      'comparison',
+      'distribution',
+      'relationship',
+      'composition',
+    ]);
+    expect(schema.properties?.intent?.description).toMatch(/analytical intent/i);
   });
 
   it('renders a chart end to end, returning an image and a critique', async () => {

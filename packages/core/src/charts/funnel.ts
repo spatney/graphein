@@ -63,6 +63,32 @@ function safeRatio(numerator: number, denominator: number): number {
   return Number.isFinite(numerator) && Number.isFinite(denominator) && denominator !== 0 ? numerator / denominator : 0;
 }
 
+function clamp(value: number, min: number, max: number): number {
+  return Math.min(max, Math.max(min, value));
+}
+
+function spreadCenters(ideal: number[], minGap: number, top: number, bottom: number): number[] {
+  const ordered = ideal.map((y, i) => ({ i, y })).sort((a, b) => a.y - b.y);
+  for (let i = 1; i < ordered.length; i += 1) {
+    if (ordered[i].y < ordered[i - 1].y + minGap) ordered[i].y = ordered[i - 1].y + minGap;
+  }
+  const last = ordered[ordered.length - 1];
+  if (last && last.y > bottom) {
+    const shift = last.y - bottom;
+    for (const item of ordered) item.y -= shift;
+  }
+  if (ordered.length && ordered[0].y < top) {
+    let prev = top - minGap;
+    for (const item of ordered) {
+      item.y = Math.max(item.y, prev + minGap);
+      prev = item.y;
+    }
+  }
+  const out = new Array<number>(ideal.length);
+  for (const item of ordered) out[item.i] = item.y;
+  return out;
+}
+
 export function funnelPercents(stages: Pick<Stage, 'value'>[], mode: 'first' | 'previous' = 'first'): number[] {
   return stages.map((stage, i) => {
     if (mode === 'previous') return i === 0 ? 1 : safeRatio(stage.value, stages[i - 1].value);
@@ -165,29 +191,65 @@ export function drawFunnel(
   };
 
   if (showLabels) {
+    const rowGap = 2;
+    const valueFont = fontString(tokens.font.size.tiny, tokens.font.family, tokens.font.weight.normal);
+    const labelBlockH = tokens.font.size.small * 1.2 + rowGap + tokens.font.size.tiny * 1.2;
+    const capacity = Math.max(1, Math.floor(content.height / Math.max(labelBlockH, tokens.font.size.small * 1.2)));
+    const labelBudget = Math.max(0, labelW - 8);
+    const candidates = stages
+      .map((stage, i) => ({ i, value: stage.value }))
+      .filter(
+        ({ i }) =>
+          labelBudget >= 8 &&
+          measureText(stages[i].label, labelFont).width <= labelBudget &&
+          measureText(formatValue(stages[i].value, valueFormat), valueFont).width <= labelBudget,
+      );
+    const labelled = new Set(
+      (candidates.length <= capacity
+        ? candidates.map((item) => item.i)
+        : candidates
+            .sort((a, b) => b.value - a.value || a.i - b.i)
+            .slice(0, capacity)
+            .map((item) => item.i)
+      ).sort((a, b) => a - b),
+    );
+    const labelOrder = [...labelled];
+    const labelYs = spreadCenters(
+      labelOrder.map((i) => (bands[i].top + bands[i].bottom) / 2),
+      labelBlockH,
+      content.y + labelBlockH / 2,
+      content.y + content.height - labelBlockH / 2,
+    );
+    const labelYByIndex = new Map(labelOrder.map((i, k) => [i, labelYs[k]]));
+
     for (let i = 0; i < n; i++) {
+      if (!labelled.has(i)) continue;
       const s = stages[i];
       const band = bands[i];
-      const midY = (band.top + band.bottom) / 2;
+      const bandMidY = (band.top + band.bottom) / 2;
+      const midY = labelYByIndex.get(i) ?? bandMidY;
       const dim = alphaOf(s) !== 1;
 
       // Stage name + value in the left gutter.
+      const labelTop = clamp(midY - labelBlockH / 2, content.y, content.y + content.height - labelBlockH);
       addOverlayText(surface, tokens, {
         left: content.x,
-        top: midY - tokens.font.size.small,
+        top: labelTop,
         text: s.label,
         color: tokens.color.text,
         size: tokens.font.size.small,
         weight: tokens.font.weight.bold,
         opacity: dim ? 0.5 : 1,
+        maxWidth: labelBudget,
       });
       addOverlayText(surface, tokens, {
         left: content.x,
-        top: midY + 2,
+        top: labelTop + tokens.font.size.small * 1.2 + rowGap,
         text: formatValue(s.value, valueFormat),
         color: tokens.color.textMuted,
         size: tokens.font.size.tiny,
         opacity: dim ? 0.5 : 1,
+        maxWidth: labelBudget,
       });
 
       // Retained % in a themed pill so it reads identically on every fill. When
@@ -197,7 +259,7 @@ export function drawFunnel(
       const pctText = `${Math.round(pct * 100)}%`;
       const padX = 7;
       const badgeW = Math.ceil(measureText(pctText, labelFont).width) + padX * 2 + 2;
-      const innerHalf = halfAtY(band, midY);
+      const innerHalf = halfAtY(band, bandMidY);
       const fitsInside = badgeW + 8 <= innerHalf * 2;
       let badgeLeft = cx;
       let badgeTransform = 'translate(-50%,-50%)';
@@ -217,6 +279,7 @@ export function drawFunnel(
         opacity: dim ? 0.55 : 1,
         transform: badgeTransform,
         pill: { background: tokens.color.surface, border: tokens.color.border, padX },
+        maxWidth: badgeW,
       });
     }
   }

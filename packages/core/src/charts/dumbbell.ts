@@ -35,6 +35,21 @@ function valueLabel(value: number, format?: string): string {
   return format ? formatValue(value, format) : formatNumber(value, ',');
 }
 
+function clamp(value: number, min: number, max: number): number {
+  if (max < min) return min;
+  return Math.max(min, Math.min(max, value));
+}
+
+function limitedLegend(entries: LegendEntry[], width: number, tokens: ThemeTokens): LegendEntry[] {
+  const maxItems = Math.max(2, Math.floor(width / 90));
+  if (entries.length <= maxItems) return entries;
+  const shown = Math.max(1, maxItems - 1);
+  return [
+    ...entries.slice(0, shown),
+    { label: `+${entries.length - shown} more`, color: tokens.color.textMuted, symbol: 'circle' },
+  ];
+}
+
 function drawConnector(ctx: CanvasRenderingContext2D, pen: RoughPen | null, x1: number, x2: number, y: number, width: number, tokens: ThemeTokens): void {
   if (pen) {
     pen.polyline(
@@ -106,7 +121,7 @@ export function drawDumbbell(
 
   let content = drawTitleBlock(surface, tokens, size, dumbbell.title);
   const legendEntries: LegendEntry[] = model.groups.map((group) => ({ label: group.label, color: group.color, symbol: 'circle' }));
-  content = drawCategoricalLegend(surface, tokens, content, legendEntries, 'top');
+  content = drawCategoricalLegend(surface, tokens, content, limitedLegend(legendEntries, content.width, tokens), 'top');
 
   if (model.rows.length === 0 || model.groups.length === 0 || content.width <= 0 || content.height <= 0) {
     addOverlayText(surface, tokens, {
@@ -144,20 +159,30 @@ export function drawDumbbell(
   ctx.save();
   ctx.strokeStyle = tokens.color.grid;
   ctx.lineWidth = 1;
+  let tickRight = -Infinity;
+  const tickFont = fontString(tokens.font.size.tiny, tokens.font.family, tokens.font.weight.normal);
   for (const tick of ticks) {
     const x = xScale.map(tick);
     ctx.beginPath();
     ctx.moveTo(x, plot.y);
     ctx.lineTo(x, plot.y + plot.height);
     ctx.stroke();
+    const text = valueLabel(tick, model.format);
+    const textW = measureText(text, tickFont).width;
+    const budget = Math.min(86, Math.max(0, plot.x + plot.width - plot.x));
+    const left = clamp(x - budget / 2, 0, size.width - budget);
+    if (budget < 12 || textW > budget || left < tickRight + 4) continue;
     addOverlayText(surface, tokens, {
-      left: x,
+      left,
       top: plot.y + plot.height + 6,
-      text: valueLabel(tick, model.format),
+      width: budget,
+      text,
       color: tokens.color.textMuted,
       size: tokens.font.size.tiny,
-      transform: 'translateX(-50%)',
+      align: 'center',
+      maxWidth: budget,
     });
+    tickRight = left + Math.min(textW, budget);
   }
   ctx.restore();
 
@@ -167,6 +192,7 @@ export function drawDumbbell(
   const dotR = Math.max(4, Math.min(13, yBand.bandwidth * 0.16));
   const connectorW = Math.max(3, Math.min(9, dotR * 0.7));
   const labelGap = Math.round(dotR + 4);
+  const rowLabelEvery = Math.max(1, Math.ceil((tokens.font.size.small * 1.2 + 2) / Math.max(1, yBand.step)));
   for (const row of model.rows) {
     const bandTop = yBand.map(row.catKey);
     if (bandTop === undefined) continue;
@@ -192,30 +218,46 @@ export function drawDumbbell(
     for (const dot of pixelDots) drawDot(ctx, pen, dot.x, cy, dotR, dot.color, tokens);
     ctx.globalAlpha = 1;
 
-    addOverlayText(surface, tokens, {
-      left: content.x,
-      top: cy,
-      width: Math.max(0, leftGutter - tokens.spacing.sm),
-      text: row.catLabel,
-      color: tokens.color.text,
-      size: tokens.font.size.small,
-      align: 'right',
-      transform: 'translateY(-50%)',
-    });
+    const rowIndex = pixelRows.length - 1;
+    if (rowIndex % rowLabelEvery === 0) {
+      const labelWidth = Math.max(0, leftGutter - tokens.spacing.sm);
+      if (labelWidth >= 12 && measureText(row.catLabel, labelFont).width <= labelWidth * 2) {
+        addOverlayText(surface, tokens, {
+          left: content.x,
+          top: cy,
+          width: labelWidth,
+          text: row.catLabel,
+          color: tokens.color.text,
+          size: tokens.font.size.small,
+          align: 'right',
+          transform: 'translateY(-50%)',
+          maxWidth: labelWidth,
+        });
+      }
+    }
 
     if (dumbbell.labels) {
       for (let i = 0; i < pixelDots.length; i++) {
         const dot = pixelDots[i];
-        const atLeft = i === 0 && pixelDots.length > 1;
+        const text = formatDumbbellValue(dot.value, model.format);
+        const valueFont = fontString(tokens.font.size.tiny, tokens.font.family, tokens.font.weight.normal);
+        const textW = measureText(text, valueFont).width;
+        const preferLeft = i === 0 && pixelDots.length > 1;
+        const leftSpace = Math.max(0, dot.x - labelGap);
+        const rightSpace = Math.max(0, size.width - dot.x - labelGap);
+        const atLeft = preferLeft ? leftSpace >= 14 || leftSpace >= rightSpace : rightSpace < 14 && leftSpace > rightSpace;
+        const budget = Math.min(64, atLeft ? leftSpace : rightSpace);
+        if (budget < 12 || (textW > budget && budget < textW * 0.45)) continue;
         addOverlayText(surface, tokens, {
           left: atLeft ? dot.x - labelGap : dot.x + labelGap,
           top: cy,
-          width: 54,
-          text: formatDumbbellValue(dot.value, model.format),
+          width: budget,
+          text,
           color: tokens.color.textMuted,
           size: tokens.font.size.tiny,
           align: atLeft ? 'right' : 'left',
           transform: atLeft ? 'translate(-100%,-50%)' : 'translateY(-50%)',
+          maxWidth: budget,
         });
       }
     }

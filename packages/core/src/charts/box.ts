@@ -4,6 +4,7 @@ import type { BoxSpec } from '../spec/types';
 import type { Datum } from '../types';
 import { withAlpha } from '../color';
 import { formatValue } from '../format';
+import { fontString, ellipsize, measureText } from '../render/text';
 import { roundedRect } from '../shape';
 import { RoughPen } from '../rough';
 import { accessor, toKey, toNumber } from '../util/data';
@@ -40,6 +41,28 @@ export interface BoxGeom {
 export interface BoxLayout {
   geoms: BoxGeom[];
   showOutliers: boolean;
+}
+
+function readableWithin(text: string, maxWidth: number, font: string): boolean {
+  if (maxWidth <= 0) return false;
+  if (measureText(text, font).width <= maxWidth) return true;
+  return ellipsize(text, maxWidth, font).length / Math.max(1, text.length) >= 0.5;
+}
+
+function prepareAxisLabels(model: CartesianModel): void {
+  if (model.x.kind !== 'band' || model.xTicks.length <= 1) return;
+  const { font, spacing } = model.tokens;
+  const smallFont = fontString(font.size.small, font.family, font.weight.normal);
+  const budget = Math.max(0, model.frame.xLabelMaxWidth);
+  model.xTicks = model.xTicks.filter((t) => readableWithin(t.label, budget, smallFont));
+  model.frame.xLabelAngle = 0;
+
+  const widest = model.xTicks.reduce((m, t) => Math.max(m, measureText(t.label, smallFont).width), 0);
+  const slot = model.plot.width / Math.max(1, model.xTicks.length);
+  const minStep = Math.max(font.size.small * 1.35, widest + spacing.sm);
+  if (slot >= minStep) return;
+  const stride = Math.ceil(minStep / Math.max(slot, 1e-6));
+  model.xTicks = model.xTicks.filter((_, i) => i % stride === 0);
 }
 
 /** Type-7 (linear interpolation) quantile of a pre-sorted ascending array. */
@@ -244,6 +267,7 @@ function hitsBoxGeom(
 export function drawBox(surface: Surface, model: CartesianModel): void {
   const layout = computeBoxes(model);
   if (!layout) return;
+  prepareAxisLabels(model);
   const ctx = surface.marks.ctx;
   const { plot } = model;
   const emphasis = model.emphasis ?? null;

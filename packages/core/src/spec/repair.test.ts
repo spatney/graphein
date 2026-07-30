@@ -130,6 +130,113 @@ describe('repairSpec', () => {
     expect(applied).toEqual([]);
     expect(remaining).toEqual([]);
   });
+
+  it('repairs a field typo at the data level when the nearest column is unambiguous', () => {
+    const { spec, applied, appliedDetails, remaining } = repairSpec(
+      {
+        type: 'line',
+        data: [
+          { month: '2024-01', users: 10 },
+          { month: '2024-02', users: 12 },
+        ],
+        encoding: { x: { field: 'monht' }, y: { field: 'users' } },
+      },
+      { level: 'data' },
+    );
+    expect((spec as { encoding: { x: { field: string } } }).encoding.x.field).toBe('month');
+    expect(applied).toContainEqual({ op: 'replace', path: '/encoding/x/field', value: 'month' });
+    expect(appliedDetails).toHaveLength(applied.length);
+    expect(appliedDetails[0].rationale).toContain('nearest column');
+    expect(remaining).toEqual([]);
+    expect(validateSpec(spec).errors).toEqual([]);
+  });
+
+  it('does not repair a field typo at the data level when nearest columns tie', () => {
+    const input = {
+      type: 'line',
+      data: [
+        { aa: '2024-01', ab: '2024-01', sales: 10 },
+        { aa: '2024-02', ab: '2024-02', sales: 12 },
+      ],
+      encoding: { x: { field: 'ac' }, y: { field: 'sales' } },
+    };
+    const { spec, applied, remaining } = repairSpec(input, { level: 'data' });
+    expect((spec as { encoding: { x: { field: string } } }).encoding.x.field).toBe('ac');
+    expect(applied).toEqual([]);
+    expect(remaining).toEqual([]);
+  });
+
+  it('scaffolds a missing encoding at the data level and validates', () => {
+    const { spec, appliedDetails, remaining } = repairSpec(
+      {
+        type: 'line',
+        data: [
+          { month: '2024-01', users: 10 },
+          { month: '2024-02', users: 12 },
+        ],
+      },
+      { level: 'data' },
+    );
+    expect((spec as { encoding: { x: { field: string }; y: { field: string } } }).encoding).toEqual({
+      x: { field: 'month', type: 'temporal' },
+      y: { field: 'users', type: 'quantitative' },
+    });
+    expect(appliedDetails.every((detail) => detail.rationale.length > 0)).toBe(true);
+    expect(remaining).toEqual([]);
+    expect(validateSpec(spec).errors).toEqual([]);
+  });
+
+  it('adds a missing required channel at the data level and validates', () => {
+    const { spec, applied, remaining } = repairSpec(
+      {
+        type: 'bar',
+        data: [
+          { region: 'West', sales: 10 },
+          { region: 'East', sales: 12 },
+        ],
+        encoding: { x: { field: 'region' } },
+      },
+      { level: 'data' },
+    );
+    expect((spec as { encoding: { y: { field: string } } }).encoding.y.field).toBe('sales');
+    expect(applied).toContainEqual({
+      op: 'add',
+      path: '/encoding/y',
+      value: { field: 'sales', type: 'quantitative' },
+    });
+    expect(remaining).toEqual([]);
+    expect(validateSpec(spec).errors).toEqual([]);
+  });
+
+  it('infers a missing type at the data level and validates', () => {
+    const { spec, applied, appliedDetails, remaining } = repairSpec(
+      {
+        data: [
+          { month: '2024-01', users: 10 },
+          { month: '2024-02', users: 12 },
+        ],
+        encoding: { x: { field: 'month' }, y: { field: 'users' } },
+      },
+      { level: 'data' },
+    );
+    expect((spec as { type: string }).type).toBe('line');
+    expect(applied).toContainEqual({ op: 'add', path: '/type', value: 'line' });
+    expect(appliedDetails).toHaveLength(applied.length);
+    expect(appliedDetails.every((detail) => detail.rationale.length > 0)).toBe(true);
+    expect(remaining).toEqual([]);
+    expect(validateSpec(spec).errors).toEqual([]);
+  });
+
+  it('includes rationales for every validator-provided safe repair', () => {
+    const { applied, appliedDetails } = repairSpec({
+      type: 'bart',
+      data: [{ x: 1, y: 2 }],
+      encoding: { x: { field: 'x' }, y: { field: 'y' } },
+    });
+    expect(appliedDetails).toHaveLength(applied.length);
+    expect(appliedDetails.every((detail) => detail.rationale.length > 0)).toBe(true);
+    expect(appliedDetails.map((detail) => detail.op)).toEqual(applied);
+  });
 });
 
 describe('validateSpec — log scale domain', () => {

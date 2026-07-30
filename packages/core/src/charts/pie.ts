@@ -172,9 +172,16 @@ export function drawPie(
   const sweepEnd = TAU * sweepT;
   const content = drawTitleBlock(surface, tokens, size, pie.title);
   const slices = buildSlices(pie, tokens.color.palette);
-  const legendPosition = resolveLegendPosition(pie, content.width, content.height);
+  const labelCfg = resolvePieLabels(pie);
+  const labelFont = fontString(tokens.font.size.small, tokens.font.family, tokens.font.weight.normal);
+  const legendEntries = uniqueLegendEntries(slices);
+  const suppressAutoLegend =
+    labelCfg &&
+    pie.legend == null &&
+    legendEntries.some((entry) => measureText(entry.label, labelFont).width > content.width * 0.25);
+  const legendPosition = suppressAutoLegend ? null : resolveLegendPosition(pie, content.width, content.height);
   const area = legendPosition
-    ? drawCategoricalLegend(surface, tokens, content, uniqueLegendEntries(slices), legendPosition)
+    ? drawCategoricalLegend(surface, tokens, content, legendEntries, legendPosition)
     : content;
 
   const initialCx = area.x + area.width / 2;
@@ -199,8 +206,6 @@ export function drawPie(
     return;
   }
 
-  const labelCfg = resolvePieLabels(pie);
-  const labelFont = fontString(tokens.font.size.small, tokens.font.family, tokens.font.weight.normal);
   const labelPlan =
     labelCfg &&
     planPieLabels({
@@ -298,6 +303,7 @@ export function drawPie(
         transform: o.align === 'right' ? 'translate(-100%,-50%)' : 'translateY(-50%)',
         opacity: alpha === 1 ? undefined : alpha,
         pill: { background: tokens.color.surface, border: tokens.color.border, padX: 6 },
+        maxWidth: o.maxWidth,
       });
     }
 
@@ -314,11 +320,13 @@ export function drawPie(
         transform: 'translate(-50%,-50%)',
         opacity: alpha === 1 ? undefined : alpha,
         pill: { background: tokens.color.surface, border: tokens.color.border, padX: 6 },
+        maxWidth: l.maxWidth,
       });
     }
   }
 
   if (sweepT >= 1 && innerRadius >= 34) {
+    const centerBudget = innerRadius * 1.7;
     addOverlayText(surface, tokens, {
       left: cx,
       top: cy - tokens.font.size.small - 2,
@@ -326,6 +334,7 @@ export function drawPie(
       color: tokens.color.textMuted,
       size: tokens.font.size.tiny,
       transform: 'translate(-50%,-50%)',
+      maxWidth: centerBudget,
     });
     addOverlayText(surface, tokens, {
       left: cx,
@@ -335,6 +344,7 @@ export function drawPie(
       size: tokens.font.size.large,
       weight: tokens.font.weight.bold,
       transform: 'translate(-50%,-50%)',
+      maxWidth: centerBudget,
     });
   }
 

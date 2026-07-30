@@ -11,12 +11,20 @@ function Stat({ label, value }: { label: string; value: string | number }) {
 }
 
 const SEV_TONE = { error: 'err', warning: 'warn', info: 'neutral' } as const;
+const TEXT_DIAGNOSTICS = new Set([
+  'text-clipped',
+  'label-collision',
+  'text-occluded',
+  'too-many-categories',
+  'truncated-baseline',
+]);
 
 /** Renders a chart's vision-free RenderReport — the agent self-critique. */
 export function ReportPanel({ report }: { report: RenderReport | null }) {
   if (!report) {
     return <p className="text-sm text-faint">No render report for this visual.</p>;
   }
+  const textDiagnostics = report.diagnostics.filter((d) => TEXT_DIAGNOSTICS.has(d.code));
   return (
     <div className="space-y-3">
       <div className="flex items-center gap-2">
@@ -48,6 +56,23 @@ export function ReportPanel({ report }: { report: RenderReport | null }) {
             </li>
           ))}
         </ul>
+      )}
+      {textDiagnostics.length > 0 && (
+        <div className="rounded-xl border border-border bg-surface-2 p-3">
+          <div className="mb-2 text-xs font-semibold uppercase tracking-wide text-faint">
+            Text and readability diagnostics
+          </div>
+          <ul className="space-y-1.5">
+            {textDiagnostics.map((d, i) => (
+              <li key={`${d.code}-${i}`} className="flex items-start gap-2 text-sm">
+                <Chip tone={SEV_TONE[d.severity]}>{d.severity}</Chip>
+                <span className="text-muted">
+                  <span className="font-mono text-xs text-faint">{d.code}</span> — {d.message}
+                </span>
+              </li>
+            ))}
+          </ul>
+        </div>
       )}
     </div>
   );

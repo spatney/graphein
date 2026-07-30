@@ -5,6 +5,7 @@ import type { ChartSpec, SankeySpec } from '../spec/types';
 import { resolveTheme } from '../theme';
 import type { Rect } from '../types';
 import type { Surface } from '../render/surface';
+import { boxesOverlap, LabelLedger } from '../render/labelLedger';
 import { buildSankeyLayout, drawSankey } from './sankey';
 
 beforeAll(() => {
@@ -176,5 +177,39 @@ describe('drawSankey — smoke', () => {
     expect(sinkLabel!.style.transform).toBe('translateY(-50%)');
     expect(Number.parseFloat(sourceLabel!.style.left)).toBeLessThan(Number.parseFloat(middleLabel!.style.left));
     expect(Number.parseFloat(sinkLabel!.style.left)).toBeGreaterThan(Number.parseFloat(middleLabel!.style.left));
+  });
+
+  it('budgets and drops dense labels instead of drawing overlapping or off-canvas text', () => {
+    const { ctx } = fakeContext();
+    const labels = new LabelLedger();
+    const surface = {
+      marks: { ctx },
+      overlay: document.createElement('div'),
+      labels,
+      width: 240,
+      height: 160,
+    } as unknown as Surface;
+    const data = Array.from({ length: 20 }, (_, i) => ({
+      source: i % 5 === 0 ? `S${i}` : `Very long source label ${i}`,
+      target: i % 5 === 0 ? `T${i}` : `Very long target label ${i}`,
+      value: 1,
+    }));
+
+    drawSankey(surface, sankeySpec(data), resolveTheme('light'), { width: 240, height: 160 });
+
+    const records = labels.byRole('data-label');
+    expect(records.length).toBeGreaterThan(0);
+    expect(records.length).toBeLessThan(data.length * 4);
+    for (const record of records) {
+      expect(record.box.x).toBeGreaterThanOrEqual(-1e-6);
+      expect(record.box.x + record.box.width).toBeLessThanOrEqual(240 + 1e-6);
+      expect(record.box.y).toBeGreaterThanOrEqual(-1e-6);
+      expect(record.box.y + record.box.height).toBeLessThanOrEqual(160 + 1e-6);
+    }
+    for (let i = 1; i < records.length; i += 1) {
+      for (let j = 0; j < i; j += 1) {
+        expect(boxesOverlap(records[i].box, records[j].box, 1)).toBe(false);
+      }
+    }
   });
 });

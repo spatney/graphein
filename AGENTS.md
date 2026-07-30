@@ -32,17 +32,40 @@ const chart = render('#app', spec);
 
 ### Workflow
 
+**The short version: call `draft()`.** It runs the whole loop — repair → validate →
+render → report → summarize — and hands back everything you need for the next
+iteration, in the browser or headless:
+
+```ts
+import { draft } from 'graphein';
+
+const { spec, valid, errors, repairs, report, summary } = draft(mySpec, {
+  container: '#app',        // or `target` for a headless 2D canvas — omit both to skip rendering
+  repairLevel: 'data',      // let repair infer fixes from the spec's own data
+});
+if (!valid) fix(errors);    // rendering is skipped while errors remain
+if (!report?.ok) adjust(report.diagnostics);
+```
+
+The steps, when you want them individually:
+
 1. **Shape data as a tidy table** — one row per observation, one column per variable.
    Don't pre-pivot; add a `series` channel to split groups.
-2. **Pick the type** (see the table below), set the `encoding`, add a `title`.
+2. **Pick the type.** `listChartTypes()` returns every type with its purpose, required
+   channels and a runnable example; `starterSpec(type)` gives you a minimal *valid*
+   spec to fill in. From data alone, `recommendChart(rows)` ranks the types that fit.
 3. **`validateSpec(spec)`** and fix every `error` (warnings are advisory). Validation
    is pure and dependency-free — always run it on generated specs. Errors with an
    unambiguous correction carry a `fix` (JSON Patch) and/or `suggestion`; call
    **`repairSpec(spec)`** to auto-apply the safe ones and re-validate in one step.
+   `repairSpec(spec, { level: 'data' })` goes further and uses the spec's own `data`
+   to fix a typo'd `field`, scaffold a missing `encoding`, or infer a missing `type` —
+   only when the inference is unambiguous, and every change comes back in
+   `appliedDetails` with a rationale, so nothing is silent.
 4. `render(container, spec)` (or `<Chart spec={…} />` from `@graphein/react`).
 5. **Verify with `chart.report()`** — a vision-free `RenderReport` (mark count, clipped
-   labels, legend overflow, low-contrast colors, degenerate/clipped axes). If
-   `report.ok` is false, adjust the spec and re-render. Closes the agent critique loop.
+   or colliding labels, legend overflow, low-contrast colors, degenerate/clipped axes).
+   If `report.ok` is false, adjust the spec and re-render. Closes the agent critique loop.
 
 ### Chart types at a glance
 
@@ -116,6 +139,20 @@ spans, presets (`auto`, `kpi-first`, `sidebar`), and page chrome (`maxWidth`,
 
 ### Gotchas
 
+- **Text fits itself; you don't have to pre-shorten labels.** Axis ticks, legend
+  entries, titles and data labels ellipsize into the space actually available (the
+  full string stays in the DOM `title` for hover and assistive tech). Axis gutters,
+  rotated label bands and vertical legends are capped so one 60-character name can't
+  swallow the plot, x labels rotate 0° → 45° → 90° only as far as they must, and a
+  legend that can't show everything says so with a "+N more" chip rather than silently
+  dropping series. The report tells you when any of that happened.
+- **`report()` covers every chart type, not just cartesian ones.** Text diagnostics
+  come from a ledger of what was actually drawn, so `text-clipped` (a label was
+  shortened — `info`, or `warning` when it lost over half its text), `label-collision`
+  (two labels overlap) and `text-occluded` (a label runs off the canvas) fire for pie
+  callouts, sankey node names and treemap tiles exactly as they do for tick labels.
+  Also new: `too-many-categories` and `truncated-baseline` (a bar axis cut above zero,
+  which carries a `fix` to remove it).
 - Dates may be `Date` objects **or** ISO strings (`"2024-01"`); both coerce for
   `temporal` fields.
 - `sankey` needs `source`/`target`/`value`; `choropleth` needs a top-level `geo`
@@ -181,6 +218,17 @@ and per-package guides — all from the sidebar.
   `npm run gen:schema`. After changing any spec type, run it and commit the result;
   a test (`schema-gen.test.ts`) fails CI if the committed schema drifts from the types.
   Edit the types' JSDoc, never the schema by hand.
+- **Visual fidelity is gated by the stress matrix, not by eyeballing.**
+  `packages/core/src/runtime/stress.test.ts` renders every chart type across hostile
+  data (60-char labels, CJK text, 44 categories, a single row, all-equal, negative,
+  mixed-sign, 1e9/1e-7 magnitudes) × four container sizes (240×160 → 980×300) ×
+  light/dark, and judges each render by its own `RenderReport`. Rendering must never
+  throw, never collapse the plot, never raise an `error`, and always draw marks.
+  Remaining known gaps live in `stress.budget.ts` as a **ratchet**: a new
+  `(chartType, diagnostic)` pair or a count above budget fails CI, and a budget that
+  is no longer reached also fails so it gets lowered. After a genuine fidelity fix run
+  `npm run stress:budget --workspace graphein` and commit the smaller numbers — never
+  raise a budget without a stated reason.
 - **The MCP server serves the docs as resources.** `graphein-mcp` ships committed
   copies of `docs/{chart-spec.schema.json,agent-guide.md,spec-reference.md}` under
   `packages/mcp/resources/` (a published package can't reach `../../docs`). After

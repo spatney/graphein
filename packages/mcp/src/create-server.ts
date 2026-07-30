@@ -8,6 +8,8 @@
 import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import { z } from 'zod';
 import {
+  critiqueChartHandler,
+  listChartTypesHandler,
   renderChartHandler,
   validateChartHandler,
   repairChartHandler,
@@ -22,17 +24,30 @@ export const VERSION = '0.3.0';
 const SERVER_INSTRUCTIONS = `Graphein is an agent-first data-visualization library: you describe a chart as one JSON ChartSpec ({ type, data, encoding, ... }) and it renders. This server lets you build correct charts without prior knowledge of the API.
 
 Workflow:
-1. Read the graphein://agent-guide resource (and graphein://schema for exact fields) if you are unsure of the API.
-2. Shape your data as a tidy array — one row per observation, one column per variable.
-3. Emit a ChartSpec and call render_chart: it validates, auto-repairs safe mistakes, renders a PNG, and returns a vision-free critique (the render report + lint warnings). Read the critique to verify the chart looks right.
-4. If a spec is invalid, render_chart (and validate_chart) return structured errors each with a JSON-Patch 'fix' — apply it (or call repair_chart) and retry instead of regenerating.
+1. Call list_chart_types to see every supported chart type with required channels and starter specs; read graphein://agent-guide (and graphein://schema for exact fields) only when you need deeper detail.
+2. Shape data as tidy rows — one row per observation, one column per variable. Tools that accept rows also accept CSV/TSV text with a header row.
+3. Use recommend_chart when you want ranked specs from data, or start from a list_chart_types starter.
+4. Emit a ChartSpec and call critique_chart for report-only diagnostics, or render_chart when you need the PNG plus critique. Both validate, auto-repair safe mistakes, render headlessly, and return lint/report feedback.
+5. If a spec is invalid, validate_chart, critique_chart, and render_chart return structured errors with JSON-Patch fixes. Apply them or call repair_chart; use repair_chart level "data" to infer missing encodings or close field-name typos from the spec's own data.
 Use summarize_chart for deterministic alt-text. Every type rasterizes headlessly, including kpi, table, matrix, slicers and dashboard (static canvas snapshots).`;
 
 /** A permissive object schema for a Graphein spec — validateSpec does the real checking. */
 const specSchema = z
   .record(z.string(), z.unknown())
   .describe(
-    'A Graphein ChartSpec or DashboardSpec object, e.g. { "type": "line", "data": [...], "encoding": {...} }. See the graphein://schema and graphein://agent-guide resources.',
+    'A Graphein ChartSpec or DashboardSpec object, e.g. { "type": "line", "data": [...], "encoding": {...} }. Any data property may be tidy rows or CSV/TSV text with a header row. See the graphein://schema and graphein://agent-guide resources.',
+  );
+
+const dataRowsSchema = z.union([
+  z.array(z.record(z.string(), z.any())),
+  z.string().describe('CSV or TSV text with a header row; quoted delimiters, quotes, and newlines are supported.'),
+]);
+
+const intentSchema = z
+  .enum(['trend', 'comparison', 'distribution', 'relationship', 'composition'])
+  .optional()
+  .describe(
+    'Optional analytical intent used to rank recommendations: trend, comparison, distribution, relationship, or composition.',
   );
 
 /**
@@ -68,6 +83,26 @@ export function createServer(): McpServer {
   );
 
   server.registerTool(
+    'critique_chart',
+    {
+      title: 'Critique a Graphein chart without an image',
+      description:
+        'Validate a ChartSpec, auto-repair safe mistakes, render it headlessly, and return only the RenderReport, deterministic summary, lint warnings, and repairs applied — no base64 PNG. Use this when you need diagnostics but not an image.',
+      inputSchema: {
+        spec: specSchema,
+        width: z.number().int().positive().optional().describe('Logical width in CSS px (default 800).'),
+        height: z.number().int().positive().optional().describe('Logical height in CSS px (default 500).'),
+        dpr: z.number().positive().optional().describe('Device pixel ratio for layout parity (default 2).'),
+        repair: z
+          .boolean()
+          .optional()
+          .describe('Auto-apply safe repairs before rendering when the spec is invalid (default true).'),
+      },
+    },
+    async (args) => critiqueChartHandler(args),
+  );
+
+  server.registerTool(
     'validate_chart',
     {
       title: 'Validate a Graphein chart spec',
@@ -85,8 +120,8 @@ export function createServer(): McpServer {
       description:
         'Profile tidy rows and return ranked, ready-to-render ChartSpecs with rationale. Use this before guessing a chart type or encoding.',
       inputSchema: {
-        data: z.array(z.record(z.string(), z.any())),
-        intent: z.string().optional(),
+        data: dataRowsSchema,
+        intent: intentSchema,
         maxResults: z.number().int().positive().optional(),
       },
     },
@@ -98,10 +133,27 @@ export function createServer(): McpServer {
     {
       title: 'Repair a Graphein chart spec',
       description:
-        'Apply every safe, unambiguous fix Graphein proposes (misspelled chart type or enum, a temporal field typed as a category, …) and return the corrected spec, the JSON Patch ops applied, and whether it is now valid. Turns a near-miss into a one-step correction.',
-      inputSchema: { spec: specSchema },
+        'Apply Graphein repairs and return the corrected spec, JSON Patch ops, per-patch rationales, and whether it is now valid. The default safe level applies validator-provided fixes; level "data" may infer missing encodings and field-name typo fixes from the spec\'s own data.',
+      inputSchema: {
+        spec: specSchema,
+        level: z
+          .enum(['safe', 'data'])
+          .optional()
+          .describe('Repair aggressiveness. "safe" is default; "data" also infers from the spec data.'),
+      },
     },
     async (args) => repairChartHandler(args),
+  );
+
+  server.registerTool(
+    'list_chart_types',
+    {
+      title: 'List Graphein chart types',
+      description:
+        'Return every supported chart type with its purpose, required channels/properties, and a minimal runnable starter spec. Use this before reading the full schema when you just need to know what chart families exist.',
+      inputSchema: {},
+    },
+    async () => listChartTypesHandler(),
   );
 
   server.registerTool(
@@ -152,7 +204,7 @@ export function createServer(): McpServer {
             type: 'text',
             text: `Build a Graphein chart for this goal:\n\n${goal}\n${
               data ? `\nData:\n${data}\n` : ''
-            }\nSteps:\n1. If unsure of the API, read the graphein://agent-guide resource (and graphein://schema for exact fields).\n2. Shape the data as a tidy array — one row per observation, one column per variable.\n3. Choose a chart type and write a single ChartSpec ({ type, data, encoding, title }).\n4. Call render_chart with the spec. Read the returned critique (render report + lint) to confirm it looks right.\n5. If it reports errors, apply each error.fix patch (or call repair_chart) and render again — do not regenerate from scratch.`,
+            }\nSteps:\n1. Call list_chart_types for available chart families and starter specs; read graphein://agent-guide or graphein://schema only for deeper details.\n2. Shape the data as tidy rows — one row per observation, one column per variable. CSV/TSV text with a header row is accepted anywhere data rows are accepted.\n3. Choose a chart type (or call recommend_chart) and write a single ChartSpec ({ type, data, encoding, title }).\n4. Call critique_chart for report-only feedback or render_chart when you need the PNG too. Read the returned render report + lint to confirm it looks right.\n5. If it reports errors, apply each error.fix patch (or call repair_chart, using level "data" when field/encoding inference from data is useful) and render again — do not regenerate from scratch.`,
           },
         },
       ],

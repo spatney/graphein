@@ -1,6 +1,7 @@
 import { CanvasLayer } from './canvasLayer';
 import { createDiv, fillParentStyle, setStyle } from './dom';
 import { getDevicePixelRatio } from './env';
+import { LabelLedger } from './labelLedger';
 
 /**
  * A rendering Surface mounted inside a user-provided container. It owns a stack
@@ -30,6 +31,12 @@ export class Surface {
    * Defaults to false (browser).
    */
   headless = false;
+  /**
+   * Every overlay label drawn during the current pass, recorded by the text
+   * helpers in `axes/draw.ts` and `charts/chrome.ts`. The render report reads it
+   * to detect clipped and colliding text for any chart type, cartesian or not.
+   */
+  readonly labels = new LabelLedger();
 
   constructor(container: HTMLElement) {
     this.container = container;
@@ -89,11 +96,12 @@ export class Surface {
     setStyle(this.overlay, { width: `${width}px`, height: `${height}px` });
   }
 
-  /** Clear both canvas layers and empty the HTML overlay. */
+  /** Clear both canvas layers, empty the HTML overlay, and reset the ledger. */
   clear(): void {
     this.marks.clear();
     this.interaction.clear();
     this.overlay.replaceChildren();
+    this.labels.clear();
   }
 
   /** Remove all DOM created by this Surface. */

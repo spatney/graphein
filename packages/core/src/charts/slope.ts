@@ -16,13 +16,29 @@ import { addOverlayText } from './chrome';
 import { formatValue, formatNumber } from '../format';
 import { buildSlopeModel, type SlopeModel, type SlopePoint, type SlopeSeries } from '../runtime/slope';
 import { lineStrokeWidth, markerRadius, markerStroke } from '../render/metrics';
+import { fontString, measureText } from '../render/text';
 import type { RenderContext } from './index';
 import type { Emphasis } from '../interaction/types';
 
 const HIT_RADIUS = 8;
+const LABEL_GAP = 3;
+
+interface LabelBlock<T> {
+  item: T;
+  desired: number;
+  height: number;
+}
+
+interface PlacedBlock<T> extends LabelBlock<T> {
+  top: number;
+}
 
 function fmtValue(v: number, format?: string): string {
   return format ? formatValue(v, format) : formatNumber(v, ',');
+}
+
+function retainsHalf(text: string, tokens: ThemeTokens, size: number, weight: number | string, budget: number): boolean {
+  return measureText(text, fontString(size, tokens.font.family, weight)).width <= budget * 2;
 }
 
 function drawLines(surface: Surface, model: SlopeModel, alphaOf: (series: SlopeSeries) => number): void {
@@ -74,6 +90,34 @@ function drawLines(surface: Surface, model: SlopeModel, alphaOf: (series: SlopeS
   ctx.restore();
 }
 
+function placeBlocks<T>(blocks: LabelBlock<T>[], minY: number, maxY: number): PlacedBlock<T>[] {
+  const sorted = blocks.slice().sort((a, b) => a.desired - b.desired);
+  if (sorted.length === 0 || maxY <= minY) return [];
+  const height = Math.max(...sorted.map((b) => b.height));
+  const capacity = Math.max(1, Math.floor((maxY - minY + LABEL_GAP) / (height + LABEL_GAP)));
+  const candidates =
+    sorted.length <= capacity
+      ? sorted
+      : sorted.filter((_b, i) => {
+          if (capacity === 1) return i === Math.floor((sorted.length - 1) / 2);
+          const pick = Math.round((i * (capacity - 1)) / (sorted.length - 1));
+          return Math.round((pick * (sorted.length - 1)) / (capacity - 1)) === i;
+        });
+
+  let cursor = minY;
+  const placed = candidates.map((block) => {
+    const top = Math.max(cursor, Math.min(block.desired - block.height / 2, maxY - block.height));
+    cursor = top + block.height + LABEL_GAP;
+    return { ...block, top };
+  });
+
+  const overflow = placed.length ? placed[placed.length - 1].top + placed[placed.length - 1].height - maxY : 0;
+  if (overflow > 0) {
+    for (const block of placed) block.top = Math.max(minY, block.top - overflow);
+  }
+  return placed;
+}
+
 function drawEndLabels(surface: Surface, model: SlopeModel, alphaOf: (series: SlopeSeries) => number): void {
   if (!model.showLabels) return;
   const { tokens } = model;
@@ -81,48 +125,78 @@ function drawEndLabels(surface: Surface, model: SlopeModel, alphaOf: (series: Sl
   const valueSize = tokens.font.size.tiny;
   const leftW = model.leftLabelW;
   const rightW = model.rightLabelW;
+  const minY = model.plot.y;
+  const maxY = model.plot.y + model.plot.height;
+  const leftLineH = labelSize * 1.2;
+  const valueLineH = valueSize * 1.2;
+  const leftBlocks: LabelBlock<SlopeSeries>[] = [];
+  const rightBlocks: LabelBlock<SlopeSeries>[] = [];
 
   for (const series of model.series) {
     if (series.points.length === 0) continue;
-    const opacity = alphaOf(series) === 1 ? 1 : 0.5;
     const first = series.points[0];
     const last = series.points[series.points.length - 1];
+    leftBlocks.push({ item: series, desired: first.y, height: leftLineH + valueLineH + 3 });
+    if (last !== first) rightBlocks.push({ item: series, desired: last.y, height: valueLineH });
+  }
 
-    addOverlayText(surface, tokens, {
-      left: first.x - 8 - leftW,
-      top: first.y - labelSize - 2,
-      width: leftW,
-      text: series.label,
-      color: series.color,
-      size: labelSize,
-      weight: tokens.font.weight.bold,
-      align: 'right',
-      opacity,
-    });
-    addOverlayText(surface, tokens, {
-      left: first.x - 8 - leftW,
-      top: first.y + 1,
-      width: leftW,
-      text: fmtValue(first.value, model.format),
-      color: tokens.color.textMuted,
-      size: valueSize,
-      align: 'right',
-      opacity,
-    });
+  for (const block of placeBlocks(leftBlocks, minY, maxY)) {
+    const series = block.item;
+    const opacity = alphaOf(series) === 1 ? 1 : 0.5;
+    const first = series.points[0];
+    const left = Math.max(0, first.x - 8 - leftW);
+    const budget = Math.max(0, first.x - 8 - left);
+    if (budget < 12) continue;
 
-    if (last !== first) {
+    if (retainsHalf(series.label, tokens, labelSize, tokens.font.weight.bold, budget)) {
       addOverlayText(surface, tokens, {
-        left: last.x + 8,
-        top: last.y - valueSize / 2,
-        width: rightW,
-        text: fmtValue(last.value, model.format),
+        left,
+        top: block.top,
+        width: budget,
+        text: series.label,
         color: series.color,
-        size: valueSize,
-        weight: tokens.font.weight.medium,
-        align: 'left',
+        size: labelSize,
+        weight: tokens.font.weight.bold,
+        align: 'right',
         opacity,
+        maxWidth: budget,
       });
     }
+    const firstValue = fmtValue(first.value, model.format);
+    if (retainsHalf(firstValue, tokens, valueSize, tokens.font.weight.normal, budget)) {
+      addOverlayText(surface, tokens, {
+        left,
+        top: block.top + leftLineH + 3,
+        width: budget,
+        text: firstValue,
+        color: tokens.color.textMuted,
+        size: valueSize,
+        align: 'right',
+        opacity,
+        maxWidth: budget,
+      });
+    }
+  }
+
+  for (const block of placeBlocks(rightBlocks, minY, maxY)) {
+    if (model.series.length > 8) break;
+    const series = block.item;
+    const opacity = alphaOf(series) === 1 ? 1 : 0.5;
+    const last = series.points[series.points.length - 1];
+    const lastValue = fmtValue(last.value, model.format);
+    if (!retainsHalf(lastValue, tokens, valueSize, tokens.font.weight.medium, rightW)) continue;
+    addOverlayText(surface, tokens, {
+      left: last.x + 8,
+      top: block.top,
+      width: rightW,
+      text: lastValue,
+      color: series.color,
+      size: valueSize,
+      weight: tokens.font.weight.medium,
+      align: 'left',
+      opacity,
+      maxWidth: rightW,
+    });
   }
 }
 

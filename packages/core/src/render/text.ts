@@ -33,14 +33,36 @@ export interface TextMetricsLite {
   width: number;
 }
 
+/**
+ * Advance-width factor for a character when no canvas is available.
+ *
+ * Latin text averages ~0.55em per character, but CJK, Hangul and other
+ * full-width glyphs occupy a full em — assuming 0.55 for them under-measures a
+ * label by nearly half, which silently mis-sizes every gutter that depends on it.
+ */
+function fallbackCharWidth(code: number): number {
+  // CJK ideographs, Hangul, Hiragana/Katakana, and full-width forms.
+  const wide =
+    (code >= 0x1100 && code <= 0x115f) ||
+    (code >= 0x2e80 && code <= 0xa4cf) ||
+    (code >= 0xac00 && code <= 0xd7a3) ||
+    (code >= 0xf900 && code <= 0xfaff) ||
+    (code >= 0xfe30 && code <= 0xfe6f) ||
+    (code >= 0xff00 && code <= 0xff60) ||
+    (code >= 0xffe0 && code <= 0xffe6) ||
+    code > 0xffff; // astral plane: emoji and rare ideographs
+  return wide ? 1 : 0.55;
+}
+
 /** Measure the advance width of `text` rendered with the given CSS `font`. */
 export function measureText(text: string, font: string): TextMetricsLite {
   const ctx = getMeasureCtx();
   if (!ctx) {
-    // Heuristic: ~0.55em per character at the parsed pixel size.
     const sizeMatch = /(\d+(?:\.\d+)?)px/.exec(font);
     const size = sizeMatch ? parseFloat(sizeMatch[1]) : 12;
-    return { width: text.length * size * 0.55 };
+    let ems = 0;
+    for (const ch of text) ems += fallbackCharWidth(ch.codePointAt(0) ?? 0);
+    return { width: ems * size };
   }
   ctx.font = font;
   return { width: ctx.measureText(text).width };

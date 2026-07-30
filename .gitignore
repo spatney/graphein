@@ -8,7 +8,11 @@ test-results/
 playwright-report/
 playwright/.cache/
 artifacts/
-tests/visual/__shots__/
+# Screenshot scratch (marketing montages, animation frames) is regenerable, but the
+# Playwright visual baselines below are the CI contract and must be committed.
+tests/visual/__shots__/*
+!tests/visual/__shots__/*__light.png
+!tests/visual/__shots__/*__dark.png
 *.tsbuildinfo
 .env
 .env.local

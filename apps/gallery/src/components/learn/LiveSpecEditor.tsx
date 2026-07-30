@@ -78,7 +78,10 @@ export function LiveSpecEditor({ value, onChange, height = 360, onParse, ariaLab
   return (
     <div className="grid gap-3 lg:grid-cols-2">
       <div className="flex flex-col overflow-hidden rounded-xl border border-border bg-surface">
-        <div className="flex items-center justify-between border-b border-border bg-surface-2 px-3 py-2">
+        {/* Both pane headers share a min height so the status chip on this side
+            can't make its header taller than the preview's, which would leave
+            the two panes' dividers and content misaligned. */}
+        <div className="flex min-h-10 items-center justify-between border-b border-border bg-surface-2 px-3 py-2">
           <span className="font-mono text-[11px] uppercase tracking-wide text-faint">spec.json</span>
           <Chip tone={valid ? 'ok' : state.parseError ? 'err' : 'warn'}>
             {valid ? 'valid' : state.parseError ? 'invalid JSON' : `${errors.length} error${errors.length === 1 ? '' : 's'}`}
@@ -90,7 +93,7 @@ export function LiveSpecEditor({ value, onChange, height = 360, onParse, ariaLab
       </div>
 
       <div className="flex flex-col overflow-hidden rounded-xl border border-border bg-surface">
-        <div className="flex items-center justify-between border-b border-border bg-surface-2 px-3 py-2">
+        <div className="flex min-h-10 items-center justify-between border-b border-border bg-surface-2 px-3 py-2">
           <span className="font-mono text-[11px] uppercase tracking-wide text-faint">render()</span>
         </div>
         <div className="gx-stage flex-1 p-4" style={{ minHeight: height }}>

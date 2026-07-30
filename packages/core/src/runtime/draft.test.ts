@@ -1,0 +1,141 @@
+// @vitest-environment node
+import { readFileSync } from 'node:fs';
+import { resolve } from 'node:path';
+import { describe, it, expect } from 'vitest';
+import { VERSION } from '../index';
+import type { ChartSpec, LineSpec } from '../spec/types';
+import { draft } from './draft';
+
+/** A 2D-context stand-in that tallies draw ops (node env, no DOM). */
+function recordingCtx() {
+  let ops = 0;
+  const grad = { addColorStop() {} };
+  const data: Record<string, unknown> = {
+    canvas: { width: 800, height: 500 },
+    createLinearGradient: () => grad,
+    createRadialGradient: () => grad,
+    measureText: (t: string) => ({ width: String(t).length * 6 }),
+    setLineDash() {},
+  };
+  const ctx = new Proxy(data, {
+    get(t, p: string) {
+      if (p in t) return t[p];
+      return (...args: unknown[]) => {
+        void args;
+        ops++;
+        return undefined;
+      };
+    },
+    set() {
+      return true;
+    },
+  }) as unknown as CanvasRenderingContext2D;
+  return { ctx, ops: () => ops };
+}
+
+const validLine: LineSpec = {
+  type: 'line',
+  data: [
+    { month: '2024-01', users: 10 },
+    { month: '2024-02', users: 15 },
+    { month: '2024-03', users: 20 },
+  ],
+  encoding: {
+    x: { field: 'month', type: 'temporal' },
+    y: { field: 'users' },
+  },
+};
+
+describe('draft', () => {
+  it('returns a valid spec with no patches and a summary', () => {
+    const result = draft(validLine);
+
+    expect(result.valid).toBe(true);
+    expect(result.rendered).toBe(false);
+    expect(result.patches).toEqual([]);
+    expect(result.errors).toEqual([]);
+    expect(result.summary).toBeTruthy();
+  });
+
+  it('applies safe repairs and ends valid', () => {
+    const result = draft({
+      type: 'bart',
+      data: [{ category: 'A', value: 1 }],
+      encoding: { x: { field: 'category' }, y: { field: 'value' } },
+    });
+
+    expect(result.valid).toBe(true);
+    expect((result.spec as ChartSpec).type).toBe('bar');
+    expect(result.patches).toEqual([{ op: 'replace', path: '/type', value: 'bar' }]);
+    expect(result.errors).toEqual([]);
+  });
+
+  it('returns unrepairable structural errors and does not render', () => {
+    const explodingTarget = {
+      get marks(): CanvasRenderingContext2D {
+        throw new Error('render attempted');
+      },
+      width: 640,
+      height: 400,
+    };
+    const result = draft(
+      { type: 'line', data: 'not rows', encoding: validLine.encoding },
+      { target: explodingTarget },
+    );
+
+    expect(result.valid).toBe(false);
+    expect(result.rendered).toBe(false);
+    expect(result.report).toBeUndefined();
+    expect(result.errors.map((e) => e.path)).toContain('data');
+  });
+
+  it('renders headlessly and returns a report', () => {
+    const { ctx, ops } = recordingCtx();
+    const result = draft(validLine, { target: { marks: ctx, width: 640, height: 400 } });
+
+    expect(result.valid).toBe(true);
+    expect(result.rendered).toBe(true);
+    expect(ops()).toBeGreaterThan(0);
+    expect(result.report?.type).toBe('line');
+    expect(result.report?.markCount).toBe(3);
+  });
+
+  it('keeps VERSION in sync with package.json', () => {
+    const pkg = JSON.parse(readFileSync(resolve('package.json'), 'utf8')) as { version: string };
+
+    expect(VERSION).toBe(pkg.version);
+  });
+});
+
+describe('draft — data-aware repair level', () => {
+  it('leaves a typo unfixed at the default safe level', () => {
+    const spec = {
+      type: 'bar',
+      data: [
+        { region: 'East', sales: 10 },
+        { region: 'West', sales: 14 },
+      ],
+      encoding: { x: { field: 'regoin' }, y: { field: 'sales' } },
+    };
+    const r = draft(spec);
+    expect(r.patches).toEqual([]);
+    expect(r.repairs).toEqual([]);
+  });
+
+  it("corrects a typo'd field from the spec's own data at level 'data'", () => {
+    const spec = {
+      type: 'bar',
+      data: [
+        { region: 'East', sales: 10 },
+        { region: 'West', sales: 14 },
+      ],
+      encoding: { x: { field: 'regoin' }, y: { field: 'sales' } },
+    };
+    const r = draft(spec, { repairLevel: 'data' });
+    expect(r.valid).toBe(true);
+    expect((r.spec as { encoding: { x: { field: string } } }).encoding.x.field).toBe('region');
+    // Every inferred change is explained, never silent.
+    expect(r.repairs.length).toBeGreaterThan(0);
+    for (const detail of r.repairs) expect(detail.rationale).toBeTruthy();
+  });
+});

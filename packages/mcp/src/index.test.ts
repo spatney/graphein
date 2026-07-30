@@ -7,11 +7,19 @@ describe('graphein-mcp public surface', () => {
     expect(typeof api.VERSION).toBe('string');
   });
 
-  it('re-exports the four loop handlers', () => {
+  it('re-exports the loop handlers', () => {
+    expect(typeof api.critiqueChartHandler).toBe('function');
+    expect(typeof api.listChartTypesHandler).toBe('function');
     expect(typeof api.renderChartHandler).toBe('function');
     expect(typeof api.validateChartHandler).toBe('function');
     expect(typeof api.repairChartHandler).toBe('function');
     expect(typeof api.summarizeChartHandler).toBe('function');
+  });
+
+  it('re-exports CSV/TSV helpers', () => {
+    expect(typeof api.parseTabularText).toBe('function');
+    expect(typeof api.parseInlineData).toBe('function');
+    expect(typeof api.TabularParseError).toBe('function');
   });
 
   it('re-exports the resource registry helpers', () => {

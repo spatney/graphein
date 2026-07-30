@@ -4,6 +4,7 @@ import { validateSpec } from '../spec/validate';
 import type { ChartSpec, WaterfallSpec } from '../spec/types';
 import { resolveTheme } from '../theme';
 import type { Surface } from '../render/surface';
+import { boxesOverlap, LabelLedger } from '../render/labelLedger';
 import { buildWaterfallModel } from '../runtime/waterfall';
 import { drawWaterfall } from './waterfall';
 
@@ -171,6 +172,7 @@ describe('drawWaterfall — smoke', () => {
       overlay: document.createElement('div'),
       width: 640,
       height: 400,
+      labels: new LabelLedger(),
     } as unknown as Surface;
     return { surface, calls, alphas };
   };
@@ -216,5 +218,29 @@ describe('drawWaterfall — smoke', () => {
 
     expect(alphas).toContain(0.3);
     expect(alphas).toContain(1);
+  });
+
+  it('keeps dense value labels within the canvas and drops colliding labels', () => {
+    const { surface } = makeSurface();
+    drawWaterfall(
+      surface,
+      wfSpec({
+        data: Array.from({ length: 24 }, (_v, i) => ({ stage: `Stage ${i}`, delta: i % 2 === 0 ? 20 : -18 })),
+      }),
+      resolveTheme('light'),
+      { width: 640, height: 400 },
+    );
+    const labels = surface.labels.records.filter((r) => r.role === 'data-label');
+    for (const label of labels) {
+      expect(label.box.x).toBeGreaterThanOrEqual(-1);
+      expect(label.box.y).toBeGreaterThanOrEqual(-1);
+      expect(label.box.x + label.box.width).toBeLessThanOrEqual(641);
+      expect(label.box.y + label.box.height).toBeLessThanOrEqual(401);
+    }
+    for (let i = 0; i < labels.length; i += 1) {
+      for (let j = i + 1; j < labels.length; j += 1) {
+        expect(boxesOverlap(labels[i].box, labels[j].box, 2)).toBe(false);
+      }
+    }
   });
 });

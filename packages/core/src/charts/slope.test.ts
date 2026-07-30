@@ -4,6 +4,7 @@ import { validateSpec } from '../spec/validate';
 import type { ChartSpec, SlopeSpec } from '../spec/types';
 import { resolveTheme } from '../theme';
 import type { Surface } from '../render/surface';
+import { boxesOverlap, LabelLedger } from '../render/labelLedger';
 import { buildSlopeModel } from '../runtime/slope';
 import { drawSlope } from './slope';
 
@@ -121,6 +122,7 @@ describe('drawSlope — smoke', () => {
       overlay: document.createElement('div'),
       width,
       height,
+      labels: new LabelLedger(),
     } as unknown as Surface;
     return { surface, calls, alphas, lineWidths, arcRadii };
   };
@@ -161,5 +163,27 @@ describe('drawSlope — smoke', () => {
 
     expect(Math.max(...large.lineWidths)).toBeGreaterThan(Math.max(...tiny.lineWidths));
     expect(Math.max(...large.arcRadii)).toBeGreaterThan(Math.max(...tiny.arcRadii));
+  });
+
+  it('stacks crowded direct labels inside the canvas without overlap', () => {
+    const crowded = Array.from({ length: 12 }, (_v, i) => [
+      { year: 'Before', team: `Team ${i}`, wins: 50 + (i % 2) },
+      { year: 'After', team: `Team ${i}`, wins: 50 + (i % 2) },
+    ]).flat();
+    const { surface } = makeSurface(260, 180);
+    drawSlope(surface, slopeSpec({ data: crowded }), resolveTheme('light'), { width: 260, height: 180 });
+    const labels = surface.labels.records.filter((r) => r.role === 'data-label');
+
+    for (const label of labels) {
+      expect(label.box.x).toBeGreaterThanOrEqual(-1);
+      expect(label.box.y).toBeGreaterThanOrEqual(-1);
+      expect(label.box.x + label.box.width).toBeLessThanOrEqual(261);
+      expect(label.box.y + label.box.height).toBeLessThanOrEqual(181);
+    }
+    for (let i = 0; i < labels.length; i += 1) {
+      for (let j = i + 1; j < labels.length; j += 1) {
+        expect(boxesOverlap(labels[i].box, labels[j].box, 2)).toBe(false);
+      }
+    }
   });
 });

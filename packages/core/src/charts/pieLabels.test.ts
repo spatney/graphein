@@ -83,6 +83,12 @@ describe('planPieLabels', () => {
     for (const o of plan.outside) {
       expect(o.y).toBeGreaterThanOrEqual(opt.area.y);
       expect(o.y).toBeLessThanOrEqual(opt.area.y + opt.area.height);
+      expect(o.maxWidth).toBeGreaterThan(0);
+      if (o.align === 'left') {
+        expect(o.x + o.maxWidth).toBeLessThanOrEqual(opt.area.x + opt.area.width);
+      } else {
+        expect(o.x - o.maxWidth).toBeGreaterThanOrEqual(opt.area.x);
+      }
     }
   });
 
@@ -121,5 +127,29 @@ describe('planPieLabels', () => {
   it('honours the content selector', () => {
     const plan = planPieLabels(baseOptions({ placement: 'outside', content: 'category' }));
     expect(plan.outside.every((o) => /^S\d$/.test(o.text))).toBe(true);
+  });
+
+  it('drops least-significant callouts when a side cannot fit every row', () => {
+    const opt = baseOptions({
+      slices: inputs(Array.from({ length: 24 }, () => 1 / 24)),
+      placement: 'outside',
+      area: { x: 0, y: 0, width: 220, height: 96 },
+      cx: 110,
+      cy: 48,
+      outerR: 42,
+      lineHeight: 16,
+      minShare: 0,
+    });
+    const plan = planPieLabels(opt);
+    expect(plan.outside.length).toBeLessThan(24);
+    for (const side of ['left', 'right'] as const) {
+      const ys = plan.outside
+        .filter((o) => o.side === side)
+        .map((o) => o.y)
+        .sort((a, b) => a - b);
+      for (let i = 1; i < ys.length; i += 1) {
+        expect(ys[i] - ys[i - 1]).toBeGreaterThanOrEqual(opt.lineHeight - 1e-6);
+      }
+    }
   });
 });

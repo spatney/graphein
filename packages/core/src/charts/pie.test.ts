@@ -4,6 +4,7 @@ import { render } from '../runtime/render';
 import { validateSpec } from '../spec/validate';
 import type { ChartSpec, PieSpec } from '../spec/types';
 import type { Surface } from '../render/surface';
+import { boxesOverlap, LabelLedger } from '../render/labelLedger';
 import { resolveTheme } from '../theme';
 import { drawPie } from './pie';
 
@@ -172,6 +173,43 @@ describe('drawPie', () => {
     );
 
     expect(surface.overlay.textContent).toContain('No positive values');
+  });
+
+  it('keeps many outside callouts budgeted inside the canvas without collisions', () => {
+    const { ctx } = fakeContext();
+    const labels = new LabelLedger();
+    const surface = {
+      ...makeSurface(ctx),
+      labels,
+      width: 240,
+      height: 160,
+    } as unknown as Surface;
+
+    drawPie(
+      surface,
+      pieSpec({
+        data: Array.from({ length: 28 }, (_, i) => ({ category: i % 7 === 0 ? `S${i}` : `Long slice label ${i}`, value: 1 })),
+        labels: { placement: 'outside', minShare: 0, content: 'category-percent' },
+        legend: false,
+      }),
+      resolveTheme('light'),
+      { width: 240, height: 160 },
+    );
+
+    const records = labels.byRole('data-label');
+    expect(records.length).toBeGreaterThan(0);
+    expect(records.length).toBeLessThan(28);
+    for (const record of records) {
+      expect(record.box.x).toBeGreaterThanOrEqual(-1e-6);
+      expect(record.box.x + record.box.width).toBeLessThanOrEqual(240 + 1e-6);
+      expect(record.box.y).toBeGreaterThanOrEqual(-1e-6);
+      expect(record.box.y + record.box.height).toBeLessThanOrEqual(160 + 1e-6);
+    }
+    for (let i = 1; i < records.length; i += 1) {
+      for (let j = 0; j < i; j += 1) {
+        expect(boxesOverlap(records[i].box, records[j].box, 1)).toBe(false);
+      }
+    }
   });
 });
 

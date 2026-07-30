@@ -15,6 +15,7 @@ import {
   paintLegendSwatch,
   legendSwatchWidth,
 } from '../render/overlayText';
+import { fitLabel, labelBox, recordLabel, type LabelRole } from '../render/labelLedger';
 import { crisp } from '../util/math';
 import { TICK_SIZE, type Frame, type PositionedLegendItem } from '../layout';
 import type { CartesianModel } from '../runtime/cartesian';
@@ -33,22 +34,52 @@ interface TextOptions {
   transform?: string;
   transformOrigin?: string;
   whiteSpace?: 'nowrap' | 'normal';
+  /**
+   * Width the text must fit into, when that differs from the layout box `width`
+   * (rotated tick labels have no box but still have a band to stay inside).
+   * Text wider than the effective budget is ellipsized rather than overflowing.
+   */
+  maxWidth?: number;
+  /** Classification recorded in the label ledger for diagnostics. */
+  role?: LabelRole;
+  axis?: 'x' | 'y';
 }
 
 function addText(surface: Surface, font: string, o: TextOptions): void {
+  const budget = o.maxWidth ?? o.width;
+  const fitted = fitLabel(o.text, budget, font);
+  const geom = {
+    left: o.left ?? 0,
+    top: o.top ?? 0,
+    width: o.width,
+    text: fitted.text,
+    color: o.color,
+    size: o.size,
+    align: o.align,
+    transform: o.transform,
+  };
+  const { box, angle } = labelBox(geom, font);
+  recordLabel(surface.labels, {
+    role: o.role ?? 'other',
+    text: fitted.text,
+    fullText: o.text,
+    truncated: fitted.truncated,
+    box,
+    angle,
+    size: o.size,
+    budget,
+    axis: o.axis,
+  });
+
   if (surface.headless) {
-    paintCanvasText(
-      surface.marks.ctx,
-      overlayTextToCanvasCmd(
-        { left: o.left ?? 0, top: o.top ?? 0, width: o.width, text: o.text, color: o.color, size: o.size, align: o.align, transform: o.transform },
-        font,
-      ),
-    );
+    paintCanvasText(surface.marks.ctx, overlayTextToCanvasCmd(geom, font));
     return;
   }
   const overlay = surface.overlay;
   const el = document.createElement('div');
-  el.textContent = o.text;
+  el.textContent = fitted.text;
+  // Keep the untruncated string reachable on hover and to assistive tech.
+  if (fitted.truncated) el.title = o.text;
   el.style.position = 'absolute';
   el.style.font = font;
   el.style.fontSize = `${o.size}px`;
@@ -251,6 +282,28 @@ function thinXTicks(model: CartesianModel, avgCharPx: number): typeof model.xTic
   return ticks.filter((_, i) => i % stride === 0);
 }
 
+/**
+ * Thin gutter (left-axis) tick labels that would overlap vertically.
+ *
+ * Unlike the x axis — where label widths vary and a measured sweep decides what
+ * to drop — gutter ticks are evenly spaced and all one line tall, so a stride
+ * yields a readable, regularly-spaced subset. The final tick is re-added when
+ * there is room, so the axis still shows the top of its range.
+ */
+function thinGutterTicks<T extends { pos: number }>(ticks: T[], fontSize: number): T[] {
+  if (ticks.length <= 2) return ticks;
+  const minGap = fontSize * 1.35;
+  const span = Math.abs(ticks[ticks.length - 1].pos - ticks[0].pos);
+  const gap = span / (ticks.length - 1);
+  if (gap >= minGap) return ticks;
+  const stride = Math.ceil(minGap / Math.max(gap, 1e-6));
+  const kept = ticks.filter((_, i) => i % stride === 0);
+  const last = ticks[ticks.length - 1];
+  const tail = kept[kept.length - 1];
+  if (tail !== last && Math.abs(last.pos - tail.pos) >= minGap) kept.push(last);
+  return kept;
+}
+
 interface PlacedLabel {
   text: string;
   pos: number;
@@ -351,7 +404,7 @@ export function drawOverlay(surface: Surface, model: CartesianModel): void {
     : model.spec.axes?.y?.labels !== false;
   if (gutterLabelsOn) {
     const gutterRight = plot.x - TICK_SIZE - 4;
-    for (const t of gutterTicks) {
+    for (const t of thinGutterTicks(gutterTicks, f.size.small)) {
       addText(surface, smallFont, {
         left: 0,
         top: t.pos,
@@ -361,6 +414,8 @@ export function drawOverlay(surface: Surface, model: CartesianModel): void {
         size: f.size.small,
         align: 'right',
         transform: 'translateY(-50%)',
+        role: 'axis-label',
+        axis: horizontal ? 'x' : 'y',
       });
     }
   }
@@ -383,6 +438,9 @@ export function drawOverlay(surface: Surface, model: CartesianModel): void {
           color: tokens.color.textMuted,
           size: f.size.small,
           transform: p.transform,
+          maxWidth: frame.xLabelMaxWidth,
+          role: 'axis-label',
+          axis: 'y',
         });
       }
     } else {
@@ -397,6 +455,9 @@ export function drawOverlay(surface: Surface, model: CartesianModel): void {
           align: rotated ? 'right' : undefined,
           transform: p.transform,
           transformOrigin: rotated ? '100% 0%' : undefined,
+          maxWidth: frame.xLabelMaxWidth,
+          role: 'axis-label',
+          axis: 'x',
         });
       }
     }
@@ -426,6 +487,9 @@ function drawAxisTitles(surface: Surface, model: CartesianModel): void {
         size: f.size.base,
         weight: f.weight.medium,
         transform: 'translateX(-50%)',
+        maxWidth: plot.width,
+        role: 'axis-title',
+        axis: 'y',
       });
     }
     if (xTitle) {
@@ -437,6 +501,9 @@ function drawAxisTitles(surface: Surface, model: CartesianModel): void {
         size: f.size.base,
         weight: f.weight.medium,
         transform: 'translate(-50%, -50%) rotate(-90deg)',
+        maxWidth: plot.height,
+        role: 'axis-title',
+        axis: 'x',
       });
     }
     return;
@@ -451,6 +518,9 @@ function drawAxisTitles(surface: Surface, model: CartesianModel): void {
       size: f.size.base,
       weight: f.weight.medium,
       transform: 'translateX(-50%)',
+      maxWidth: plot.width,
+      role: 'axis-title',
+      axis: 'x',
     });
   }
   if (yTitle) {
@@ -462,6 +532,9 @@ function drawAxisTitles(surface: Surface, model: CartesianModel): void {
       size: f.size.base,
       weight: f.weight.medium,
       transform: 'translate(-50%, -50%) rotate(-90deg)',
+      maxWidth: plot.height,
+      role: 'axis-title',
+      axis: 'y',
     });
   }
 }
@@ -486,6 +559,7 @@ export function drawTitle(
     size: f.size.title,
     weight: f.weight.bold,
     align,
+    role: 'title',
   });
   if (frame.subtitleRect && title.subtitle) {
     addText(surface, fontString(f.size.small, f.family, f.weight.normal), {
@@ -496,6 +570,7 @@ export function drawTitle(
       color: tokens.color.textMuted,
       size: f.size.small,
       align,
+      role: 'subtitle',
     });
   }
 }
@@ -506,23 +581,59 @@ export function drawLegend(
   model: CartesianModel,
 ): void {
   const f = model.tokens.font;
+  const frame = model.frame;
   const legendFont = fontString(f.size.small, f.family, f.weight.normal);
+  const swatch = 11;
+  const budget = frame.legendLabelMaxWidth;
+  const record = (text: string, full: string, truncated: boolean, x: number, midY: number): void => {
+    recordLabel(surface.labels, {
+      role: 'legend',
+      text,
+      fullText: full,
+      truncated,
+      box: {
+        x,
+        y: midY - f.size.small * 0.6,
+        width: measureText(text, legendFont).width,
+        height: f.size.small * 1.2,
+      },
+      angle: 0,
+      size: f.size.small,
+      budget,
+    });
+  };
+  const overflowText = frame.legendOverflow > 0 ? `+${frame.legendOverflow} more` : null;
 
   if (surface.headless) {
     const ctx = surface.marks.ctx;
-    const swatch = 11;
     for (const item of items) {
       const midY = item.y + swatch / 2;
+      const textX = item.x + legendSwatchWidth(item.symbol, swatch) + 6;
+      const fitted = fitLabel(item.label, budget, legendFont);
       paintLegendSwatch(ctx, item.x, midY, item.symbol, item.color, swatch);
       paintCanvasText(ctx, {
-        x: item.x + legendSwatchWidth(item.symbol, swatch) + 6,
+        x: textX,
         y: midY,
-        text: item.label,
+        text: fitted.text,
         font: legendFont,
         color: model.tokens.color.text,
         size: f.size.small,
         baseline: 'middle',
       });
+      record(fitted.text, item.label, fitted.truncated, textX, midY);
+    }
+    if (overflowText && frame.legendOverflowRect) {
+      const r = frame.legendOverflowRect;
+      paintCanvasText(ctx, {
+        x: r.x,
+        y: r.y + r.height / 2,
+        text: overflowText,
+        font: legendFont,
+        color: model.tokens.color.textMuted,
+        size: f.size.small,
+        baseline: 'middle',
+      });
+      record(overflowText, overflowText, false, r.x, r.y + r.height / 2);
     }
     return;
   }
@@ -538,33 +649,58 @@ export function drawLegend(
     row.style.gap = '6px';
     row.style.pointerEvents = 'none';
 
-    const swatch = document.createElement('span');
-    const size = 11;
-    swatch.style.flex = '0 0 auto';
-    swatch.style.background = item.color;
+    const swatchEl = document.createElement('span');
+    const size = swatch;
+    swatchEl.style.flex = '0 0 auto';
+    swatchEl.style.background = item.color;
     if (item.symbol === 'circle') {
-      swatch.style.width = `${size}px`;
-      swatch.style.height = `${size}px`;
-      swatch.style.borderRadius = '50%';
+      swatchEl.style.width = `${size}px`;
+      swatchEl.style.height = `${size}px`;
+      swatchEl.style.borderRadius = '50%';
     } else if (item.symbol === 'line') {
-      swatch.style.width = `${size + 3}px`;
-      swatch.style.height = '3px';
-      swatch.style.borderRadius = '2px';
+      swatchEl.style.width = `${size + 3}px`;
+      swatchEl.style.height = '3px';
+      swatchEl.style.borderRadius = '2px';
     } else {
-      swatch.style.width = `${size}px`;
-      swatch.style.height = `${size}px`;
-      swatch.style.borderRadius = '2px';
+      swatchEl.style.width = `${size}px`;
+      swatchEl.style.height = `${size}px`;
+      swatchEl.style.borderRadius = '2px';
     }
 
     const label = document.createElement('span');
-    label.textContent = item.label;
+    const fitted = fitLabel(item.label, budget, legendFont);
+    label.textContent = fitted.text;
+    if (fitted.truncated) label.title = item.label;
     label.style.font = legendFont;
     label.style.fontSize = `${f.size.small}px`;
     label.style.color = model.tokens.color.text;
     label.style.whiteSpace = 'nowrap';
 
-    row.appendChild(swatch);
+    row.appendChild(swatchEl);
     row.appendChild(label);
     overlay.appendChild(row);
+    record(
+      fitted.text,
+      item.label,
+      fitted.truncated,
+      item.x + legendSwatchWidth(item.symbol, swatch) + 6,
+      item.y + swatch / 2,
+    );
+  }
+
+  if (overflowText && frame.legendOverflowRect) {
+    const r = frame.legendOverflowRect;
+    const chip = document.createElement('div');
+    chip.textContent = overflowText;
+    chip.style.position = 'absolute';
+    chip.style.left = `${r.x}px`;
+    chip.style.top = `${r.y}px`;
+    chip.style.font = legendFont;
+    chip.style.fontSize = `${f.size.small}px`;
+    chip.style.color = model.tokens.color.textMuted;
+    chip.style.whiteSpace = 'nowrap';
+    chip.style.pointerEvents = 'none';
+    overlay.appendChild(chip);
+    record(overflowText, overflowText, false, r.x, r.y + r.height / 2);
   }
 }

@@ -7,7 +7,8 @@
  * for derived ramps and contrast.
  */
 
-import { categorical } from '../color/palettes';
+import { parseColor } from '../color/parse';
+import { adaptPaletteForDarkBackground, categorical } from '../color/palettes';
 
 export interface ThemeColors {
   /** Page/plot background. */
@@ -50,8 +51,27 @@ export interface ThemeTokens {
   stroke: { thin: number; base: number; thick: number };
 }
 
-/** A vibrant, accessible categorical palette that reads well on light and dark. */
-const PALETTE = categorical('graphein');
+/** Non-fatal theme resolution warning. */
+export interface ThemeWarning {
+  /** Dot path to the invalid override token. */
+  path: string;
+  /** Human-readable warning. */
+  message: string;
+}
+
+/** Theme resolution result with non-fatal warnings. */
+export interface ResolvedTheme {
+  /** Concrete theme tokens after applying valid overrides. */
+  tokens: ThemeTokens;
+  /** Non-fatal warnings for ignored invalid overrides. */
+  warnings: ThemeWarning[];
+}
+
+/** A vibrant, accessible categorical palette tuned for the light theme. */
+const LIGHT_PALETTE = categorical('graphein');
+
+/** A hue-matched categorical palette retuned for the dark theme background. */
+const DARK_PALETTE = adaptPaletteForDarkBackground(LIGHT_PALETTE, '#0b1220');
 
 const FONT_FAMILY =
   'Inter, ui-sans-serif, system-ui, -apple-system, "Segoe UI", Roboto, Helvetica, Arial, sans-serif';
@@ -79,7 +99,7 @@ export const lightTheme: ThemeTokens = {
     grid: '#eef2f6',
     border: '#e2e8f0',
     accent: '#0d9488',
-    palette: PALETTE,
+    palette: LIGHT_PALETTE,
     positive: '#16a34a',
     negative: '#dc2626',
   },
@@ -98,7 +118,7 @@ export const darkTheme: ThemeTokens = {
     grid: '#1c2740',
     border: '#1e293b',
     accent: '#2dd4bf',
-    palette: PALETTE,
+    palette: DARK_PALETTE,
     positive: '#22c55e',
     negative: '#f87171',
   },
@@ -113,6 +133,19 @@ export const themes: Record<string, ThemeTokens> = {
 function isPlainObject(v: unknown): v is Record<string, unknown> {
   return typeof v === 'object' && v !== null && !Array.isArray(v);
 }
+
+const COLOR_FIELDS: (keyof Omit<ThemeColors, 'palette'>)[] = [
+  'background',
+  'surface',
+  'text',
+  'textMuted',
+  'axis',
+  'grid',
+  'border',
+  'accent',
+  'positive',
+  'negative',
+];
 
 /** Deep-merge a partial override onto a base token set (arrays replace). */
 function deepMerge<T>(base: T, override: unknown): T {
@@ -132,16 +165,72 @@ function deepMerge<T>(base: T, override: unknown): T {
 
 export type ThemeInput = string | (Partial<ThemeTokens> & { base?: string });
 
+function addInvalidColorWarning(warnings: ThemeWarning[], path: string): void {
+  warnings.push({ path, message: `Invalid color token at ${path}; using the base theme value.` });
+}
+
+function fallbackPaletteColor(base: ThemeTokens, index: number): string {
+  return base.color.palette[index] ?? base.color.palette[index % base.color.palette.length] ?? '#000000';
+}
+
+function sanitizeThemeOverride(
+  base: ThemeTokens,
+  override: Record<string, unknown>,
+  warnings: ThemeWarning[],
+): Record<string, unknown> {
+  const sanitized: Record<string, unknown> = { ...override };
+  if (!('color' in override)) return sanitized;
+  const color = override.color;
+  if (!isPlainObject(color)) {
+    addInvalidColorWarning(warnings, 'color');
+    sanitized.color = base.color;
+    return sanitized;
+  }
+  const colorOut: Record<string, unknown> = { ...color };
+  for (const key of COLOR_FIELDS) {
+    if (!(key in color)) continue;
+    const value = color[key];
+    if (typeof value === 'string' && parseColor(value)) continue;
+    addInvalidColorWarning(warnings, `color.${key}`);
+    colorOut[key] = base.color[key];
+  }
+  if ('palette' in color) {
+    const palette = color.palette;
+    if (Array.isArray(palette)) {
+      colorOut.palette = palette.map((value, index) => {
+        if (typeof value === 'string' && parseColor(value)) return value;
+        addInvalidColorWarning(warnings, `color.palette.${index}`);
+        return fallbackPaletteColor(base, index);
+      });
+    } else {
+      addInvalidColorWarning(warnings, 'color.palette');
+      colorOut.palette = base.color.palette;
+    }
+  }
+  sanitized.color = colorOut;
+  return sanitized;
+}
+
 /**
  * Resolve a theme reference into concrete tokens.
  * - a name ('light' | 'dark') selects a built-in theme
  * - an object deep-merges onto a base theme (override.base or override.dark picks it)
  */
 export function resolveTheme(theme?: ThemeInput): ThemeTokens {
-  if (theme == null) return lightTheme;
-  if (typeof theme === 'string') return themes[theme] ?? lightTheme;
+  return resolveThemeChecked(theme).tokens;
+}
+
+/**
+ * Resolve a theme reference into concrete tokens plus non-fatal warnings for
+ * invalid color overrides that fell back to the selected base theme.
+ */
+export function resolveThemeChecked(theme?: ThemeInput): ResolvedTheme {
+  if (theme == null) return { tokens: lightTheme, warnings: [] };
+  if (typeof theme === 'string') return { tokens: themes[theme] ?? lightTheme, warnings: [] };
   const baseName = theme.base ?? (theme.dark ? 'dark' : 'light');
   const base = themes[baseName] ?? lightTheme;
   const { base: _ignored, ...override } = theme;
-  return deepMerge(base, override);
+  const warnings: ThemeWarning[] = [];
+  const sanitized = sanitizeThemeOverride(base, override, warnings);
+  return { tokens: deepMerge(base, sanitized), warnings };
 }

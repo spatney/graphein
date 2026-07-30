@@ -20,6 +20,7 @@ export const NAV: NavSection[] = [
       { label: 'Overview', to: '/' },
       { label: 'Learn Track', to: '/learn' },
       { label: 'Visual Playground', to: '/playground' },
+      { label: 'Agent APIs', to: '/agent-apis' },
     ],
   },
   { id: 'charts', title: 'Chart Catalog', kind: 'charts' },

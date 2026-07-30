@@ -69,6 +69,12 @@ export interface FrameInput {
   y2Axis?: AxisInput;
 }
 
+/** Resolved chrome density, derived only from the available layout size. */
+export type FrameDensity = 'comfortable' | 'compact';
+
+/** Chrome rungs removed to keep a viable mark area in very small containers. */
+export type DroppedChrome = 'subtitle' | 'axis-titles' | 'legend' | 'title';
+
 export interface Frame {
   width: number;
   height: number;
@@ -83,6 +89,34 @@ export interface Frame {
   legendPosition?: LegendPosition;
   /** Resolved x tick-label rotation in degrees (0 = horizontal). */
   xLabelAngle: number;
+  /**
+   * Pixel budget one x tick label may occupy along its own text direction.
+   * Rotated labels are capped so long names can't swallow the plot; renderers
+   * ellipsize to this rather than overflowing the reserved band.
+   */
+  xLabelMaxWidth: number;
+  /** Pixel budget for a left-gutter tick label, capped so one outlier value
+   * can't consume the plot. Renderers ellipsize to it. */
+  yLabelMaxWidth: number;
+  /** Legend items that did not fit and were dropped from {@link legendItems}. */
+  legendOverflow: number;
+  /** Where to draw the "+N more" chip, when {@link legendOverflow} is non-zero. */
+  legendOverflowRect?: Rect;
+  /** Pixel budget for a legend label, capped so long series names can't consume
+   * the plot. Renderers ellipsize to it. */
+  legendLabelMaxWidth: number;
+  /**
+   * Layout density derived from the available plot budget. `comfortable` is the
+   * normal chrome used at dashboard/card sizes; `compact` marks small containers
+   * so renderers can switch to their compact font/spacing ramp. It is never
+   * spec-controlled.
+   */
+  density: FrameDensity;
+  /**
+   * Chrome rungs omitted, in priority order, so the mark area remains viable.
+   * Dropped regions are not reserved in the frame.
+   */
+  dropped: DroppedChrome[];
 }
 
 export const TICK_SIZE = 6;
@@ -97,19 +131,66 @@ export const TICK_SIZE = 6;
 export const NO_PADDING: Insets = { top: 0, right: 0, bottom: 0, left: 0 };
 const AXIS_LABEL_GAP = 6;
 const AXIS_TITLE_GAP = 4;
+/** A left gutter may never claim more than this share of the frame's width. */
+const MAX_Y_GUTTER_FRACTION = 0.35;
+/** Rotated x labels may never claim more than this share of the frame's height. */
+const MAX_X_BAND_FRACTION = 0.4;
+/** A vertical legend may never claim more than this share of the frame's width. */
+const MAX_LEGEND_WIDTH_FRACTION = 0.3;
 const LEGEND_SWATCH = 11;
 const LEGEND_SWATCH_GAP = 6;
 const LEGEND_ITEM_GAP = 16;
 const LEGEND_ROW_GAP = 6;
 const LEGEND_PAD = 4;
+/** A plot must keep at least this many pixels on each side to render marks. */
+export const MIN_VIABLE_PLOT_SIZE = 24;
+const COMPACT_PLOT_WIDTH = 300;
+const COMPACT_PLOT_HEIGHT = 180;
 
 const lineHeight = (size: number): number => Math.round(size * 1.35);
 
+interface LayoutMetrics {
+  axisLabelGap: number;
+  axisTitleGap: number;
+  tickSize: number;
+  legendSwatch: number;
+  legendSwatchGap: number;
+  legendItemGap: number;
+  legendRowGap: number;
+  legendPad: number;
+  titleGap: number;
+}
+
+function metricsForDensity(density: FrameDensity, font: ThemeFont): LayoutMetrics {
+  void density;
+  return {
+    axisLabelGap: AXIS_LABEL_GAP,
+    axisTitleGap: AXIS_TITLE_GAP,
+    tickSize: TICK_SIZE,
+    legendSwatch: LEGEND_SWATCH,
+    legendSwatchGap: LEGEND_SWATCH_GAP,
+    legendItemGap: LEGEND_ITEM_GAP,
+    legendRowGap: LEGEND_ROW_GAP,
+    legendPad: LEGEND_PAD,
+    titleGap: font.size.base,
+  };
+}
+
+function fontForDensity(font: ThemeFont, density: FrameDensity): ThemeFont {
+  void density;
+  return font;
+}
+
 /**
  * Resolve the x tick-label rotation. An explicit `labelAngle` wins; otherwise
- * categorical (non-edge-anchored) labels rotate to 45° when there isn't room to
- * lay them flat, so every category stays visible rather than being thinned out.
- * Edge-anchored (linear/time) axes never auto-rotate.
+ * categorical (non-edge-anchored) labels rotate just far enough to stay legible:
+ * flat while they fit, 45° when they don't, and 90° when even 45° would let
+ * adjacent labels collide. Every category stays visible rather than being
+ * thinned out. Edge-anchored (linear/time) axes never auto-rotate.
+ *
+ * The 45°/90° choice is geometric: rotating by θ separates adjacent baselines by
+ * `slot · sin θ`, so the smallest usable angle is the one where that clears a
+ * line height.
  */
 function resolveXLabelAngle(axis: AxisInput, available: number, font: ThemeFont): number {
   if (axis.labelAngle != null) return Math.max(0, Math.min(90, axis.labelAngle));
@@ -117,19 +198,27 @@ function resolveXLabelAngle(axis: AxisInput, available: number, font: ThemeFont)
   if (axis.edgeAnchored || labels.length < 2 || available <= 0) return 0;
   const wfont = fontString(font.size.small, font.family, font.weight.normal);
   const widest = Math.max(...labels.map((l) => measureText(l, wfont).width));
-  const needed = widest + 10; // breathing room between flat labels
-  return available / labels.length >= needed ? 0 : 45;
+  const slot = available / labels.length;
+  if (slot >= widest + 10) return 0; // breathing room between flat labels
+  // Rotating by θ separates adjacent labels' text bands by `slot · sin θ`. The
+  // band is about one font size tall (the glyphs, not the full line box), so
+  // 45° suffices until the slot gets too tight — then go fully vertical.
+  return slot * Math.SQRT1_2 >= font.size.small ? 45 : 90;
 }
 
-function legendItemWidth(label: string, font: ThemeFont): number {
+function legendItemWidth(label: string, font: ThemeFont, m: LayoutMetrics): number {
   const w = measureText(label, fontString(font.size.small, font.family, font.weight.normal)).width;
-  return LEGEND_SWATCH + LEGEND_SWATCH_GAP + Math.ceil(w);
+  return m.legendSwatch + m.legendSwatchGap + Math.ceil(w);
 }
 
 interface LegendBlock {
   width: number;
   height: number;
   items: PositionedLegendItem[];
+  /** Items that did not fit and are represented by the overflow chip. */
+  overflow: number;
+  /** Block-local rect for the "+N more" chip, when one is needed. */
+  overflowRow?: Rect;
 }
 
 /** Lay out legend items within a max width/height, returning size + positions. */
@@ -137,10 +226,11 @@ function layoutLegend(
   items: LegendItem[],
   position: LegendPosition,
   font: ThemeFont,
+  m: LayoutMetrics,
   maxWidth: number,
   maxHeight: number,
 ): LegendBlock {
-  const rowH = Math.max(LEGEND_SWATCH, lineHeight(font.size.small));
+  const rowH = Math.max(m.legendSwatch, lineHeight(font.size.small));
   const horizontal = position === 'top' || position === 'bottom';
 
   if (horizontal) {
@@ -148,48 +238,73 @@ function layoutLegend(
     let x = 0;
     let row = 0;
     for (const item of items) {
-      const w = legendItemWidth(item.label, font);
+      const w = legendItemWidth(item.label, font, m);
       if (x > 0 && x + w > maxWidth) {
         row++;
         rows[row] = [];
         x = 0;
       }
-      rows[row].push({ ...item, x, y: row * (rowH + LEGEND_ROW_GAP), width: w });
-      x += w + LEGEND_ITEM_GAP;
+      rows[row].push({ ...item, x, y: row * (rowH + m.legendRowGap), width: w });
+      x += w + m.legendItemGap;
     }
     const widest = Math.max(
       0,
-      ...rows.map((r) => r.reduce((acc, it) => acc + it.width + LEGEND_ITEM_GAP, -LEGEND_ITEM_GAP)),
+      ...rows.map((r) => r.reduce((acc, it) => acc + it.width + m.legendItemGap, -m.legendItemGap)),
     );
-    const height = rows.length * rowH + (rows.length - 1) * LEGEND_ROW_GAP;
+    const height = rows.length * rowH + (rows.length - 1) * m.legendRowGap;
     // Center each row horizontally within the block.
     const blockWidth = Math.min(maxWidth, widest);
     const positioned: PositionedLegendItem[] = [];
     for (const r of rows) {
-      const rowWidth = r.reduce((acc, it) => acc + it.width + LEGEND_ITEM_GAP, -LEGEND_ITEM_GAP);
+      const rowWidth = r.reduce((acc, it) => acc + it.width + m.legendItemGap, -m.legendItemGap);
       const offset = Math.max(0, (blockWidth - rowWidth) / 2);
       for (const it of r) positioned.push({ ...it, x: it.x + offset });
     }
-    return { width: blockWidth, height: height + LEGEND_PAD * 2, items: positioned };
+    return { width: blockWidth, height: height + m.legendPad * 2, items: positioned, overflow: 0 };
   }
 
-  // Vertical (left/right): stack, truncate to maxHeight.
-  const maxRows = Math.max(1, Math.floor((maxHeight + LEGEND_ROW_GAP) / (rowH + LEGEND_ROW_GAP)));
-  const shown = items.slice(0, maxRows);
-  const width = Math.max(0, ...shown.map((it) => legendItemWidth(it.label, font)));
+  // Vertical (left/right): stack, truncating to the rows that fit. When items
+  // must be dropped, the final row becomes a "+N more" chip so the legend is
+  // honest about what it is not showing instead of silently hiding series.
+  const maxRows = Math.max(1, Math.floor((maxHeight + m.legendRowGap) / (rowH + m.legendRowGap)));
+  const overflowing = items.length > maxRows;
+  const shown = overflowing ? items.slice(0, Math.max(0, maxRows - 1)) : items;
+  const overflow = items.length - shown.length;
+  // Cap the column so one long series name can't consume the plot; renderers
+  // ellipsize labels to the capped width.
+  const cap = Math.max(0, maxWidth * MAX_LEGEND_WIDTH_FRACTION);
+  const natural = Math.max(0, ...shown.map((it) => legendItemWidth(it.label, font, m)));
+  const width = Math.min(natural, cap);
   const positioned = shown.map((it, i) => ({
     ...it,
     x: 0,
-    y: i * (rowH + LEGEND_ROW_GAP),
-    width: legendItemWidth(it.label, font),
+    y: i * (rowH + m.legendRowGap),
+    width: Math.min(legendItemWidth(it.label, font, m), width),
   }));
-  const height = shown.length * rowH + (shown.length - 1) * LEGEND_ROW_GAP;
-  return { width: width + LEGEND_PAD * 2, height, items: positioned };
+  const rows = shown.length + (overflow > 0 ? 1 : 0);
+  const height = Math.max(0, rows * rowH + (rows - 1) * m.legendRowGap);
+  const overflowRow =
+    overflow > 0
+      ? { x: 0, y: shown.length * (rowH + m.legendRowGap), width, height: rowH }
+      : undefined;
+  return { width: width + m.legendPad * 2, height, items: positioned, overflow, overflowRow };
 }
 
-/** Reserve space for every region and return the plot rect + positioned chrome. */
-export function computeFrame(input: FrameInput): Frame {
+function viable(plot: Rect): boolean {
+  return plot.width >= MIN_VIABLE_PLOT_SIZE && plot.height >= MIN_VIABLE_PLOT_SIZE;
+}
+
+function resolveDensity(frame: Frame): FrameDensity {
+  return frame.plot.width < COMPACT_PLOT_WIDTH || frame.plot.height < COMPACT_PLOT_HEIGHT
+    ? 'compact'
+    : 'comfortable';
+}
+
+function computeFramePass(input: FrameInput, density: FrameDensity, dropped: DroppedChrome[]): Frame {
   const { width, height, padding, font } = input;
+  const layoutFont = fontForDensity(font, density);
+  const m = metricsForDensity(density, layoutFont);
+  const drop = new Set<DroppedChrome>(dropped);
   const ox = input.originX ?? 0;
   const oy = input.originY ?? 0;
   let top = oy + padding.top;
@@ -204,60 +319,84 @@ export function computeFrame(input: FrameInput): Frame {
     originY: oy,
     plot: { x: left, y: top, width: Math.max(0, right - left), height: Math.max(0, bottom - top) },
     xLabelAngle: 0,
+    xLabelMaxWidth: Math.max(0, right - left),
+    yLabelMaxWidth: Math.max(0, right - left),
+    legendOverflow: 0,
+    legendLabelMaxWidth: Math.max(0, right - left),
+    density,
+    dropped,
   };
 
   // --- Title (top band) ---
-  if (input.title?.text) {
-    const titleH = lineHeight(font.size.title);
+  if (input.title?.text && !drop.has('title')) {
+    const titleH = lineHeight(layoutFont.size.title);
     frame.titleRect = { x: left, y: top, width: right - left, height: titleH };
     top += titleH;
-    if (input.title.subtitle) {
-      const subH = lineHeight(font.size.small);
+    if (input.title.subtitle && !drop.has('subtitle')) {
+      const subH = lineHeight(layoutFont.size.small);
       frame.subtitleRect = { x: left, y: top, width: right - left, height: subH };
       top += subH;
     }
-    top += font.size.base; // breathing room before the plot
+    top += m.titleGap; // breathing room before the plot
   }
 
   // --- Legend (one side) ---
-  if (input.legend && input.legend.items.length > 0) {
+  if (input.legend && input.legend.items.length > 0 && !drop.has('legend')) {
     const pos = input.legend.position;
     const availW = right - left;
     const availH = bottom - top;
-    const block = layoutLegend(input.legend.items, pos, font, availW, availH);
+    const block = layoutLegend(input.legend.items, pos, layoutFont, m, availW, availH);
     frame.legendPosition = pos;
+    frame.legendOverflow = block.overflow;
+    frame.legendLabelMaxWidth = Math.max(
+      0,
+      block.width - m.legendPad * 2 - m.legendSwatch - m.legendSwatchGap,
+    );
     if (pos === 'top') {
       frame.legendRect = { x: left, y: top, width: availW, height: block.height };
-      top += block.height + font.size.base;
+      top += block.height + layoutFont.size.base;
     } else if (pos === 'bottom') {
       frame.legendRect = { x: left, y: bottom - block.height, width: availW, height: block.height };
-      bottom -= block.height + font.size.base;
+      bottom -= block.height + layoutFont.size.base;
     } else if (pos === 'left') {
       frame.legendRect = { x: left, y: top, width: block.width, height: availH };
-      left += block.width + font.size.base;
+      left += block.width + layoutFont.size.base;
     } else {
       frame.legendRect = { x: right - block.width, y: top, width: block.width, height: availH };
-      right -= block.width + font.size.base;
+      right -= block.width + layoutFont.size.base;
     }
     // Offset positioned items into absolute frame coordinates.
-    const ox = frame.legendRect.x + LEGEND_PAD;
-    const oy = frame.legendRect.y + LEGEND_PAD;
+    const ox = frame.legendRect.x + m.legendPad;
+    const oy = frame.legendRect.y + m.legendPad;
     frame.legendItems = block.items.map((it) => ({ ...it, x: it.x + ox, y: it.y + oy }));
+    if (block.overflowRow) {
+      frame.legendOverflowRect = {
+        ...block.overflowRow,
+        x: block.overflowRow.x + ox,
+        y: block.overflowRow.y + oy,
+      };
+    }
   }
 
   // --- Axes (cartesian) ---
   if (input.yAxis?.show) {
     let gutter = 0;
     if (input.yAxis.labels.length) {
-      const wfont = fontString(font.size.small, font.family, font.weight.normal);
+      const wfont = fontString(layoutFont.size.small, layoutFont.family, layoutFont.weight.normal);
       const widest = Math.max(...input.yAxis.labels.map((l) => measureText(l, wfont).width));
-      gutter = Math.ceil(widest) + TICK_SIZE + AXIS_LABEL_GAP;
+      // Cap the gutter so one outlier label (a long formatted currency value)
+      // can't swallow the plot; renderers ellipsize to the capped width instead.
+      const capped = Math.min(widest, Math.max(0, (right - left) * MAX_Y_GUTTER_FRACTION));
+      frame.yLabelMaxWidth = capped;
+      gutter = Math.ceil(capped) + m.tickSize + m.axisLabelGap;
     }
-    if (input.yAxis.title) gutter += lineHeight(font.size.base) + AXIS_TITLE_GAP;
+    if (input.yAxis.title && !drop.has('axis-titles')) {
+      gutter += lineHeight(layoutFont.size.base) + m.axisTitleGap;
+    }
     left += gutter;
     // Reserve half a label line so the top/bottom tick labels (which center on
     // the plot edges) never collide with the legend above or x labels below.
-    const yHalf = Math.ceil(lineHeight(font.size.small) / 2);
+    const yHalf = Math.ceil(lineHeight(layoutFont.size.small) / 2);
     top += yHalf;
     bottom -= yHalf;
   }
@@ -265,41 +404,47 @@ export function computeFrame(input: FrameInput): Frame {
   if (input.y2Axis?.show) {
     let gutter = 0;
     if (input.y2Axis.labels.length) {
-      const wfont = fontString(font.size.small, font.family, font.weight.normal);
+      const wfont = fontString(layoutFont.size.small, layoutFont.family, layoutFont.weight.normal);
       const widest = Math.max(...input.y2Axis.labels.map((l) => measureText(l, wfont).width));
-      gutter = Math.ceil(widest) + TICK_SIZE + AXIS_LABEL_GAP;
+      gutter = Math.ceil(widest) + m.tickSize + m.axisLabelGap;
     }
-    if (input.y2Axis.title) gutter += lineHeight(font.size.base) + AXIS_TITLE_GAP;
+    if (input.y2Axis.title && !drop.has('axis-titles')) {
+      gutter += lineHeight(layoutFont.size.base) + m.axisTitleGap;
+    }
     right -= gutter;
     if (!input.yAxis?.show) {
-      const yHalf = Math.ceil(lineHeight(font.size.small) / 2);
+      const yHalf = Math.ceil(lineHeight(layoutFont.size.small) / 2);
       top += yHalf;
       bottom -= yHalf;
     }
   }
   if (input.xAxis?.show) {
-    const angle = resolveXLabelAngle(input.xAxis, right - left, font);
+    const angle = resolveXLabelAngle(input.xAxis, right - left, layoutFont);
     frame.xLabelAngle = angle;
-    const labelH = lineHeight(font.size.small);
+    const labelH = lineHeight(layoutFont.size.small);
     let labelBand = labelH;
+    frame.xLabelMaxWidth = Math.max(0, right - left);
     if (angle > 0 && input.xAxis.labels.length) {
-      const wfont = fontString(font.size.small, font.family, font.weight.normal);
+      const wfont = fontString(layoutFont.size.small, layoutFont.family, layoutFont.weight.normal);
       const widest = Math.max(...input.xAxis.labels.map((l) => measureText(l, wfont).width));
       // Cap how much vertical room rotated labels may claim so very long names
       // don't swallow the plot; the band rounds up to whole pixels.
-      const cappedW = Math.min(widest, (bottom - top) * 0.4);
+      const cappedW = Math.min(widest, (bottom - top) * MAX_X_BAND_FRACTION);
+      frame.xLabelMaxWidth = Math.max(0, cappedW);
       const rad = (angle * Math.PI) / 180;
       labelBand = Math.ceil(cappedW * Math.sin(rad) + labelH * Math.cos(rad));
     }
-    let gutter = labelBand + TICK_SIZE + AXIS_LABEL_GAP;
-    if (input.xAxis.title) gutter += lineHeight(font.size.base) + AXIS_TITLE_GAP;
+    let gutter = labelBand + m.tickSize + m.axisLabelGap;
+    if (input.xAxis.title && !drop.has('axis-titles')) {
+      gutter += lineHeight(layoutFont.size.base) + m.axisTitleGap;
+    }
     bottom -= gutter;
     // Edge-anchored x labels (linear/time) center on the first/last ticks, which
     // sit on the plot's left/right edges — reserve half of each so they don't
     // overflow (and get clipped) at narrow widths. Rotated labels anchor at the
     // tick and lean left, so they don't push the right edge.
     if (input.xAxis.edgeAnchored && angle === 0 && input.xAxis.labels.length) {
-      const wfont = fontString(font.size.small, font.family, font.weight.normal);
+      const wfont = fontString(layoutFont.size.small, layoutFont.family, layoutFont.weight.normal);
       const labels = input.xAxis.labels;
       const firstHalf = Math.ceil(measureText(labels[0], wfont).width / 2);
       const lastHalf = Math.ceil(measureText(labels[labels.length - 1], wfont).width / 2);
@@ -314,5 +459,30 @@ export function computeFrame(input: FrameInput): Frame {
     width: Math.max(0, right - left),
     height: Math.max(0, bottom - top),
   };
+  return frame;
+}
+
+/** Reserve space for every region and return the plot rect + positioned chrome. */
+export function computeFrame(input: FrameInput): Frame {
+  const comfortable = computeFramePass(input, 'comfortable', []);
+  const density = resolveDensity(comfortable);
+  const dropped: DroppedChrome[] = [];
+  let frame = density === 'comfortable' ? comfortable : computeFramePass(input, density, dropped);
+  const ladder: DroppedChrome[] = ['subtitle', 'axis-titles', 'legend', 'title'];
+
+  for (const rung of ladder) {
+    if (viable(frame.plot)) break;
+    if (
+      (rung === 'subtitle' && !input.title?.subtitle) ||
+      (rung === 'axis-titles' && !input.xAxis?.title && !input.yAxis?.title && !input.y2Axis?.title) ||
+      (rung === 'legend' && (!input.legend || input.legend.items.length === 0)) ||
+      (rung === 'title' && !input.title?.text)
+    ) {
+      continue;
+    }
+    dropped.push(rung);
+    frame = computeFramePass(input, density, [...dropped]);
+  }
+
   return frame;
 }

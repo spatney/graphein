@@ -1,4 +1,7 @@
 import type { RGBA } from '../types';
+import { contrastRatio } from './contrast';
+import { oklabToOklch, oklchToOklab, oklabToRgb, rgbToOklab } from './convert';
+import { toHex } from './format';
 import { parseColor } from './parse';
 import { interpolateOklab, type Interpolator } from './interpolate';
 
@@ -51,6 +54,35 @@ const must = (hex: string): RGBA => {
   if (!c) throw new Error(`Graphein: invalid palette color ${hex}`);
   return c;
 };
+
+function candidateWithChroma(color: RGBA, lightness: number, chroma: number): RGBA {
+  const lch = oklabToOklch(rgbToOklab(color));
+  return oklabToRgb(oklchToOklab({ L: lightness, C: chroma, h: lch.h }), color.a);
+}
+
+/**
+ * Derive a categorical palette for dark surfaces while preserving each swatch's
+ * OKLCH hue identity. Invalid colors are passed through unchanged.
+ */
+export function adaptPaletteForDarkBackground(
+  palette: readonly string[],
+  background = '#0b1220',
+  minContrast = 3,
+): string[] {
+  const bg = parseColor(background);
+  if (!bg) return [...palette];
+  return palette.map((color) => {
+    const parsed = parseColor(color);
+    if (!parsed) return color;
+    const lch = oklabToOklch(rgbToOklab(parsed));
+    const lightness = Math.max(lch.L, 0.68);
+    for (let chroma = lch.C; chroma >= 0; chroma -= 0.002) {
+      const candidate = candidateWithChroma(parsed, lightness, chroma);
+      if (contrastRatio(candidate, bg) >= minContrast) return toHex(candidate);
+    }
+    return toHex(candidateWithChroma(parsed, lightness, 0));
+  });
+}
 
 /**
  * Build a continuous ramp from ordered color stops, interpolating each segment

@@ -9,3 +9,4 @@ export * from './debug';
 export * from './inspect';
 export * from './wire';
 export * from './dashboard';
+export * from './draft';

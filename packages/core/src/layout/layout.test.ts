@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { computeFrame } from './frame';
+import { computeFrame, MIN_VIABLE_PLOT_SIZE } from './frame';
 import { lightTheme } from '../theme';
 import type { Insets } from '../types';
 
@@ -112,5 +112,158 @@ describe('layout/computeFrame', () => {
     const vert = computeFrame({ width: 800, height: 300, padding, font: lightTheme.font, xAxis: { show: true, labels, labelAngle: 90 } });
     expect(vert.xLabelAngle).toBe(90);
     expect(vert.plot.height).toBeLessThan(flat.plot.height);
+  });
+
+  it('resolves comfortable density for large frames and keeps legacy geometry unchanged', () => {
+    const f = computeFrame({
+      width: 800,
+      height: 400,
+      padding,
+      font: lightTheme.font,
+      title: { text: 'Revenue', subtitle: 'By region' },
+      legend: {
+        position: 'right',
+        items: [
+          { label: 'West', color: '#f00' },
+          { label: 'East', color: '#0f0' },
+          { label: 'North', color: '#00f' },
+        ],
+      },
+      xAxis: { show: true, labels: ['Jan', 'Feb', 'Mar'], title: 'Month' },
+      yAxis: { show: true, labels: ['0', '5,000', '10,000'], title: 'Revenue' },
+    });
+
+    expect(f.density).toBe('comfortable');
+    expect(f.dropped).toEqual([]);
+    expect({
+      plot: f.plot,
+      titleRect: f.titleRect,
+      subtitleRect: f.subtitleRect,
+      legendRect: f.legendRect,
+      legendItems: f.legendItems,
+      xLabelAngle: f.xLabelAngle,
+      xLabelMaxWidth: f.xLabelMaxWidth,
+      legendLabelMaxWidth: f.legendLabelMaxWidth,
+    }).toEqual({
+      plot: { x: 77, y: 65, width: 647, height: 272 },
+      titleRect: { x: 8, y: 8, width: 784, height: 22 },
+      subtitleRect: { x: 8, y: 30, width: 784, height: 15 },
+      legendRect: { x: 736, y: 57, width: 56, height: 335 },
+      legendItems: [
+        { label: 'West', color: '#f00', x: 740, y: 61, width: 42 },
+        { label: 'East', color: '#0f0', x: 740, y: 82, width: 42 },
+        { label: 'North', color: '#00f', x: 740, y: 103, width: 48 },
+      ],
+      xLabelAngle: 0,
+      xLabelMaxWidth: 647,
+      legendLabelMaxWidth: 31,
+    });
+    // Derived from a float text measurement, so compare with tolerance.
+    expect(f.yLabelMaxWidth).toBeCloseTo(36.3, 6);
+  });
+
+  it('resolves compact density for small frames', () => {
+    const f = computeFrame({
+      width: 240,
+      height: 160,
+      padding,
+      font: lightTheme.font,
+      xAxis: { show: true, labels: ['Jan', 'Feb', 'Mar'] },
+      yAxis: { show: true, labels: ['0', '5,000', '10,000'] },
+    });
+
+    expect(f.density).toBe('compact');
+  });
+
+  it('drops subtitle before lower-priority chrome when that restores viability', () => {
+    const f = computeFrame({
+      width: 120,
+      height: 120,
+      padding,
+      font: lightTheme.font,
+      title: { text: 'T', subtitle: 'S' },
+      xAxis: { show: true, labels: ['A', 'B', 'C'] },
+      yAxis: { show: true, labels: ['0', '10000'] },
+    });
+
+    expect(f.dropped).toEqual(['subtitle']);
+    expect(f.subtitleRect).toBeUndefined();
+    expect(f.titleRect).toBeDefined();
+    expect(f.plot.height).toBeGreaterThanOrEqual(MIN_VIABLE_PLOT_SIZE);
+  });
+
+  it('drops axis title reservations after subtitle when needed', () => {
+    const f = computeFrame({
+      width: 120,
+      height: 120,
+      padding,
+      font: lightTheme.font,
+      title: { text: 'T' },
+      xAxis: { show: true, labels: ['A', 'B', 'C'], title: 'X' },
+      yAxis: { show: true, labels: ['0', '10000'], title: 'Y' },
+    });
+
+    expect(f.dropped).toEqual(['axis-titles']);
+    expect(f.titleRect).toBeDefined();
+    expect(f.plot.height).toBeGreaterThanOrEqual(MIN_VIABLE_PLOT_SIZE);
+  });
+
+  it('drops the legend after axis titles and before title', () => {
+    const f = computeFrame({
+      width: 120,
+      height: 120,
+      padding,
+      font: lightTheme.font,
+      title: { text: 'T' },
+      legend: {
+        position: 'bottom',
+        items: Array.from({ length: 10 }, (_, i) => ({ label: `Very long series ${i}`, color: '#000' })),
+      },
+      xAxis: { show: true, labels: ['A', 'B', 'C'] },
+      yAxis: { show: true, labels: ['0', '10000'] },
+    });
+
+    expect(f.dropped).toEqual(['legend']);
+    expect(f.legendRect).toBeUndefined();
+    expect(f.legendItems).toBeUndefined();
+    expect(f.titleRect).toBeDefined();
+    expect(f.plot.height).toBeGreaterThanOrEqual(MIN_VIABLE_PLOT_SIZE);
+  });
+
+  it('drops the title last when no lower-priority chrome remains', () => {
+    const f = computeFrame({
+      width: 120,
+      height: 90,
+      padding,
+      font: lightTheme.font,
+      title: { text: 'T' },
+      xAxis: { show: true, labels: ['A', 'B', 'C'] },
+      yAxis: { show: true, labels: ['0', '10000'] },
+    });
+
+    expect(f.dropped).toEqual(['title']);
+    expect(f.titleRect).toBeUndefined();
+    expect(f.plot.height).toBeGreaterThanOrEqual(MIN_VIABLE_PLOT_SIZE);
+  });
+
+  it('keeps marks alive at 240×160 with crowded chrome', () => {
+    const f = computeFrame({
+      width: 240,
+      height: 160,
+      padding,
+      font: lightTheme.font,
+      title: { text: 'Revenue', subtitle: 'By region' },
+      legend: {
+        position: 'bottom',
+        items: Array.from({ length: 6 }, (_, i) => ({ label: `Series ${i}`, color: '#000' })),
+      },
+      xAxis: { show: true, labels: ['Jan', 'Feb', 'Mar', 'Apr'], title: 'Month' },
+      yAxis: { show: true, labels: ['0', '5,000', '10,000'], title: 'Revenue' },
+    });
+
+    expect(f.plot.width).toBeGreaterThan(0);
+    expect(f.plot.height).toBeGreaterThan(0);
+    expect(f.plot.width).toBeGreaterThanOrEqual(MIN_VIABLE_PLOT_SIZE);
+    expect(f.plot.height).toBeGreaterThanOrEqual(MIN_VIABLE_PLOT_SIZE);
   });
 });

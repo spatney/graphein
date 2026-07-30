@@ -697,6 +697,49 @@ same in the browser and headless. The full loop is **generate → `validateSpec`
 chart, move the legend, reduce categories) and re-render. See [Render
 report](./spec-reference.md#render-report) for every diagnostic code.
 
+**Text diagnostics work for every chart type.** Each renderer draws its text through
+one shared helper, which records what was actually painted and where. That ledger
+gives three checks that apply to a pie's callouts and a sankey's node names exactly as
+they do to tick labels:
+
+| code | severity | meaning |
+| --- | --- | --- |
+| `text-clipped` | `info`, or `warning` past 50% | a label was ellipsized to fit its space |
+| `label-collision` | `warning` | two labels' boxes overlap |
+| `text-occluded` | `warning` | a label extends past the canvas edge |
+
+Mild `text-clipped` is healthy — it's how the layout stays intact when a label is long.
+Treat it as a signal to widen the chart or shorten the values, not as a failure.
+
+### One call instead of five: `draft()`
+
+`draft()` runs the whole loop and returns everything at once. It needs no DOM: pass
+`target` for a headless 2D context, `container` for the browser, or neither to stop
+after validate/repair/summarize.
+
+```ts
+import { draft } from 'graphein';
+
+const { spec, valid, errors, warnings, repairs, report, summary } = draft(input, {
+  container: '#chart',
+  repairLevel: 'data',   // 'safe' (default) → validator fixes only
+});
+```
+
+At `repairLevel: 'data'` repair also uses the spec's own `data` to correct a typo'd
+`field`, scaffold a missing `encoding`, or infer a missing `type` — but only when the
+match is unambiguous. Every inferred change comes back in `repairs` with a rationale
+(`field "regoin" → "region" (nearest column)`), so you can audit what was assumed. If
+errors remain after repair, `draft()` does not render — it returns them instead.
+
+### Don't know the shape? Ask.
+
+```ts
+listChartTypes();      // every type + purpose + requiredChannels + a runnable example
+starterSpec('funnel'); // a minimal *valid* spec for one type, ready to fill in
+recommendChart(rows);  // from data alone: ranked types with rationales
+```
+
 ### Running the loop server-side (no browser)
 
 The whole critique loop runs in Node with [`@graphein/node`](https://www.npmjs.com/package/@graphein/node)

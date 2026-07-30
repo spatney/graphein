@@ -1,6 +1,7 @@
 import type { Surface } from '../render/surface';
 import type { CartesianModel } from '../runtime/cartesian';
 import type { BarSpec } from '../spec/types';
+import { fontString, ellipsize, measureText } from '../render/text';
 import { roundedRect } from '../shape';
 import { RoughPen } from '../rough';
 import { accessor, toKey, toNumber } from '../util/data';
@@ -24,6 +25,30 @@ interface StackSegment extends BarRect {
 
 function finite(value: number): boolean {
   return Number.isFinite(value);
+}
+
+function readableWithin(text: string, maxWidth: number, font: string): boolean {
+  if (maxWidth <= 0) return false;
+  if (measureText(text, font).width <= maxWidth) return true;
+  return ellipsize(text, maxWidth, font).length / Math.max(1, text.length) >= 0.5;
+}
+
+function prepareAxisLabels(model: CartesianModel): void {
+  if (model.x.kind !== 'band' || model.xTicks.length <= 1) return;
+  const { font, spacing } = model.tokens;
+  const smallFont = fontString(font.size.small, font.family, font.weight.normal);
+  const budget = Math.max(0, model.frame.xLabelMaxWidth);
+  const originalCount = model.xTicks.length;
+  model.xTicks = model.xTicks.filter((t) => readableWithin(t.label, budget, smallFont));
+  if (model.orientation !== 'horizontal') model.frame.xLabelAngle = 0;
+
+  const widest = model.xTicks.reduce((m, t) => Math.max(m, measureText(t.label, smallFont).width), 0);
+  const slot = model.plot.width / Math.max(1, model.xTicks.length);
+  const crowding = originalCount > 30 ? 2 : 1;
+  const minStep = Math.max(font.size.small * 1.35, widest * crowding + spacing.sm);
+  if (slot >= minStep) return;
+  const stride = Math.ceil(minStep / Math.max(slot, 1e-6));
+  model.xTicks = model.xTicks.filter((_, i) => i % stride === 0);
 }
 
 function defaultRadius(model: CartesianModel, spec: BarSpec): number {
@@ -187,6 +212,7 @@ export function drawBar(surface: Surface, model: CartesianModel): void {
   const pen = model.sketch ? new RoughPen(ctx, model.sketch) : null;
 
   if (model.x.kind !== 'band' || model.x.bandwidth <= 0 || model.series.length === 0) return;
+  prepareAxisLabels(model);
 
   ctx.save();
   ctx.beginPath();

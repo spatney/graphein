@@ -10,6 +10,14 @@
 import type { Rect } from '../types';
 import { clamp } from '../util/math';
 
+/** Result of enforcing a minimum mark geometry size. */
+export interface MinimumGeometry {
+  /** The usable pixel size after applying the minimum. */
+  value: number;
+  /** True when the requested size was below the minimum and was raised. */
+  enforced: boolean;
+}
+
 /** The plot's diagonal — a stable "overall size" that grows with either side. */
 function diagonal(plot: Rect): number {
   return Math.hypot(plot.width, plot.height);
@@ -39,4 +47,20 @@ export function markerRadius(plot: Rect, count: number, base = 3): number {
 /** Marker outline width, proportional to the marker radius. */
 export function markerStroke(radius: number): number {
   return clamp(radius * 0.32, 1, 2.5);
+}
+
+/**
+ * Ensure a categorical bar remains visible when bandwidth is extremely dense.
+ * Returns whether the minimum had to be applied so diagnostics can report it.
+ */
+export function minimumBarWidth(width: number, minimum = 1): MinimumGeometry {
+  return { value: Math.max(width, minimum), enforced: width < minimum };
+}
+
+/**
+ * Ensure inter-bar gaps remain perceptible when categorical bands get dense.
+ * Returns whether the minimum had to be applied so diagnostics can report it.
+ */
+export function minimumBarGap(gap: number, minimum = 0.5): MinimumGeometry {
+  return { value: Math.max(gap, minimum), enforced: gap < minimum };
 }

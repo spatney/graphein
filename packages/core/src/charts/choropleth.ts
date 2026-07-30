@@ -1,6 +1,7 @@
 import { rgbaToCss, sequential, sequentialColorScale, withAlpha } from '../color';
 import { formatValue } from '../format';
 import type { Surface } from '../render/surface';
+import { ellipsize, fontString, measureText } from '../render/text';
 import { RoughPen } from '../rough';
 import { resolveSketch } from '../spec/sketch';
 import type {
@@ -42,6 +43,12 @@ interface ScreenFeature {
 }
 
 const clamp = (v: number, lo: number, hi: number): number => (v < lo ? lo : v > hi ? hi : v);
+
+function readableWithin(text: string, maxWidth: number, font: string): boolean {
+  if (maxWidth <= 0) return false;
+  if (measureText(text, font).width <= maxWidth) return true;
+  return ellipsize(text, maxWidth, font).length / Math.max(1, text.length) >= 0.5;
+}
 
 /**
  * Pick a central meridian so geometry that straddles the ±180° antimeridian
@@ -163,21 +170,33 @@ function drawLegend(
   ctx.lineWidth = 1;
   ctx.strokeRect(barX + 0.5, barY + 0.5, Math.max(0, barWidth - 1), Math.max(0, barHeight - 1));
   const labelTop = barY + barHeight + 3;
+  const labelBudget = Math.max(0, barWidth / 2 - 4);
+  const labelFont = fontString(tokens.font.size.small, tokens.font.family, tokens.font.weight.normal);
+  const minLabel = formatValue(domain[0], format);
+  const maxLabel = formatValue(domain[1], format);
+  if (readableWithin(minLabel, labelBudget, labelFont)) {
   addOverlayText(surface, tokens, {
     left: barX,
     top: labelTop,
-    text: formatValue(domain[0], format),
+    text: minLabel,
     color: tokens.color.textMuted,
     size: tokens.font.size.small,
+    maxWidth: labelBudget,
+    role: 'legend',
   });
+  }
+  if (readableWithin(maxLabel, labelBudget, labelFont)) {
   addOverlayText(surface, tokens, {
     left: barX + barWidth,
     top: labelTop,
-    text: formatValue(domain[1], format),
+    text: maxLabel,
     color: tokens.color.textMuted,
     size: tokens.font.size.small,
     transform: 'translateX(-100%)',
+    maxWidth: labelBudget,
+    role: 'legend',
   });
+  }
 }
 
 export function drawChoropleth(

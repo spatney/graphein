@@ -3,6 +3,7 @@ import { beforeAll, describe, expect, it } from 'vitest';
 import { validateSpec } from '../spec/validate';
 import type { ChartSpec, HeatmapSpec } from '../spec/types';
 import type { Surface } from '../render/surface';
+import { renderToContext } from '../runtime/headless';
 import { resolveTheme } from '../theme';
 import { drawHeatmap, heatmapColorDomain } from './heatmap';
 
@@ -64,6 +65,11 @@ function makeSurface(ctx: CanvasRenderingContext2D): Surface {
   } as unknown as Surface;
 }
 
+function renderReport(spec: HeatmapSpec, width = 240, height = 160) {
+  const { ctx } = fakeContext();
+  return renderToContext({ marks: ctx, width, height }, spec);
+}
+
 describe('validateSpec — heatmap', () => {
   it('accepts a basic heatmap', () => {
     expect(validateSpec(heatmapSpec()).errors).toEqual([]);
@@ -102,5 +108,18 @@ describe('drawHeatmap — smoke', () => {
     expect(finiteHit?.content.rows[0]).toMatchObject({ label: 'Value', value: '1' });
     const missingHit = model!.hitTest(model!.region.x + model!.region.width * 0.25, model!.region.y + model!.region.height * 0.25);
     expect(missingHit).toBeNull();
+  });
+
+  it('omits unreadable row and column labels in dense heatmaps', () => {
+    const crowded = Array.from({ length: 44 }, (_, i) => ({
+      x: `Enterprise Customer Success Operations — Western Region Division ${i}`,
+      y: `売上高の推移（東日本エリア）📈${i}`,
+      v: i + 1,
+    }));
+    const report = renderReport(heatmapSpec({ data: crowded, title: 'crowded heatmap' }));
+    const codes = report.diagnostics.filter((d) => d.severity === 'warning').map((d) => d.code);
+    expect(codes).not.toContain('label-collision');
+    expect(codes).not.toContain('text-occluded');
+    expect(codes).not.toContain('text-clipped');
   });
 });

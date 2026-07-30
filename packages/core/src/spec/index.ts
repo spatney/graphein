@@ -8,3 +8,4 @@ export * from './lint';
 export * from './jsonpatch';
 export * from './repair';
 export * from './sketch';
+export * from './templates';

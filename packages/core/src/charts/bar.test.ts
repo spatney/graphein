@@ -2,6 +2,7 @@
 import { beforeAll, describe, expect, it } from 'vitest';
 import type { Surface } from '../render/surface';
 import { buildCartesianModel } from '../runtime/cartesian';
+import { renderToContext } from '../runtime/headless';
 import { validateSpec } from '../spec/validate';
 import type { BarSpec } from '../spec/types';
 import { resolveTheme } from '../theme';
@@ -78,6 +79,11 @@ function makeSurface() {
 
 function modelFor(s: BarSpec) {
   return buildCartesianModel(s, resolveTheme('light'), { width: 640, height: 400 });
+}
+
+function renderReport(s: BarSpec, width = 240, height = 160) {
+  const { ctx } = fakeContext();
+  return renderToContext({ marks: ctx, width, height }, s);
 }
 
 interface BBox {
@@ -319,5 +325,23 @@ describe('drawBar', () => {
     model.entranceProgress = 0;
     drawBar(surface, model);
     expect(methodCalls('fill')).toBe(0);
+  });
+
+  it('drops hostile category labels instead of clipping or colliding them', () => {
+    const crowded = Array.from({ length: 44 }, (_, i) => ({
+      category: `Enterprise Customer Success Operations — Western Region Division ${i}`,
+      value: i + 1,
+    }));
+    const report = renderReport({
+      type: 'bar',
+      data: crowded,
+      encoding: { x: { field: 'category' }, y: { field: 'value' } },
+      title: 'crowded bars',
+    });
+    const codes = report.diagnostics.filter((d) => d.severity === 'warning').map((d) => d.code);
+    expect(codes).not.toContain('label-collision');
+    expect(codes).not.toContain('text-occluded');
+    expect(codes).not.toContain('text-clipped');
+    expect(codes).not.toContain('axis-label-overlap');
   });
 });

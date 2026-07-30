@@ -2,6 +2,7 @@
 import { beforeAll, describe, expect, it } from 'vitest';
 import { withAlpha } from '../color';
 import type { Surface } from '../render/surface';
+import { renderToContext } from '../runtime/headless';
 import type { ChoroplethSpec, GeoFeatureCollection } from '../spec/types';
 import { validateSpec } from '../spec/validate';
 import { resolveTheme } from '../theme';
@@ -109,6 +110,11 @@ function draw(spec: ChoroplethSpec, context?: RenderContext) {
   return { interaction, calls, alphas };
 }
 
+function report(spec: ChoroplethSpec, width = 240, height = 160) {
+  const { ctx } = fakeContext();
+  return renderToContext({ marks: ctx, width, height }, spec);
+}
+
 function findFeature(
   interaction: NonNullable<ReturnType<typeof drawChoropleth>>,
   title: string,
@@ -151,5 +157,15 @@ describe('choropleth explicit featureId joins', () => {
 
     expect(alphas).toContain(0.3);
     expect(alphas).toContain(1);
+  });
+
+  it('keeps compact legend endpoints from colliding', () => {
+    const spec = choroSpec();
+    spec.data = [
+      { code: '001', metric: 51851851380 },
+      { code: 'fallback-id', metric: 108641974320 },
+    ];
+    const codes = report(spec).diagnostics.filter((d) => d.severity === 'warning').map((d) => d.code);
+    expect(codes).not.toContain('label-collision');
   });
 });

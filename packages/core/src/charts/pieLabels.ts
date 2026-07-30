@@ -33,6 +33,8 @@ export interface PieLabelInput {
 export interface PlannedInsideLabel {
   index: number;
   text: string;
+  /** Width budget for ellipsizing the label before it reaches another wedge edge. */
+  maxWidth: number;
   /** Centre of the label (caller centres the text on this point). */
   x: number;
   y: number;
@@ -44,6 +46,8 @@ export interface PlannedOutsideLabel {
   /** Text anchor point (paired with `align`). */
   x: number;
   y: number;
+  /** Width budget from the text anchor to the canvas edge. */
+  maxWidth: number;
   align: 'left' | 'right';
   side: 'left' | 'right';
   /** Leader polyline: slice edge → radial elbow → label row. */
@@ -203,6 +207,25 @@ export function planPieLabels(options: PlanPieLabelsOptions): PieLabelPlan {
       goesInside = fitsTangential && fitsRadial;
     }
 
+    if (outsideSlices.length > 0) {
+      const top = area.y + lineHeight * 1.25;
+      const bottom = area.y + area.height - lineHeight * 1.25;
+      const capacity = Math.max(1, Math.floor((bottom - top + lineHeight) / lineHeight));
+      for (const side of ['left', 'right'] as const) {
+        const group = outsideSlices.filter((o) => o.side === side);
+        if (group.length <= capacity) continue;
+        const keep = new Set(
+          [...group]
+            .sort((a, b) => b.slice.value - a.slice.value || a.slice.index - b.slice.index)
+            .slice(0, capacity)
+            .map((o) => o.slice.index),
+        );
+        for (let i = outsideSlices.length - 1; i >= 0; i -= 1) {
+          if (outsideSlices[i].side === side && !keep.has(outsideSlices[i].slice.index)) outsideSlices.splice(i, 1);
+        }
+      }
+    }
+
     if (goesInside) {
       insideSlices.push({ slice, mid, text: labelText(slice, 'inside', options, percents) });
     } else {
@@ -248,13 +271,14 @@ export function planPieLabels(options: PlanPieLabelsOptions): PieLabelPlan {
   const insideR = innerR > 0 ? (innerR + outerR) / 2 : outerR * 0.62;
   const inside: PlannedInsideLabel[] = insideSlices.map(({ slice, mid, text }) => {
     const dir = direction(mid);
-    return { index: slice.index, text, x: cx + insideR * dir.x, y: cy + insideR * dir.y };
-  });
+    const arcWidth = Math.max(8, (slice.endAngle - slice.startAngle) * insideR - INSIDE_PAD);
+    return { index: slice.index, text, maxWidth: arcWidth, x: cx + insideR * dir.x, y: cy + insideR * dir.y };
+  }).filter((label) => measure(label.text) <= label.maxWidth);
 
   // 4. Outside callouts: anchor + radial elbow, then collision-resolve per side.
   const elbowR = outerR + ELBOW;
-  const top = area.y + lineHeight / 2;
-  const bottom = area.y + area.height - lineHeight / 2;
+  const top = area.y + lineHeight * 1.25;
+  const bottom = area.y + area.height - lineHeight * 1.25;
   const outside: PlannedOutsideLabel[] = [];
 
   for (const side of ['left', 'right'] as const) {
@@ -269,11 +293,17 @@ export function planPieLabels(options: PlanPieLabelsOptions): PieLabelPlan {
       const elbow = { x: cx + elbowR * dir.x, y: cy + elbowR * dir.y };
       const labelY = ys[i];
       const textX = side === 'right' ? elbow.x + GAP : elbow.x - GAP;
+      const maxWidth =
+        side === 'right'
+          ? Math.max(0, area.x + area.width - textX)
+          : Math.max(0, textX - area.x);
+      if (maxWidth < 8 || measure(o.text) > maxWidth) return;
       outside.push({
         index: o.slice.index,
         text: o.text,
         x: textX,
         y: labelY,
+        maxWidth,
         align: side === 'right' ? 'left' : 'right',
         side,
         points: [anchor, elbow, { x: textX, y: labelY }],

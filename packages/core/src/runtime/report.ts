@@ -19,6 +19,7 @@ import type { ThemeTokens } from '../theme';
 import { accessor, extentOf } from '../util/data';
 import { parseColor, contrastRatio } from '../color';
 import { measureText, fontString } from '../render/text';
+import { boxesOverlap, type LabelRecord } from '../render/labelLedger';
 import { summarize } from '../analyze/summarize';
 import { autoInsightAnnotations } from '../analyze/autoInsights';
 import type { CartesianModel } from './cartesian';
@@ -76,6 +77,12 @@ export interface ReportInput {
   size: Size;
   /** The resolved cartesian model, when the chart type is cartesian. */
   model?: CartesianModel;
+  /**
+   * Every label the chart drew, from the surface's label ledger. Supplying it
+   * enables the text diagnostics (clipping, collision, occlusion) for *any*
+   * chart type, including the non-cartesian ones that have no model.
+   */
+  labels?: LabelRecord[];
 }
 
 /** Below this, a filled mark is effectively invisible against its background. */
@@ -85,6 +92,10 @@ const TEXT_CONTRAST_MIN = 4.5;
 /** Distinct series beyond this are hard to tell apart by color alone. */
 const MAX_DISTINGUISHABLE_SERIES = 8;
 const DEFAULT_POINT_MARKER_RADIUS = 3.5;
+/** Categories beyond this on one axis stop being individually readable. */
+const MAX_READABLE_CATEGORIES = 30;
+/** A label that lost more than this share of its characters is no longer useful. */
+const SEVERE_TRUNCATION = 0.5;
 
 const SEVERITY_RANK: Record<ReportSeverity, number> = { error: 0, warning: 1, info: 2 };
 
@@ -110,8 +121,7 @@ function round(n: number): number {
  * resolved model + theme, never the canvas bitmap.
  */
 export function buildRenderReport(input: ReportInput): RenderReport {
-  const { type, spec, data, tokens, size, model } = input;
-  const diagnostics: RenderDiagnostic[] = [];
+  const { type, spec, data, tokens, size, model } = input;  const diagnostics: RenderDiagnostic[] = [];
   const add = (d: RenderDiagnostic): void => {
     diagnostics.push(d);
   };
@@ -168,9 +178,20 @@ export function buildRenderReport(input: ReportInput): RenderReport {
     checkDegenerateAxis(model, add);
     checkClippedMarks(model, spec, add);
     checkAnnotationOverflow(model, spec, tokens, add);
-    checkAxisLabelOverlap(model, spec, tokens, add);
+    // With a ledger we know which labels were actually drawn, so we can report
+    // the real outcome (categories dropped) instead of estimating collisions
+    // from the raw tick list — the renderer thins them before painting.
+    if (input.labels) checkAxisLabelDensity(model, spec, input.labels, add);
+    else checkAxisLabelOverlap(model, spec, tokens, add);
     checkLegendOverflow(model, spec, add);
+    checkCategoryCount(model, add);
+    checkTruncatedBaseline(model, spec, add);
   }
+
+  // --- Text diagnostics (every chart type, cartesian or not) ---
+  // These read the labels the chart actually drew rather than a model, so a
+  // pie's callouts and a sankey's node names are checked exactly like tick labels.
+  if (input.labels?.length) checkLabels(input.labels, size, add);
 
   // --- Color contrast (works for every chart type) ---
   if (bg) {
@@ -391,6 +412,40 @@ function overflowSides(
   return sides;
 }
 
+/**
+ * How many category labels actually reached the canvas.
+ *
+ * The renderer thins colliding tick labels before painting, so the drawn set
+ * never overlaps — but on a categorical axis a dropped label means a category
+ * the reader simply cannot identify. Report that directly rather than inferring
+ * collisions from the untinned tick list.
+ *
+ * Only band (categorical) scales are checked: thinning a time or linear axis is
+ * normal and expected, not a defect.
+ */
+function checkAxisLabelDensity(
+  model: CartesianModel,
+  spec: ChartSpec,
+  labels: LabelRecord[],
+  add: (d: RenderDiagnostic) => void,
+): void {
+  if (model.x.kind !== 'band') return;
+  const total = model.xTicks.length;
+  if (total < 2) return;
+  const drawn = labels.filter((l) => l.role === 'axis-label' && l.axis === 'x').length;
+  if (drawn === 0 || drawn >= total) return;
+  add({
+    code: 'axis-label-overlap',
+    severity: 'warning',
+    axis: 'x',
+    message: `Only ${drawn} of ${total} category labels fit on the x-axis; the rest were dropped so the remaining ones stay readable. Widen the chart, reduce categories, or aggregate the long tail.`,
+    details: { drawn, total },
+    ...(xLabelAngleFix(spec) ?? {
+      hint: 'Rotate x-axis labels, facet the chart, widen it, or aggregate the long tail.',
+    }),
+  });
+}
+
 /** Adjacent x category labels that don't fit their slot collide / overlap. */
 function checkAxisLabelOverlap(
   model: CartesianModel,
@@ -449,6 +504,130 @@ function checkLegendOverflow(model: CartesianModel, spec: ChartSpec, add: (d: Re
 
 function isRecord(v: unknown): v is Record<string, unknown> {
   return v !== null && typeof v === 'object' && !Array.isArray(v) && !(v instanceof Date);
+}
+
+/** Beyond this many labels the pairwise overlap scan is skipped as too costly. */
+const MAX_COLLISION_LABELS = 300;
+/** Boxes must overlap by more than this many px to count as colliding. */
+const LABEL_OVERLAP_TOLERANCE = 2;
+
+/**
+ * Text diagnostics derived from the label ledger.
+ *
+ * Every renderer funnels its text through the same two helpers, so these apply
+ * to every chart type: a treemap tile label, a pie callout and a bar chart's
+ * tick label are all checked identically, with no `CartesianModel` required.
+ */
+function checkLabels(labels: LabelRecord[], size: Size, add: (d: RenderDiagnostic) => void): void {
+  const truncated = labels.filter((l) => l.truncated);
+  if (truncated.length > 0) {
+    // Mild ellipsis is a healthy outcome — it is how the layout stays intact.
+    // Losing most of a label is not: flag that as an actual defect.
+    const severe = truncated.filter(
+      (l) => l.text.length / Math.max(1, l.fullText.length) < SEVERE_TRUNCATION,
+    );
+    const worst = severe[0] ?? truncated[0];
+    add({
+      code: 'text-clipped',
+      severity: severe.length > 0 ? 'warning' : 'info',
+      message:
+        `${truncated.length} label${truncated.length === 1 ? ' was' : 's were'} shortened to fit ` +
+        `(e.g. "${worst.fullText}" → "${worst.text}")` +
+        (severe.length > 0
+          ? `; ${severe.length} lost more than half their text and no longer read clearly.`
+          : '.'),
+      details: {
+        count: truncated.length,
+        severe: severe.length,
+        roles: [...new Set(truncated.map((l) => l.role))],
+        example: { role: worst.role, full: worst.fullText, drawn: worst.text },
+      },
+      hint: 'Widen the chart, shorten the label values, or move the legend to the top/bottom.',
+    });
+  }
+
+  const occluded = labels.filter((l) => {
+    // The recorded box is a CSS line box, which carries non-ink leading around
+    // the glyphs. Allow that much overshoot so a correctly-placed label isn't
+    // reported as cut off, while genuinely clipped text still is.
+    const slack = Math.max(1, l.size * 0.25);
+    return (
+      l.box.x < -slack ||
+      l.box.y < -slack ||
+      l.box.x + l.box.width > size.width + slack ||
+      l.box.y + l.box.height > size.height + slack
+    );
+  });
+  if (occluded.length > 0) {
+    add({
+      code: 'text-occluded',
+      severity: 'warning',
+      message: `${occluded.length} label${occluded.length === 1 ? '' : 's'} extend past the chart's edge and are cut off (e.g. the ${occluded[0].role} "${occluded[0].fullText}").`,
+      details: { count: occluded.length, roles: [...new Set(occluded.map((l) => l.role))] },
+      hint: 'Increase the chart size, or reduce the chrome competing for space.',
+    });
+  }
+
+  if (labels.length <= MAX_COLLISION_LABELS) {
+    let collisions = 0;
+    let example: [LabelRecord, LabelRecord] | null = null;
+    for (let i = 0; i < labels.length; i += 1) {
+      for (let j = i + 1; j < labels.length; j += 1) {
+        if (!boxesOverlap(labels[i].box, labels[j].box, LABEL_OVERLAP_TOLERANCE)) continue;
+        collisions += 1;
+        if (!example) example = [labels[i], labels[j]];
+      }
+    }
+    if (example) {
+      add({
+        code: 'label-collision',
+        severity: 'warning',
+        message: `${collisions} pair${collisions === 1 ? '' : 's'} of labels overlap and are hard to read (e.g. the ${example[0].role} "${example[0].text}" over the ${example[1].role} "${example[1].text}").`,
+        details: { collisions, example: [example[0].text, example[1].text] },
+        hint: 'Give the chart more room, show fewer categories, or turn off data labels.',
+      });
+    }
+  }
+}
+
+/** More category bands than can be told apart, independent of how they're colored. */
+function checkCategoryCount(model: CartesianModel, add: (d: RenderDiagnostic) => void): void {
+  if (model.x.kind !== 'band') return;
+  const categories = model.xTicks.length;
+  if (categories <= MAX_READABLE_CATEGORIES) return;
+  add({
+    code: 'too-many-categories',
+    severity: 'info',
+    axis: 'x',
+    message: `${categories} categories share one axis — beyond ~${MAX_READABLE_CATEGORIES} the bands get too thin to compare individually.`,
+    details: { categories, max: MAX_READABLE_CATEGORIES },
+    hint: 'Aggregate the long tail into an "Other" bucket, filter to a top-N, or use a treemap.',
+  });
+}
+
+/**
+ * A bar chart whose value axis is explicitly cut above zero exaggerates the
+ * differences between bars, because bar length no longer encodes magnitude.
+ */
+function checkTruncatedBaseline(
+  model: CartesianModel,
+  spec: ChartSpec,
+  add: (d: RenderDiagnostic) => void,
+): void {
+  if (spec.type !== 'bar') return;
+  const enc = (spec as unknown as { encoding?: unknown }).encoding;
+  const y = isRecord(enc) ? enc.y : undefined;
+  const scale = isRecord(y) ? y.scale : undefined;
+  const domain = isRecord(scale) ? scale.domain : undefined;
+  if (!Array.isArray(domain) || typeof domain[0] !== 'number' || domain[0] <= 0) return;
+  add({
+    code: 'truncated-baseline',
+    severity: 'warning',
+    axis: 'y',
+    message: `The bar value axis starts at ${domain[0]} rather than 0, so bar lengths no longer encode magnitude and small differences look large.`,
+    details: { start: domain[0] },
+    fix: [{ op: 'remove', path: '/encoding/y/scale/domain' }],
+  });
 }
 
 function xLabelAngleFix(spec: ChartSpec): Pick<RenderDiagnostic, 'fix'> | undefined {

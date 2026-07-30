@@ -7,20 +7,24 @@ import {
   type KeyboardEvent as RKeyboardEvent,
   type PointerEvent as RPointerEvent,
 } from 'react';
-import { validateSpec, type ChartSpec, type ValidationError } from 'graphein';
-import { ChartCanvas } from '../components/chart/ChartCanvas';
+import { draft, type ChartSpec, type DraftResult, type ValidationError } from 'graphein';
+import { ReportPanel } from '../components/chart/ReportPanel';
 import { CodeMirrorEditor } from '../components/editor/CodeMirrorEditor';
+import { CodeBlock } from '../components/ui/CodeBlock';
 import { Button, Card, Chip, Kicker } from '../components/ui/primitives';
-import { fullSpecJson } from '../lib/chart';
+import { applyChartTheme, fullSpecJson } from '../lib/chart';
 import { takePlaygroundHandoff } from '../lib/playground';
+import { useTheme } from '../state/theme';
 import { DEMOS, GROUP_ORDER, type Variant } from './animDemos';
 
 interface EditorState {
   parseError: string | null;
   errors: ValidationError[];
+  warnings: ValidationError[];
 }
 
-const CLEAN: EditorState = { parseError: null, errors: [] };
+const CLEAN: EditorState = { parseError: null, errors: [], warnings: [] };
+type RepairLevel = 'safe' | 'data';
 
 const MIN_W = 320;
 const MIN_H = 240;
@@ -30,6 +34,46 @@ const STEP = 24;
 
 const clamp = (v: number, lo: number, hi: number) => Math.min(hi, Math.max(lo, v));
 
+function toDraftJson(result: DraftResult | null): string {
+  if (!result) return '{\n  "status": "waiting for first draft() pass"\n}';
+  const { instance: _instance, ...rest } = result;
+  return JSON.stringify({ ...rest, instance: result.instance ? 'ChartInstance' : undefined }, null, 2);
+}
+
+function DraftStage({
+  spec,
+  repairLevel,
+  replayKey,
+  className,
+  onDraftResult,
+}: {
+  spec: unknown;
+  repairLevel: RepairLevel;
+  replayKey: number;
+  className?: string;
+  onDraftResult(result: DraftResult): void;
+}) {
+  const ref = useRef<HTMLDivElement | null>(null);
+  const { theme, sketch } = useTheme();
+  const themed = useMemo(() => {
+    if (typeof spec !== 'object' || spec === null || Array.isArray(spec)) return spec;
+    return applyChartTheme(spec as ChartSpec, theme, sketch);
+  }, [spec, theme, sketch]);
+
+  useEffect(() => {
+    const el = ref.current;
+    if (!el) return;
+    el.replaceChildren();
+    const result = draft(themed, { container: el, repairLevel });
+    onDraftResult(result);
+    return () => {
+      result.instance?.destroy();
+    };
+  }, [themed, repairLevel, replayKey, onDraftResult]);
+
+  return <div ref={ref} className={className} style={{ width: '100%', height: '100%' }} aria-label="chart" />;
+}
+
 export function VisualPlayground() {
   const [demoId, setDemoId] = useState(DEMOS[0].id);
   const [variant, setVariant] = useState<Variant>(0);
@@ -37,8 +81,10 @@ export function VisualPlayground() {
   const [mountKey, setMountKey] = useState(0);
   /** Editor text (the source of truth for the rendered spec once edited). */
   const [source, setSource] = useState(() => fullSpecJson(DEMOS[0].build(0)));
-  /** Last spec that parsed + validated — the chart never sees an invalid spec. */
-  const [renderSpec, setRenderSpec] = useState<ChartSpec>(() => DEMOS[0].build(0));
+  /** Last object that draft() could repair into a valid single visual. */
+  const [renderInput, setRenderInput] = useState<unknown>(() => DEMOS[0].build(0));
+  const [draftResult, setDraftResult] = useState<DraftResult | null>(null);
+  const [repairLevel, setRepairLevel] = useState<RepairLevel>('safe');
   /** Whether the user has hand-edited away from the picked demo's spec. */
   const [edited, setEdited] = useState(false);
   /** The spec/data editor is hidden until toggled, so the visual gets full width. */
@@ -54,10 +100,11 @@ export function VisualPlayground() {
 
   /** Load a freshly built demo spec into both the stage and the editor. */
   const seed = useCallback((spec: ChartSpec) => {
-    setRenderSpec(spec);
+    setRenderInput(spec);
     setSource(fullSpecJson(spec));
     setEdited(false);
     setState(CLEAN);
+    setDraftResult(null);
   }, []);
 
   const pickDemo = useCallback(
@@ -140,38 +187,55 @@ export function VisualPlayground() {
     const id = window.setTimeout(() => {
       const trimmed = source.trim();
       if (!trimmed) {
-        setState({ parseError: 'Enter a ChartSpec JSON object to render a visual.', errors: [] });
+        setState({ parseError: 'Enter a ChartSpec JSON object to render a visual.', errors: [], warnings: [] });
         return;
       }
       let parsed: unknown;
       try {
         parsed = JSON.parse(trimmed);
       } catch (error) {
-        setState({ parseError: error instanceof Error ? error.message : 'Invalid JSON.', errors: [] });
+        setState({ parseError: error instanceof Error ? error.message : 'Invalid JSON.', errors: [], warnings: [] });
         return;
       }
       if ((parsed as { type?: string })?.type === 'dashboard') {
-        setState({ parseError: 'Dashboards are multi-view pages — this playground renders single visuals.', errors: [] });
+        setState({
+          parseError: 'Dashboards are multi-view pages — this playground renders single visuals.',
+          errors: [],
+          warnings: [],
+        });
         return;
       }
-      const result = validateSpec(parsed as ChartSpec);
+      const result = draft(parsed, { repairLevel });
+      setDraftResult(result);
       if (result.valid) {
-        setRenderSpec(parsed as ChartSpec);
-        setState(CLEAN);
+        setRenderInput(parsed);
+        setState({ parseError: null, errors: result.errors, warnings: result.warnings });
       } else {
-        setState({ parseError: null, errors: result.errors });
+        setState({ parseError: null, errors: result.errors, warnings: result.warnings });
       }
     }, 250);
     return () => window.clearTimeout(id);
-  }, [source, edited]);
+  }, [source, edited, repairLevel]);
+
+  const onDraftResult = useCallback((result: DraftResult) => {
+    setDraftResult(result);
+    setState((current) =>
+      current.parseError
+        ? current
+        : { parseError: null, errors: result.errors, warnings: result.warnings },
+    );
+  }, []);
 
   const status: { tone: 'ok' | 'warn' | 'err'; label: string } = state.parseError
     ? { tone: 'err', label: 'invalid JSON' }
     : state.errors.length > 0
       ? { tone: 'err', label: `${state.errors.length} error${state.errors.length === 1 ? '' : 's'}` }
-      : { tone: 'ok', label: 'valid spec' };
+      : state.warnings.length > 0
+        ? { tone: 'warn', label: `${state.warnings.length} warning${state.warnings.length === 1 ? '' : 's'}` }
+        : { tone: 'ok', label: 'valid spec' };
 
   const stageKey = useMemo(() => `${demoId}-${mountKey}`, [demoId, mountKey]);
+  const draftJson = useMemo(() => toDraftJson(draftResult), [draftResult]);
 
   return (
     <div className="mx-auto w-full max-w-[1280px] px-5 py-8 sm:px-8">
@@ -235,7 +299,24 @@ export function VisualPlayground() {
                 ⇄ Change data
               </Button>
             </div>
-            <div className="flex items-center gap-3">
+            <div className="flex flex-wrap items-center gap-3">
+              <div className="flex items-center rounded-full border border-border bg-surface-2 p-0.5">
+                {(['safe', 'data'] as const).map((level) => (
+                  <button
+                    key={level}
+                    type="button"
+                    onClick={() => setRepairLevel(level)}
+                    aria-pressed={repairLevel === level}
+                    className={`rounded-full px-3 py-1 text-xs font-semibold transition-colors ${
+                      repairLevel === level
+                        ? 'bg-accent text-accent-contrast'
+                        : 'text-muted hover:text-text'
+                    }`}
+                  >
+                    {level}
+                  </button>
+                ))}
+              </div>
               {edited && <span className="text-xs font-medium text-faint">Edited</span>}
               <Button
                 type="button"
@@ -249,7 +330,14 @@ export function VisualPlayground() {
             </div>
           </div>
           <div className="min-h-0 flex-1 bg-surface p-4">
-            <ChartCanvas key={stageKey} spec={renderSpec} className="h-full" />
+            <DraftStage
+              key={stageKey}
+              spec={renderInput}
+              repairLevel={repairLevel}
+              replayKey={mountKey}
+              className="h-full"
+              onDraftResult={onDraftResult}
+            />
           </div>
           <div
             role="slider"
@@ -328,6 +416,61 @@ export function VisualPlayground() {
             )}
           </Card>
         )}
+
+        <div className="grid gap-5 lg:grid-cols-[1.05fr_0.95fr]">
+          <Card className="overflow-hidden">
+            <div className="flex flex-wrap items-center justify-between gap-3 border-b border-border bg-surface-2 px-4 py-3">
+              <div className="flex items-center gap-2">
+                <Chip tone={draftResult?.valid ? 'ok' : state.parseError ? 'err' : 'warn'}>
+                  draft()
+                </Chip>
+                <span className="text-xs font-medium text-faint">
+                  repairLevel: <span className="font-mono">{repairLevel}</span>
+                </span>
+              </div>
+              <Chip tone={draftResult?.rendered ? 'ok' : 'neutral'}>
+                {draftResult?.rendered ? 'rendered' : 'not rendered'}
+              </Chip>
+            </div>
+            <div className="p-4">
+              {draftResult?.repairs.length ? (
+                <div className="mb-4 rounded-xl border border-accent/30 bg-accent-soft p-3">
+                  <div className="mb-2 text-xs font-semibold uppercase tracking-wide text-accent">
+                    Applied repair rationales
+                  </div>
+                  <ul className="space-y-1.5">
+                    {draftResult.repairs.map((repair, index) => (
+                      <li key={`${repair.op.path}-${index}`} className="text-sm leading-relaxed text-muted">
+                        <span className="font-mono text-xs text-faint">{repair.op.op} {repair.op.path}</span>
+                        {' — '}
+                        <span className="text-text">{repair.rationale}</span>
+                      </li>
+                    ))}
+                  </ul>
+                </div>
+              ) : (
+                <p className="mb-4 text-sm text-faint">
+                  No repairs applied. Switch to <span className="font-mono text-text">data</span> and typo a field
+                  name to see inferred fixes and rationales.
+                </p>
+              )}
+              <CodeBlock code={draftJson} lang="json" title="DraftResult" maxHeight={520} />
+            </div>
+          </Card>
+
+          <Card className="p-4">
+            <div className="mb-3 flex items-center justify-between gap-3">
+              <div>
+                <div className="text-xs font-semibold uppercase tracking-wide text-faint">
+                  Render report
+                </div>
+                <h2 className="font-display text-xl font-semibold text-text">Diagnostics with severity</h2>
+              </div>
+              {draftResult?.report && <Chip tone={draftResult.report.ok ? 'ok' : 'warn'}>{draftResult.report.type}</Chip>}
+            </div>
+            <ReportPanel report={draftResult?.report ?? null} />
+          </Card>
+        </div>
       </div>
     </div>
   );

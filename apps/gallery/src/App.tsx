@@ -21,6 +21,7 @@ const Mcp = page(() => import('./pages/Mcp'), 'Mcp');
 const Packages = page(() => import('./pages/Packages'), 'Packages');
 const ReactUsage = page(() => import('./pages/ReactUsage'), 'ReactUsage');
 const Reference = page(() => import('./pages/Reference'), 'Reference');
+const AgentApis = page(() => import('./pages/AgentApis'), 'AgentApis');
 const VisualPlayground = page(() => import('./pages/VisualPlayground'), 'VisualPlayground');
 const NotFound = page(() => import('./pages/NotFound'), 'NotFound');
 
@@ -40,6 +41,7 @@ export function App() {
           <Route path="packages" element={<Packages />} />
           <Route path="react" element={<ReactUsage />} />
           <Route path="reference" element={<Reference />} />
+          <Route path="agent-apis" element={<AgentApis />} />
           <Route path="playground" element={<VisualPlayground />} />
           <Route path="*" element={<NotFound />} />
         </Route>

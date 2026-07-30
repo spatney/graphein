@@ -131,15 +131,20 @@ export function buildSlopeModel(spec: SlopeSpec, tokens: ThemeTokens, opts: Buil
       );
       rightLabelW = Math.max(rightLabelW, measureText(fmtTick(lastV, fmt), normTiny).width);
     }
-    leftLabelW = Math.ceil(leftLabelW);
-    rightLabelW = Math.ceil(rightLabelW);
+    const maxLeft = Math.max(18, Math.floor(opts.width * 0.28));
+    const maxRight = Math.max(18, Math.floor(opts.width * 0.18));
+    leftLabelW = Math.max(18, Math.min(maxLeft, Math.ceil(leftLabelW)));
+    rightLabelW = Math.max(18, Math.min(maxRight, Math.ceil(rightLabelW)));
   }
-  const labelBand = tokens.font.size.tiny + 4;
+  const labelBand = tokens.font.size.tiny * 2.4 + 8;
   const basePadding = showLabels
     ? { top: labelBand, right: rightLabelW + 8, bottom: labelBand, left: leftLabelW + 8 }
     : { top: 0, right: 0, bottom: 0, left: 0 };
   const padding = { ...basePadding, ...spec.padding };
-  const xShow = spec.axes?.x?.show !== false;
+  const xFont = fontString(tokens.font.size.small, tokens.font.family, tokens.font.weight.normal);
+  const widestXLabel = categories.length ? Math.max(...categories.map((c) => measureText(c, xFont).width)) : 0;
+  const readableXLabels = categories.length <= Math.max(2, Math.floor(opts.width / 52)) && widestXLabel <= opts.width * 0.35;
+  const xShow = spec.axes?.x?.show !== false && readableXLabels;
   const yShow = spec.axes?.y?.show === true;
   const xTitle = spec.axes?.x?.title ?? spec.encoding.x.title;
   const yTitle = spec.axes?.y?.title ?? spec.encoding.y.title;
@@ -149,7 +154,7 @@ export function buildSlopeModel(spec: SlopeSpec, tokens: ThemeTokens, opts: Buil
     padding,
     font: tokens.font,
     title: titleInput(spec),
-    xAxis: { show: xShow, labels: categories, title: xTitle, edgeAnchored: false },
+    xAxis: { show: xShow, labels: categories, title: xTitle, edgeAnchored: categories.length <= 2 },
     yAxis: { show: yShow, labels: yLabels, title: yTitle },
   });
   const plot = frame.plot;
@@ -179,7 +184,11 @@ export function buildSlopeModel(spec: SlopeSpec, tokens: ThemeTokens, opts: Buil
     return { key: group.key, label: group.label, value: group.value, color, points };
   });
 
-  const baseAxes = { ...spec.axes, y: { grid: false, show: false, ...spec.axes?.y } };
+  const baseAxes = {
+    ...spec.axes,
+    x: { ...spec.axes?.x, show: xShow, labels: xShow ? spec.axes?.x?.labels : false },
+    y: { ...spec.axes?.y, grid: false, show: false, labels: false },
+  };
   const baseSpec: CartesianChartSpec = {
     type: 'line',
     data,

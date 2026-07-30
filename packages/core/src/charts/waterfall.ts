@@ -18,6 +18,7 @@ import { RoughPen } from '../rough';
 import { drawAxesUnderlay, drawOverlay } from '../axes';
 import { addOverlayText } from './chrome';
 import { formatValue, formatNumber } from '../format';
+import { fontString, measureText } from '../render/text';
 import { buildWaterfallModel, type WaterfallBar, type WaterfallModel } from '../runtime/waterfall';
 import type { RenderContext } from './index';
 import { rowAlpha } from './emphasis';
@@ -94,24 +95,45 @@ function barLabelText(bar: WaterfallBar, format?: string): string {
   return bar.delta > 0 ? `+${body}` : body;
 }
 
+function clamp(value: number, min: number, max: number): number {
+  if (max < min) return min;
+  return Math.max(min, Math.min(max, value));
+}
+
+function boxesOverlap(a: { x: number; y: number; width: number; height: number }, b: { x: number; y: number; width: number; height: number }): boolean {
+  return a.x + a.width > b.x + 2 && b.x + b.width > a.x + 2 && a.y + a.height > b.y + 2 && b.y + b.height > a.y + 2;
+}
+
 /** Per-bar value labels, centered just above each bar's top edge. */
 function drawLabels(surface: Surface, model: WaterfallModel): void {
   if (!model.showLabels) return;
   const { tokens, plot } = model;
   const size = tokens.font.size.tiny;
+  const lineH = size * 1.2;
+  const font = fontString(size, tokens.font.family, tokens.font.weight.medium);
+  const placed: { x: number; y: number; width: number; height: number }[] = [];
   for (const bar of model.bars) {
     if (bar.rect.width <= 0 || bar.rect.height <= 0) continue;
     const text = barLabelText(bar, model.format);
-    const top = Math.max(plot.y - 1, bar.rect.y - size - 3);
+    const textW = measureText(text, font).width;
+    const budget = Math.min(Math.max(0, bar.rect.width + 12), Math.max(0, surface.width - 2));
+    if (budget < 12 || (textW > budget && budget < textW * 0.5)) continue;
+    const left = clamp(bar.rect.x + bar.rect.width / 2 - budget / 2, 1, surface.width - budget - 1);
+    const above = bar.rect.y - lineH - 3;
+    const top = above >= plot.y ? above : clamp(bar.rect.y + 2, plot.y, plot.y + plot.height - lineH);
+    const box = { x: left, y: top, width: Math.min(textW, budget), height: lineH };
+    if (placed.some((p) => boxesOverlap(p, box))) continue;
+    placed.push(box);
     addOverlayText(surface, tokens, {
-      left: bar.rect.x - 6,
+      left,
       top,
-      width: bar.rect.width + 12,
+      width: budget,
       text,
       color: tokens.color.text,
       size,
       weight: tokens.font.weight.medium,
       align: 'center',
+      maxWidth: budget,
     });
   }
 }

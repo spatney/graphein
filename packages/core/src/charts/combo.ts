@@ -13,8 +13,7 @@ import type { ChartSpec, ComboSpec } from '../spec/types';
 import type { ThemeTokens } from '../theme';
 import type { InteractionModel } from '../interaction/types';
 import { buildCartesianInteraction } from '../interaction/cartesian';
-import { fontString } from '../render/text';
-import { overlayTextToCanvasCmd, paintCanvasText } from '../render/overlayText';
+import { ellipsize, fontString, measureText } from '../render/text';
 import { crisp } from '../util/math';
 import { TICK_SIZE } from '../layout';
 import { drawAxesUnderlay, drawOverlay } from '../axes';
@@ -24,6 +23,7 @@ import { drawLine } from './line';
 import { drawArea } from './area';
 import { drawBar } from './bar';
 import { drawScatter } from './scatter';
+import { addOverlayText } from './chrome';
 
 const MARK_RENDERERS = {
   line: drawLine,
@@ -58,71 +58,73 @@ function drawRightAxisLabels(surface: Surface, model: ComboModel): void {
   const f = tokens.font;
   const smallFont = fontString(f.size.small, f.family, f.weight.normal);
   const labelLeft = plot.x + plot.width + TICK_SIZE + 4;
-
-  if (surface.headless) {
-    const ctx = surface.marks.ctx;
-    for (const t of model.right.ticks) {
-      paintCanvasText(ctx, {
-        x: labelLeft,
-        y: t.pos,
-        text: t.label,
-        font: smallFont,
-        color: tokens.color.textMuted,
-        size: f.size.small,
-        baseline: 'middle',
-      });
-    }
-    if (model.right.title) {
-      const titleFont = fontString(f.size.base, f.family, f.weight.medium);
-      paintCanvasText(
-        ctx,
-        overlayTextToCanvasCmd(
-          {
-            left: frame.width - Math.round(f.size.base * 0.4),
-            top: plot.y + plot.height / 2,
-            text: model.right.title,
-            color: tokens.color.text,
-            size: f.size.base,
-            transform: 'translate(-50%, -50%) rotate(90deg)',
-          },
-          titleFont,
-        ),
-      );
-    }
-    return;
+  const labelBudget = Math.max(0, frame.originX + frame.width - labelLeft - 2);
+  const readable = (text: string, maxWidth: number): boolean =>
+    maxWidth > 0 &&
+    (measureText(text, smallFont).width <= maxWidth ||
+      ellipsize(text, maxWidth, smallFont).length / Math.max(1, text.length) >= 0.5);
+  const ticks = model.right.ticks.filter((t) => readable(t.label, labelBudget));
+  const minGap = f.size.small * 1.35;
+  const keptTicks: typeof ticks = [];
+  for (const t of ticks) {
+    if (keptTicks.every((k) => Math.abs(k.pos - t.pos) >= minGap)) keptTicks.push(t);
   }
 
-  const overlay = surface.overlay;
-  for (const t of model.right.ticks) {
-    const el = document.createElement('div');
-    el.textContent = t.label;
-    el.style.position = 'absolute';
-    el.style.left = `${labelLeft}px`;
-    el.style.top = `${t.pos}px`;
-    el.style.font = smallFont;
-    el.style.fontSize = `${f.size.small}px`;
-    el.style.color = tokens.color.textMuted;
-    el.style.whiteSpace = 'nowrap';
-    el.style.transform = 'translateY(-50%)';
-    el.style.pointerEvents = 'none';
-    overlay.appendChild(el);
+  for (const t of keptTicks) {
+    addOverlayText(surface, tokens, {
+      left: labelLeft,
+      top: t.pos,
+      text: t.label,
+      color: tokens.color.textMuted,
+      size: f.size.small,
+      transform: 'translateY(-50%)',
+      maxWidth: labelBudget,
+      role: 'axis-label',
+    });
   }
 
   if (model.right.title) {
-    const el = document.createElement('div');
-    el.textContent = model.right.title;
-    el.style.position = 'absolute';
-    el.style.left = `${frame.width - Math.round(f.size.base * 0.4)}px`;
-    el.style.top = `${plot.y + plot.height / 2}px`;
-    el.style.font = fontString(f.size.base, f.family, f.weight.medium);
-    el.style.fontSize = `${f.size.base}px`;
-    el.style.fontWeight = String(f.weight.medium);
-    el.style.color = tokens.color.text;
-    el.style.whiteSpace = 'nowrap';
-    el.style.transform = 'translate(-50%, -50%) rotate(90deg)';
-    el.style.pointerEvents = 'none';
-    overlay.appendChild(el);
+    addOverlayText(surface, tokens, {
+      left: frame.width - Math.round(f.size.base * 0.4),
+      top: plot.y + plot.height / 2,
+      text: model.right.title,
+      color: tokens.color.text,
+      size: f.size.base,
+      weight: f.weight.medium,
+      transform: 'translate(-50%, -50%) rotate(90deg)',
+      maxWidth: plot.height,
+      role: 'axis-title',
+    });
   }
+}
+
+function prepareAxisLabels(model: ComboModel): void {
+  if (model.frame.density === 'compact') {
+    model.base.spec.encoding.y.title = undefined;
+    if (model.base.spec.axes?.y) model.base.spec.axes.y.title = undefined;
+    if (model.right) model.right.title = undefined;
+  }
+  if (model.x.kind !== 'band' || model.xTicks.length <= 1) return;
+  const { font, spacing } = model.tokens;
+  const smallFont = fontString(font.size.small, font.family, font.weight.normal);
+  const budget = Math.max(0, model.frame.xLabelMaxWidth);
+  const readable = (text: string): boolean =>
+    budget > 0 &&
+    (measureText(text, smallFont).width <= budget ||
+      ellipsize(text, budget, smallFont).length / Math.max(1, text.length) >= 0.5);
+  model.xTicks = model.xTicks.filter((t) => readable(t.label));
+  model.base.xTicks = model.xTicks;
+  model.frame.xLabelAngle = 0;
+
+  const widest = model.xTicks.reduce((m, t) => Math.max(m, measureText(t.label, smallFont).width), 0);
+  const slot = model.plot.width / Math.max(1, model.xTicks.length);
+  const minStep = Math.max(font.size.small * 1.35, widest + spacing.sm);
+  if (slot < minStep) {
+    const stride = Math.ceil(minStep / Math.max(slot, 1e-6));
+    model.xTicks = model.xTicks.filter((_, i) => i % stride === 0);
+    model.base.xTicks = model.xTicks;
+  }
+  for (const lm of model.layers) lm.model.xTicks = model.xTicks;
 }
 
 export function drawCombo(
@@ -133,6 +135,7 @@ export function drawCombo(
   context?: RenderContext,
 ): InteractionModel | void {
   const model = buildComboModel(spec as ComboSpec, tokens, size);
+  prepareAxisLabels(model);
   const emphasis = context?.emphasis ?? null;
   for (const lm of model.layers) lm.model.emphasis = emphasis;
 

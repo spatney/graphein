@@ -18,6 +18,7 @@ import { accessor, toKey, toNumber } from '../util/data';
 import { ticks as numericTicks } from '../ticks';
 import { bandScale, linearScale } from '../scales';
 import { formatNumber, formatValue } from '../format';
+import { fontString, measureText } from '../render/text';
 import { computeFrame, NO_PADDING, type Frame } from '../layout';
 import { resolveSketch, type ResolvedSketch } from '../spec/sketch';
 import type { CartesianChartSpec, CartesianModel, Tick, XModel } from './cartesian';
@@ -207,7 +208,10 @@ export function buildWaterfallModel(
 
   // --- Frame ---
   const padding = { ...NO_PADDING, ...spec.padding };
-  const xShow = spec.axes?.x?.show !== false;
+  const xFont = fontString(tokens.font.size.small, tokens.font.family, tokens.font.weight.normal);
+  const widestXLabel = categories.length ? Math.max(...categories.map((c) => measureText(c, xFont).width)) : 0;
+  const readableXLabels = categories.length <= Math.max(2, Math.floor(opts.width / 52)) && widestXLabel <= opts.width * 0.35;
+  const xShow = spec.axes?.x?.show !== false && readableXLabels;
   const yShow = spec.axes?.y?.show !== false;
   const xTitle = spec.axes?.x?.title ?? spec.encoding.stage.title;
   const yTitle = spec.axes?.y?.title ?? spec.encoding.value.title;
@@ -262,7 +266,10 @@ export function buildWaterfallModel(
   }
 
   // --- Synthetic base cartesian model for the axis chrome ---
-  const baseAxes = { ...spec.axes, x: { grid: false, ...spec.axes?.x } };
+  const baseAxes = {
+    ...spec.axes,
+    x: { ...spec.axes?.x, grid: false, show: xShow, labels: xShow ? spec.axes?.x?.labels : false },
+  };
   const baseSpec: CartesianChartSpec = {
     type: 'bar',
     data,

@@ -2,6 +2,7 @@
 import { beforeAll, describe, expect, it } from 'vitest';
 import type { Surface } from '../render/surface';
 import { buildCartesianModel } from '../runtime/cartesian';
+import { renderToContext } from '../runtime/headless';
 import type { BoxSpec } from '../spec/types';
 import { validateSpec } from '../spec/validate';
 import { resolveTheme } from '../theme';
@@ -53,6 +54,11 @@ const boxSpec = (over: Partial<BoxSpec> = {}): BoxSpec => ({
 const build = (spec: BoxSpec, w = 640, h = 400) =>
   buildCartesianModel(spec, resolveTheme('light'), { width: w, height: h });
 
+function renderReport(spec: BoxSpec, width = 240, height = 160) {
+  const { ctx } = fakeContext();
+  return renderToContext({ marks: ctx, width, height }, spec);
+}
+
 describe('box stats and geometry', () => {
   it('validates a basic box spec and computes Tukey quartiles/outliers', () => {
     expect(validateSpec(boxSpec()).errors).toEqual([]);
@@ -82,6 +88,19 @@ describe('box stats and geometry', () => {
     } as unknown as Surface;
     drawBox(surface, build(boxSpec()));
     expect(calls()).toBeGreaterThan(0);
+  });
+
+  it('thins unreadable category labels before the overlay reports collisions', () => {
+    const crowded = Array.from({ length: 44 }, (_, i) => ({
+      category: `Enterprise Customer Success Operations — Western Region Division ${i}`,
+      value: i % 9,
+    }));
+    const report = renderReport(boxSpec({ data: crowded, title: 'crowded boxes' }));
+    const codes = report.diagnostics.filter((d) => d.severity === 'warning').map((d) => d.code);
+    expect(codes).not.toContain('label-collision');
+    expect(codes).not.toContain('text-occluded');
+    expect(codes).not.toContain('text-clipped');
+    expect(codes).not.toContain('axis-label-overlap');
   });
 });
 

@@ -1,7 +1,7 @@
 import { sequential, sequentialColorScale, rgbaToCss } from '../color';
 import { formatValue } from '../format';
 import type { Surface } from '../render/surface';
-import { fontString, measureText } from '../render/text';
+import { ellipsize, fontString, measureText } from '../render/text';
 import { bandScale } from '../scales';
 import { roundedRect } from '../shape';
 import { RoughPen } from '../rough';
@@ -35,6 +35,12 @@ function measureMax(labels: readonly string[], font: string): number {
   let max = 0;
   for (const label of labels) max = Math.max(max, measureText(label, font).width);
   return max;
+}
+
+function readableWithin(text: string, maxWidth: number, font: string): boolean {
+  if (maxWidth <= 0) return false;
+  if (measureText(text, font).width <= maxWidth) return true;
+  return ellipsize(text, maxWidth, font).length / Math.max(1, text.length) >= 0.5;
 }
 
 export function heatmapColorDomain(rows: readonly Datum[], field: string): [number, number] | null {
@@ -86,21 +92,33 @@ function drawLegend(
   ctx.strokeRect(barX + 0.5, barY + 0.5, Math.max(0, barWidth - 1), Math.max(0, barHeight - 1));
 
   const labelTop = barY + barHeight + 3;
+  const labelBudget = Math.max(0, barWidth / 2 - 4);
+  const labelFont = fontString(tokens.font.size.small, tokens.font.family, tokens.font.weight.normal);
+  const minLabel = formatValue(min, spec.encoding.color.format);
+  const maxLabel = formatValue(max, spec.encoding.color.format);
+  if (readableWithin(minLabel, labelBudget, labelFont)) {
   addOverlayText(surface, tokens, {
     left: barX,
     top: labelTop,
-    text: formatValue(min, spec.encoding.color.format),
+    text: minLabel,
     color: tokens.color.textMuted,
     size: tokens.font.size.small,
+    maxWidth: labelBudget,
+    role: 'legend',
   });
+  }
+  if (readableWithin(maxLabel, labelBudget, labelFont)) {
   addOverlayText(surface, tokens, {
     left: barX + barWidth,
     top: labelTop,
-    text: formatValue(max, spec.encoding.color.format),
+    text: maxLabel,
     color: tokens.color.textMuted,
     size: tokens.font.size.small,
     transform: 'translateX(-100%)',
+    maxWidth: labelBudget,
+    role: 'legend',
   });
+  }
 }
 
 export function drawHeatmap(
@@ -191,19 +209,28 @@ export function drawHeatmap(
     ctx.strokeRect(grid.x + 0.5, grid.y + 0.5, Math.max(0, grid.width - 1), Math.max(0, grid.height - 1));
   }
 
+  const yLabelBudget = Math.max(0, leftGutter - tokens.spacing.sm);
+  const yLabelMinGap = labelSize * 1.35;
+  let lastYLabelMid = -Infinity;
   for (const cat of yCats) {
     const sy = yScale.map(cat);
     if (sy === undefined) continue;
+    const mid = sy + yScale.bandwidth / 2;
+    if (mid - lastYLabelMid < yLabelMinGap) continue;
+    if (!readableWithin(cat, yLabelBudget, labelFont)) continue;
     addOverlayText(surface, tokens, {
       left: content.x,
-      top: sy + yScale.bandwidth / 2,
-      width: Math.max(0, leftGutter - tokens.spacing.sm),
+      top: mid,
+      width: yLabelBudget,
       text: cat,
       color: tokens.color.textMuted,
       size: labelSize,
       align: 'right',
       transform: 'translateY(-50%)',
+      maxWidth: yLabelBudget,
+      role: 'axis-label',
     });
+    lastYLabelMid = mid;
   }
 
   const widestX = measureMax(xCats, labelFont);
@@ -213,6 +240,8 @@ export function drawHeatmap(
     if (index % every !== 0) return;
     const sx = xScale.map(cat);
     if (sx === undefined) return;
+    const maxWidth = Math.max(0, Math.min(xScale.step - tokens.spacing.xs, size.width - 4));
+    if (!readableWithin(cat, maxWidth, labelFont)) return;
     addOverlayText(surface, tokens, {
       left: sx + xScale.bandwidth / 2,
       top: xLabelTop,
@@ -220,6 +249,8 @@ export function drawHeatmap(
       color: tokens.color.textMuted,
       size: labelSize,
       transform: 'translateX(-50%)',
+      maxWidth,
+      role: 'axis-label',
     });
   });
 

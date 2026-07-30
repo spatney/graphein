@@ -10,6 +10,7 @@ import type { ThemeTokens } from '../theme';
 import type { Rect, Size } from '../types';
 import { accessor, toKey, toNumber } from '../util/data';
 import type { InteractionModel, TooltipRow } from '../interaction/types';
+import { boxesOverlap } from '../render/labelLedger';
 import { addOverlayText, drawTitleBlock } from './chrome';
 
 export interface SNode {
@@ -43,6 +44,32 @@ export interface Graph {
 }
 
 const center = (n: SNode): number => (n.y0 + n.y1) / 2;
+
+function clamp(value: number, min: number, max: number): number {
+  return Math.min(max, Math.max(min, value));
+}
+
+function spreadCenters(ideal: number[], minGap: number, top: number, bottom: number): number[] {
+  const ordered = ideal.map((y, i) => ({ i, y })).sort((a, b) => a.y - b.y);
+  for (let i = 1; i < ordered.length; i += 1) {
+    if (ordered[i].y < ordered[i - 1].y + minGap) ordered[i].y = ordered[i - 1].y + minGap;
+  }
+  const last = ordered[ordered.length - 1];
+  if (last && last.y > bottom) {
+    const shift = last.y - bottom;
+    for (const item of ordered) item.y -= shift;
+  }
+  if (ordered.length && ordered[0].y < top) {
+    let prev = top - minGap;
+    for (const item of ordered) {
+      item.y = Math.max(item.y, prev + minGap);
+      prev = item.y;
+    }
+  }
+  const out = new Array<number>(ideal.length);
+  for (const item of ordered) out[item.i] = item.y;
+  return out;
+}
 
 function buildGraph(spec: SankeySpec, palette: string[]): Graph {
   const readS = accessor(spec.encoding.source.field);
@@ -391,30 +418,129 @@ export function drawSankey(
   // Labels: outermost columns sit outside the plot in their gutter; interior
   // nodes draw toward the chart center so text stays over the flows, not clipped.
   const mid = area.x + area.width / 2;
-  for (const n of graph.nodes) {
+  const labelRows = graph.nodes.map((n) => {
     const outerLeft = n.layer === 0;
     const outerRight = n.layer === graph.maxLayer && graph.maxLayer > 0;
     const labelRight = outerRight ? true : outerLeft ? false : n.x0 < mid;
-    const cy = center(n);
-    const left = labelRight ? n.x1 + LABEL_GAP : n.x0 - LABEL_GAP;
-    const transform = labelRight ? 'translateY(-50%)' : 'translate(-100%,-50%)';
-    addOverlayText(surface, tokens, {
+    let left = labelRight ? n.x1 + LABEL_GAP : n.x0 - LABEL_GAP;
+    const nextCol = graph.columns[n.layer + 1] ?? [];
+    const prevCol = graph.columns[n.layer - 1] ?? [];
+    const rightLimit =
+      outerRight || nextCol.length === 0
+        ? content.x + content.width
+        : Math.min(...nextCol.map((node) => node.x0)) - LABEL_GAP;
+    const leftLimit =
+      outerLeft || prevCol.length === 0 ? content.x : Math.max(...prevCol.map((node) => node.x1)) + LABEL_GAP;
+    let maxWidth = labelRight ? rightLimit - left : left - leftLimit;
+    maxWidth = Math.max(0, Math.min(content.width * 0.32, maxWidth));
+    if (labelRight) {
+      left = clamp(left, content.x, content.x + content.width - 1);
+    } else {
+      left = clamp(left, content.x + 1, content.x + content.width);
+    }
+    return {
+      node: n,
+      key: `${n.layer}:${labelRight ? 'r' : 'l'}`,
+      labelRight,
+      cy: center(n),
       left,
+      maxWidth,
+    };
+  });
+  const rowGap = 2;
+  const rowHeight = showValues
+    ? f.size.small * 1.2 + rowGap + f.size.tiny * 1.2
+    : f.size.small * 1.2;
+  const keep = new Set<SNode>();
+  const adjustedY = new Map<SNode, number>();
+  const groups = new Map<string, typeof labelRows>();
+  for (const row of labelRows) groups.set(row.key, [...(groups.get(row.key) ?? []), row]);
+  for (const rows of groups.values()) {
+    const capacity = Math.max(1, Math.floor(content.height / rowHeight));
+    const selected =
+      rows.length <= capacity
+        ? rows
+        : [...rows]
+            .sort((a, b) => b.node.value - a.node.value || a.node.index - b.node.index)
+            .slice(0, capacity)
+            .sort((a, b) => a.cy - b.cy);
+    const centers = spreadCenters(
+      selected.map((row) => row.cy),
+      rowHeight,
+      content.y + rowHeight / 2,
+      content.y + content.height - rowHeight / 2,
+    );
+    selected.forEach((row, i) => {
+      keep.add(row.node);
+      adjustedY.set(row.node, centers[i]);
+    });
+  }
+  const drawableRows = labelRows.filter(
+    (row) =>
+      keep.has(row.node) &&
+      row.maxWidth >= 8 &&
+      measureText(row.node.name, labelFont).width <= row.maxWidth &&
+      (!showValues ||
+        measureText(formatValue(row.node.value, sankey.encoding.value.format), valueFont).width <= row.maxWidth),
+  );
+  const accepted: typeof drawableRows = [];
+  const occupied: Rect[] = [];
+  const labelBoxFor = (row: (typeof drawableRows)[number], text: string, font: string, sizePx: number, top: number): Rect => {
+    const width = Math.min(measureText(text, font).width, row.maxWidth);
+    return {
+      x: row.labelRight ? row.left : row.left - width,
+      y: top - (sizePx * 1.2) / 2,
+      width,
+      height: sizePx * 1.2,
+    };
+  };
+  for (const row of [...drawableRows].sort((a, b) => {
+    const aOuter = a.node.layer === 0 || a.node.layer === graph.maxLayer ? 1 : 0;
+    const bOuter = b.node.layer === 0 || b.node.layer === graph.maxLayer ? 1 : 0;
+    return bOuter - aOuter || b.node.value - a.node.value || a.node.index - b.node.index;
+  })) {
+    const cy = adjustedY.get(row.node) ?? row.cy;
+    const boxes = [
+      labelBoxFor(row, row.node.name, labelFont, f.size.small, showValues ? cy - f.size.small * 0.62 : cy),
+    ];
+    if (showValues) {
+      boxes.push(
+        labelBoxFor(
+          row,
+          formatValue(row.node.value, sankey.encoding.value.format),
+          valueFont,
+          f.size.tiny,
+          cy + f.size.small * 0.62,
+        ),
+      );
+    }
+    if (boxes.some((box) => occupied.some((other) => boxesOverlap(box, other, 1)))) continue;
+    occupied.push(...boxes);
+    accepted.push(row);
+  }
+  for (const row of accepted.sort((a, b) => a.node.index - b.node.index)) {
+    const n = row.node;
+    const cy = adjustedY.get(n) ?? row.cy;
+    const transform = row.labelRight ? 'translateY(-50%)' : 'translate(-100%,-50%)';
+    addOverlayText(surface, tokens, {
+      left: row.left,
       top: showValues ? cy - f.size.small * 0.62 : cy,
       text: n.name,
       color: tokens.color.text,
       size: f.size.small,
       weight: f.weight.medium,
       transform,
+      maxWidth: row.maxWidth,
     });
     if (showValues) {
       addOverlayText(surface, tokens, {
-        left,
+        left: row.left,
         top: cy + f.size.small * 0.62,
         text: formatValue(n.value, sankey.encoding.value.format),
         color: tokens.color.textMuted,
         size: f.size.tiny,
         transform,
+        maxWidth: row.maxWidth,
       });
     }
   }

@@ -554,6 +554,7 @@ export function render(
       tokens,
       size,
       model: reportModel,
+      labels: surface.labels.records,
     });
 
     // Animated entrances signal ready on their final frame; everything else now.

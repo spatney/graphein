@@ -4,9 +4,12 @@
   "private": true,
   "type": "module",
   "scripts": {
-    "shots": "node shoot.mjs"
+    "shots": "node shoot.mjs",
+    "test": "playwright test",
+    "test:update": "playwright test --update-snapshots"
   },
   "devDependencies": {
+    "@playwright/test": "1.61.1",
     "playwright": "^1.48.0"
   }
 }

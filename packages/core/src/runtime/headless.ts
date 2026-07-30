@@ -19,6 +19,7 @@ import { resolveSketch } from '../spec/sketch';
 import { applyTransforms } from '../spec/transform';
 import { resolveTheme, withSketchFont } from '../theme';
 import type { Surface } from '../render/surface';
+import { LabelLedger } from '../render/labelLedger';
 import { buildCartesianModel, type CartesianChartSpec } from './cartesian';
 import { buildRenderReport, type RenderReport } from './report';
 import { drawDebugCanvas } from './debug';
@@ -88,6 +89,7 @@ export function renderToContext(target: HeadlessTarget, spec: ChartSpec): Render
     dpr: 1,
     marks: { ctx },
     interaction: { ctx: target.interaction ?? ctx },
+    labels: new LabelLedger(),
   } as unknown as Surface;
 
   // Background.
@@ -150,5 +152,13 @@ export function renderToContext(target: HeadlessTarget, spec: ChartSpec): Render
     renderer(surface, effectiveSpec, tokens, size, rctx);
   }
 
-  return buildRenderReport({ type, spec, data, tokens, size, model: reportModel });
+  return buildRenderReport({
+    type,
+    spec,
+    data,
+    tokens,
+    size,
+    model: reportModel,
+    labels: surface.labels.records,
+  });
 }

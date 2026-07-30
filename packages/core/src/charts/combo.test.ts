@@ -6,6 +6,7 @@ import type { ChartSpec, ComboSpec } from '../spec/types';
 import { resolveTheme } from '../theme';
 import type { Surface } from '../render/surface';
 import { buildComboModel } from '../runtime/combo';
+import { renderToContext } from '../runtime/headless';
 import { drawCombo } from './combo';
 
 beforeAll(() => {
@@ -204,5 +205,24 @@ describe('drawCombo — smoke', () => {
     const text = surface.overlay.textContent ?? '';
     expect(text).toContain('revenue'); // left legend
     expect(text).toContain('units'); // right legend
+  });
+
+  it('budgets crowded x and dual-axis labels in compact charts', () => {
+    const { ctx } = fakeContext();
+    const report = renderToContext({
+      marks: ctx,
+      width: 240,
+      height: 160,
+    }, comboSpec({
+      data: DATA.map((d, i) => ({
+        month: `Enterprise Customer Success Operations — Western Region Division ${d.month}`,
+        revenue: d.revenue * 1.23456789e9,
+        units: (i + 1) * 0.123456789,
+      })),
+      title: 'compact combo',
+    }));
+    const codes = report.diagnostics.filter((d) => d.severity === 'warning').map((d) => d.code);
+    expect(codes).not.toContain('label-collision');
+    expect(codes).not.toContain('text-clipped');
   });
 });

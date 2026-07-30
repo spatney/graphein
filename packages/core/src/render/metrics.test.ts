@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import type { Rect } from '../types';
-import { lineStrokeWidth, markerRadius, markerStroke } from './metrics';
+import { lineStrokeWidth, markerRadius, markerStroke, minimumBarGap, minimumBarWidth } from './metrics';
 
 const plot = (width: number, height: number): Rect => ({ x: 0, y: 0, width, height });
 
@@ -37,5 +37,17 @@ describe('adaptive rendering metrics', () => {
     expect(markerStroke(1)).toBe(1);
     expect(markerStroke(5)).toBeCloseTo(1.6, 6);
     expect(markerStroke(20)).toBe(2.5);
+  });
+
+  it('enforces minimum bar width and reports when it was applied', () => {
+    expect(minimumBarWidth(3)).toEqual({ value: 3, enforced: false });
+    expect(minimumBarWidth(0.25)).toEqual({ value: 1, enforced: true });
+    expect(minimumBarWidth(1, 2)).toEqual({ value: 2, enforced: true });
+  });
+
+  it('enforces minimum bar gap and reports when it was applied', () => {
+    expect(minimumBarGap(1)).toEqual({ value: 1, enforced: false });
+    expect(minimumBarGap(0.2)).toEqual({ value: 0.5, enforced: true });
+    expect(minimumBarGap(0.5, 0.75)).toEqual({ value: 0.75, enforced: true });
   });
 });

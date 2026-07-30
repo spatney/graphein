@@ -137,13 +137,28 @@ export function UsageChart({ spec }) {
 
 ## The spec loop
 
-A generated spec should go through the same path as a handwritten one:
+A generated spec should go through the same path as a handwritten one. `draft()` runs
+that whole path in one call and returns everything the next iteration needs — in the
+browser, or headless with no DOM:
+
+```ts
+import { draft } from 'graphein';
+
+const { spec, valid, errors, warnings, repairs, report, summary } = draft(input, {
+  container: '#app',      // or `target` for a headless 2D context; omit both to skip rendering
+  repairLevel: 'data',    // 'safe' (default) applies only validator-proposed fixes
+});
+```
+
+Rendering is skipped while errors remain, so an invalid spec never reaches the renderer.
+
+The individual steps, when you want them:
 
 1. Build tidy row-oriented data.
-2. Pick a `type` and map fields through `encoding`, or use the fields required by the non-cartesian spec.
+2. Pick a `type` and map fields through `encoding`, or use the fields required by the non-cartesian spec. `listChartTypes()` describes every type with its required channels and a runnable example, `starterSpec(type)` returns a minimal valid spec to fill in, and `recommendChart(rows)` ranks the types that fit your data.
 3. Call `validateSpec(spec)`. If errors include safe fixes, call `repairSpec(spec)` and validate again.
 4. Render with `render(container, spec)` or `<Chart spec={spec} />`.
-5. Use `chart.report()` to check mark counts, clipped labels, legend overflow, contrast diagnostics, and the generated summary.
+5. Use `chart.report()` to check mark counts, clipped or colliding labels, legend overflow, contrast diagnostics, and the generated summary.
 
 ```ts
 import { repairSpec, render, validateSpec } from 'graphein';
@@ -160,7 +175,9 @@ const chart = render('#app', fixed);
 const report = chart.report();
 ```
 
-`validateSpec` reports structural errors with paths and, when the correction is unambiguous, RFC 6902 JSON Patch fixes. `repairSpec` applies the safe fixes. `chart.report()` is computed from the resolved render model, so agents and tests can detect common render issues without image inspection.
+`validateSpec` reports structural errors with paths and, when the correction is unambiguous, RFC 6902 JSON Patch fixes. `repairSpec` applies the safe fixes; `repairSpec(spec, { level: 'data' })` additionally uses the spec's own data to correct a mistyped `field`, scaffold a missing `encoding`, or infer a missing `type` — only when the match is unambiguous, and every change is returned with a rationale. `chart.report()` is computed from the resolved render model, so agents and tests can detect common render issues without image inspection.
+
+Text diagnostics come from a ledger of what each renderer actually drew, so `text-clipped`, `label-collision`, and `text-occluded` apply to every chart type — pie callouts and sankey node names are checked exactly like axis tick labels.
 
 `summarize(spec)` returns a deterministic natural-language description and is also surfaced through `chart.report().summary` and the chart `aria-description`. Set `insights: true` on `line`, `area`, or `bar` to label the max and min. Set `trendline: true` on `scatter`, `line`, or `area` to derive a linear fit; `{ label: true }` adds an R² label. Set `facet: { field }` on `line`, `area`, `bar`, or `scatter` for small multiples with shared scales.
 
@@ -258,9 +275,9 @@ Sketch mode is part of the spec. Set `sketch: true` for default hand-drawn strok
 | [`graphein`](./packages/core) | Framework-agnostic core engine, validators, renderers, transforms, tables, matrices, slicers, and dashboards. |
 | [`@graphein/react`](./packages/react) | React wrapper with `<Chart spec={...} />` and `useChart(spec)`. |
 | [`@graphein/node`](./packages/node) | Headless PNG rendering for canvas-backed charts. |
-| [`graphein-mcp`](./packages/mcp) | MCP server with `render_chart`, `validate_chart`, `repair_chart`, and `summarize_chart`. |
+| [`graphein-mcp`](./packages/mcp) | MCP server with `render_chart`, `critique_chart`, `validate_chart`, `repair_chart`, `recommend_chart`, `list_chart_types`, and `summarize_chart`. |
 | [`apps/gallery`](./apps/gallery) | Vite gallery, Playground, and screenshot harness for development. |
-| [`tests/visual`](./tests/visual) | Playwright visual tests. |
+| [`tests/visual`](./tests/visual) | Playwright visual regression tests. |
 
 ## Development
 
@@ -273,9 +290,12 @@ npm test
 npm run typecheck
 npm run lint
 npm run gallery
+npm run test:visual   # Playwright pixel diffs; see tests/visual/README.md
 ```
 
 The core package is intended to remain dependency-free at runtime. After changing TypeScript spec types, run `npm run gen:schema` and commit the generated `docs/chart-spec.schema.json`. After changing docs that are bundled into the MCP package, run `npm run sync:resources --workspace graphein-mcp`. Regenerate the README montage with `node tests/visual/readme-montage.mjs`.
+
+Visual fidelity is gated by a stress matrix (`packages/core/src/runtime/stress.test.ts`) that renders every chart type across hostile data, four container sizes, and both themes, then judges each render by its own `RenderReport`. Rendering must never throw, never collapse the plot, never raise an `error`, and always draw marks. Remaining known gaps live in `stress.budget.ts` as a ratchet: a new `(chartType, diagnostic)` pair or a count above budget fails CI, and an unreached budget fails too so it gets lowered. After a genuine fix, run `npm run stress:budget --workspace graphein` and commit the smaller numbers.
 
 ## License
 
