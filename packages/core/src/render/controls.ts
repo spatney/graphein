@@ -326,6 +326,9 @@ export function makeDualSlider(
     low: number;
     high: number;
     format?: (v: number) => string;
+    snap?: (v: number) => number;
+    stepValue?: (v: number, steps: number) => number;
+    signal?: AbortSignal;
     onInput?: (low: number, high: number) => void;
     onChange: (low: number, high: number) => void;
   },
@@ -433,16 +436,26 @@ export function makeDualSlider(
     highLabel.textContent = fmt(high);
     thumbLow.setAttribute('aria-valuenow', String(low));
     thumbHigh.setAttribute('aria-valuenow', String(high));
+    thumbLow.setAttribute('aria-valuetext', fmt(low));
+    thumbHigh.setAttribute('aria-valuetext', fmt(high));
   };
   paint();
 
   const quantize = (v: number): number => {
+    if (opts.snap) return clamp(opts.snap(v), opts.min, opts.max);
     const snapped = Math.round((v - opts.min) / step) * step + opts.min;
     return clamp(snapped, opts.min, opts.max);
   };
 
   const dragThumb = (which: 'low' | 'high', startEvent: PointerEvent): void => {
+    if (opts.signal?.aborted) return;
     startEvent.preventDefault();
+    const thumb = which === 'low' ? thumbLow : thumbHigh;
+    try {
+      thumb.setPointerCapture(startEvent.pointerId);
+    } catch {
+      // Not all DOM implementations support pointer capture.
+    }
     const rect = track.getBoundingClientRect();
     const move = (e: PointerEvent): void => {
       const ratio = rect.width <= 0 ? 0 : (e.clientX - rect.left) / rect.width;
@@ -452,24 +465,49 @@ export function makeDualSlider(
       paint();
       opts.onInput?.(low, high);
     };
-    const up = (): void => {
+    const cleanup = (publish: boolean): void => {
       window.removeEventListener('pointermove', move);
       window.removeEventListener('pointerup', up);
-      opts.onChange(low, high);
+      window.removeEventListener('pointercancel', cancel);
+      thumb.removeEventListener('lostpointercapture', cancel);
+      opts.signal?.removeEventListener('abort', abort);
+      if (publish && !opts.signal?.aborted) opts.onChange(low, high);
     };
+    const up = (): void => cleanup(true);
+    const cancel = (): void => cleanup(false);
+    const abort = (): void => cleanup(false);
     window.addEventListener('pointermove', move);
     window.addEventListener('pointerup', up);
+    window.addEventListener('pointercancel', cancel);
+    thumb.addEventListener('lostpointercapture', cancel);
+    opts.signal?.addEventListener('abort', abort, { once: true });
   };
 
   thumbLow.addEventListener('pointerdown', (e) => dragThumb('low', e));
   thumbHigh.addEventListener('pointerdown', (e) => dragThumb('high', e));
 
   const key = (which: 'low' | 'high') => (e: KeyboardEvent): void => {
-    const dir = e.key === 'ArrowRight' || e.key === 'ArrowUp' ? 1 : e.key === 'ArrowLeft' || e.key === 'ArrowDown' ? -1 : 0;
-    if (dir === 0) return;
+    const dir =
+      e.key === 'ArrowRight' || e.key === 'ArrowUp'
+        ? 1
+        : e.key === 'ArrowLeft' || e.key === 'ArrowDown'
+          ? -1
+          : e.key === 'PageUp'
+            ? 10
+            : e.key === 'PageDown'
+              ? -10
+              : 0;
+    const endpoint = e.key === 'Home' ? 'min' : e.key === 'End' ? 'max' : null;
+    if (dir === 0 && endpoint == null) return;
     e.preventDefault();
-    if (which === 'low') low = clamp(quantize(low + dir * step), opts.min, high);
-    else high = clamp(quantize(high + dir * step), low, opts.max);
+    const stepValue = opts.stepValue ?? ((v: number, steps: number) => v + steps * step);
+    if (which === 'low') {
+      const next = endpoint === 'min' ? opts.min : endpoint === 'max' ? high : quantize(stepValue(low, dir));
+      low = clamp(next, opts.min, high);
+    } else {
+      const next = endpoint === 'min' ? low : endpoint === 'max' ? opts.max : quantize(stepValue(high, dir));
+      high = clamp(next, low, opts.max);
+    }
     paint();
     opts.onInput?.(low, high);
     opts.onChange(low, high);

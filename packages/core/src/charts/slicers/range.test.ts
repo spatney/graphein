@@ -94,6 +94,22 @@ describe('drawRange', () => {
     expect(c.store.get('sales')).toEqual({ kind: 'range', field: 'sales', min: 25, max: 50 });
   });
 
+  it('supports page/home/end keys and formatted aria-valuetext', () => {
+    const spec = { type: 'range', field: 'sales', data: rows, min: 0, max: 100, step: 5, format: '$,.0f' } as const;
+    const s = surface();
+    const c = context(rows, { sales: { kind: 'range', field: 'sales', min: 25, max: 75 } });
+
+    drawRange(s, spec, tokens, size, c);
+    const thumbs = s.overlay.querySelectorAll('[role="slider"]');
+    expect(thumbs[0].getAttribute('aria-valuetext')).toBe('$25');
+    thumbs[0].dispatchEvent(new KeyboardEvent('keydown', { key: 'PageUp', bubbles: true }));
+    expect(c.store.get('sales')).toEqual({ kind: 'range', field: 'sales', min: 75, max: 75 });
+    thumbs[0].dispatchEvent(new KeyboardEvent('keydown', { key: 'Home', bubbles: true }));
+    expect(c.store.get('sales')).toEqual({ kind: 'range', field: 'sales', min: 0, max: 75 });
+    thumbs[1].dispatchEvent(new KeyboardEvent('keydown', { key: 'End', bubbles: true }));
+    expect(c.store.get('sales')).toBeNull();
+  });
+
   it('shows an empty numeric-range notice for degenerate data', () => {
     const spec = { type: 'range', field: 'sales', data: [{ sales: 5 }] } as const;
     expectValid(spec);

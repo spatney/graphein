@@ -46,6 +46,20 @@ function toISODate(ms: number): string {
   return `${y}-${m}-${day}`;
 }
 
+function startOfLocalDay(ms: number): number {
+  const d = new Date(ms);
+  return new Date(d.getFullYear(), d.getMonth(), d.getDate()).getTime();
+}
+
+function addLocalDays(ms: number, days: number): number {
+  const d = new Date(ms);
+  return new Date(d.getFullYear(), d.getMonth(), d.getDate() + days).getTime();
+}
+
+function snapLocalDay(ms: number): number {
+  return startOfLocalDay(ms);
+}
+
 function formatDateBound(ms: number, format?: string): string {
   const date = new Date(ms);
   return formatValue(new Date(date.getFullYear(), date.getMonth(), date.getDate()), format);
@@ -75,7 +89,7 @@ export function drawDateRange(
     observeSlicer(surface, shell.host, () => [], tokens, size, s.title);
     return;
   }
-  const [min, max] = ext;
+  const [min, max] = [startOfLocalDay(ext[0]), startOfLocalDay(ext[1])];
 
   const current = currentValue(s, context) as RangeSelection | null;
   const toMs = (v: number | string | undefined, fallback: number): number => {
@@ -101,6 +115,9 @@ export function drawDateRange(
     low,
     high,
     format: fmt,
+    snap: snapLocalDay,
+    stepValue: addLocalDays,
+    signal: context?.signal,
     onChange: (lo, hi) => emit(lo, hi),
   });
 
@@ -135,7 +152,7 @@ export function drawDateRange(
     };
     for (const days of [7, 30, 90]) {
       const chip = makeChip(tokens, `Last ${days}d`);
-      chip.addEventListener('click', () => setRange(Math.max(min, max - days * DAY_MS), max));
+      chip.addEventListener('click', () => setRange(Math.max(min, addLocalDays(max, -days)), max));
       presets.appendChild(chip);
     }
     const all = makeChip(tokens, 'All');

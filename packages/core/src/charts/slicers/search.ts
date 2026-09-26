@@ -48,8 +48,11 @@ export function drawSearch(
 
   const debounceMs = typeof s.debounce === 'number' && s.debounce >= 0 ? s.debounce : 200;
   let timer: ReturnType<typeof setTimeout> | undefined;
+  let pending: string | null = null;
+  let destroyed = false;
 
   const emit = (query: string): void => {
+    if (destroyed) return;
     const trimmed = query.trim();
     publish(s, context, trimmed ? { kind: 'text', field: s.field, query: trimmed } : null);
     shell.setClear(trimmed ? clear : null);
@@ -58,22 +61,51 @@ export function drawSearch(
   const clear = (): void => {
     input.value = '';
     if (timer) clearTimeout(timer);
+    timer = undefined;
+    pending = null;
     emit('');
     input.focus();
+  };
+
+  const flush = (): void => {
+    if (timer) clearTimeout(timer);
+    timer = undefined;
+    if (pending != null) {
+      const value = pending;
+      pending = null;
+      emit(value);
+    }
   };
 
   input.addEventListener('input', () => {
     if (timer) clearTimeout(timer);
     const value = input.value;
-    timer = setTimeout(() => emit(value), debounceMs);
+    pending = value;
+    timer = setTimeout(() => {
+      timer = undefined;
+      pending = null;
+      emit(value);
+    }, debounceMs);
   });
   // Enter publishes immediately (skip the debounce).
   input.addEventListener('keydown', (e) => {
     if (e.key === 'Enter') {
       if (timer) clearTimeout(timer);
+      timer = undefined;
+      pending = null;
       emit(input.value);
     }
   });
+  context?.signal?.addEventListener('abort', () => {
+    if (context.signal?.reason === 'redraw') {
+      flush();
+    } else {
+      destroyed = true;
+      if (timer) clearTimeout(timer);
+      timer = undefined;
+      pending = null;
+    }
+  }, { once: true });
 
   shell.setClear(initial ? clear : null);
   observeSlicer(surface, shell.host, () => [input], tokens, size, s.title);

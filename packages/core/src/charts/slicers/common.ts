@@ -11,7 +11,7 @@ import type { Datum, Rect, Size } from '../../types';
 import type { RenderContext } from '../index';
 import type { BaseSlicerSpec } from '../../spec/types';
 import type { SelectionValue } from '../../spec/selection';
-import { uniqueValues } from '../../util/data';
+import { accessor, toKey, uniqueValues } from '../../util/data';
 import type { Surface } from '../../render/surface';
 import type { ThemeTokens } from '../../theme';
 import { paintCanvasText, type CanvasTextCmd } from '../../render/overlayText';
@@ -42,6 +42,34 @@ export function slicerSource(spec: BaseSlicerSpec, context?: RenderContext): Dat
 /** Distinct values of the slicer's field, in first-seen order. */
 export function slicerOptions(spec: BaseSlicerSpec, context?: RenderContext): unknown[] {
   return uniqueValues(slicerSource(spec, context), spec.field);
+}
+
+export interface SlicerOption {
+  key: string;
+  value: unknown;
+}
+
+/** Distinct slicer options keyed by the canonical data identity. */
+export function slicerOptionRecords(spec: BaseSlicerSpec, context?: RenderContext): SlicerOption[] {
+  const read = accessor(spec.field);
+  const seen = new Set<string>();
+  const out: SlicerOption[] = [];
+  for (const row of slicerSource(spec, context)) {
+    const value = read(row);
+    const key = toKey(value);
+    if (seen.has(key)) continue;
+    seen.add(key);
+    out.push({ key, value });
+  }
+  return out;
+}
+
+export function normalizeMatch(value: string): string {
+  return value.normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase();
+}
+
+export function optionMatches(label: string, query: string): boolean {
+  return normalizeMatch(label).includes(normalizeMatch(query));
 }
 
 /** The slicer's current published value (from the store), or null. */

@@ -24,7 +24,9 @@ import {
   publish,
   slicerLabel,
   slicerOptions,
+  slicerOptionRecords,
   observeSlicer,
+  optionMatches,
   paintSlicerText,
 } from './common';
 
@@ -46,7 +48,8 @@ export function drawList(
     label: slicerLabel(s),
   });
 
-  const options = slicerOptions(s, context);
+  const optionRecords = slicerOptionRecords(s, context);
+  const options = optionRecords.map((o) => o.value);
   const display = (v: unknown): string => formatValue(v, undefined) || '—';
   const current = currentValue(s, context) as SetSelection | null;
   const selected = new Set((current?.kind === 'set' ? current.values : []).map((v) => toKey(v)));
@@ -79,7 +82,7 @@ export function drawList(
     search.setAttribute('aria-label', `Filter ${slicerLabel(s)} options`);
     search.style.flex = '0 0 auto';
     search.addEventListener('input', () => {
-      query = search.value.trim().toLowerCase();
+      query = search.value.trim();
       rebuild();
     });
     shell.body.appendChild(search);
@@ -110,10 +113,10 @@ export function drawList(
   shell.body.appendChild(listEl);
   let hasOptions = false;
   const optionRows = (): ArrayLike<HTMLElement> =>
-    hasOptions ? (listEl.children as HTMLCollectionOf<HTMLElement>) : [];
+    hasOptions ? (Array.from(listEl.children).filter((el) => el.getAttribute('aria-hidden') !== 'true') as HTMLElement[]) : [];
 
-  const visible = (): unknown[] =>
-    query ? options.filter((o) => display(o).toLowerCase().includes(query)) : options;
+  const visible = () =>
+    query ? optionRecords.filter((o) => optionMatches(display(o.value), query)) : optionRecords;
 
   const linkButton = (label: string, onClick: () => void): HTMLButtonElement => {
     const b = document.createElement('button');
@@ -138,14 +141,14 @@ export function drawList(
       toolbar.replaceChildren();
       toolbar.appendChild(
         linkButton('Select all', () => {
-          for (const o of items) selected.add(toKey(o));
+          for (const o of items) selected.add(o.key);
           emit();
           rebuild();
         }),
       );
       toolbar.appendChild(
         linkButton('Clear', () => {
-          for (const o of items) selected.delete(toKey(o));
+          for (const o of items) selected.delete(o.key);
           emit();
           rebuild();
         }),
@@ -167,10 +170,22 @@ export function drawList(
       listEl.appendChild(none);
       return;
     }
-    for (const opt of items) {
-      const key = toKey(opt);
+    const rowHeight = 30;
+    const windowed = items.length > 200;
+    const height = listEl.clientHeight || 240;
+    const start = windowed ? Math.max(0, Math.floor(listEl.scrollTop / rowHeight) - 4) : 0;
+    const end = windowed ? Math.min(items.length, start + Math.ceil(height / rowHeight) + 8) : items.length;
+    if (windowed && start > 0) {
+      const spacer = document.createElement('div');
+      spacer.setAttribute('aria-hidden', 'true');
+      spacer.style.height = `${start * rowHeight}px`;
+      listEl.appendChild(spacer);
+    }
+    for (let i = start; i < end; i += 1) {
+      const opt = items[i];
+      const key = opt.key;
       const row = makeOptionRow(tokens, {
-        label: display(opt),
+        label: display(opt.value),
         selected: selected.has(key),
         checkbox: true,
         onToggle: () => {
@@ -183,7 +198,11 @@ export function drawList(
           }
         },
       });
-      row.title = display(opt);
+      row.title = display(opt.value);
+      row.setAttribute('aria-setsize', String(items.length));
+      row.setAttribute('aria-posinset', String(i + 1));
+      row.style.height = `${rowHeight}px`;
+      row.style.boxSizing = 'border-box';
       row.style.minWidth = '0';
       const text = row.querySelector('span');
       if (text) {
@@ -192,9 +211,16 @@ export function drawList(
       }
       listEl.appendChild(row);
     }
+    if (windowed && end < items.length) {
+      const spacer = document.createElement('div');
+      spacer.setAttribute('aria-hidden', 'true');
+      spacer.style.height = `${(items.length - end) * rowHeight}px`;
+      listEl.appendChild(spacer);
+    }
   };
 
   // Subtle hover is handled by makeOptionRow.
+  listEl.addEventListener('scroll', rebuild);
   rebuild();
   shell.setClear(selected.size ? clearAll : null);
   observeSlicer(

@@ -122,4 +122,38 @@ describe('drawSearch', () => {
     vi.advanceTimersByTime(0);
     expect(c.store.get('customer')).toBeNull();
   });
+
+  it('flushes pending debounced input on redraw abort', () => {
+    vi.useFakeTimers();
+    const spec = { type: 'search', field: 'customer', data: rows, debounce: 200 } as const;
+    const s = surface();
+    const controller = new AbortController();
+    const c = { ...context(), signal: controller.signal };
+
+    drawSearch(s, spec, tokens, size, c);
+    const input = s.overlay.querySelector('input') as HTMLInputElement;
+    input.value = 'Ada';
+    input.dispatchEvent(new Event('input', { bubbles: true }));
+
+    controller.abort('redraw');
+    expect(c.store.get('customer')).toEqual({ kind: 'text', field: 'customer', query: 'Ada' });
+    vi.advanceTimersByTime(200);
+    expect(c.store.get('customer')).toEqual({ kind: 'text', field: 'customer', query: 'Ada' });
+  });
+
+  it('cancels pending debounced input on destroy abort', () => {
+    vi.useFakeTimers();
+    const spec = { type: 'search', field: 'customer', data: rows, debounce: 200 } as const;
+    const s = surface();
+    const controller = new AbortController();
+    const c = { ...context(), signal: controller.signal };
+
+    drawSearch(s, spec, tokens, size, c);
+    const input = s.overlay.querySelector('input') as HTMLInputElement;
+    input.value = 'Grace';
+    input.dispatchEvent(new Event('input', { bubbles: true }));
+    controller.abort('destroy');
+    vi.advanceTimersByTime(200);
+    expect(c.store.get('customer')).toBeNull();
+  });
 });
