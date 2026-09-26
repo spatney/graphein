@@ -21,8 +21,10 @@ import {
   resolveDashboardSections,
   placeViews,
   inheritInto,
+  stripCellHeight,
   type WiredView,
 } from './dashboard';
+import { DEFAULT_BREAKPOINTS, partitionDashboardViews } from './dashboardLayout';
 import { wireViews } from './wire';
 import { renderToContext } from './headless';
 import { createSelectionStore } from '../interaction/store';
@@ -33,11 +35,6 @@ const SECTION_SUBTITLE_H = 18;
 const CARD_HEADER_TITLE_H = 22;
 const CARD_HEADER_SUBTITLE_H = 18;
 const ACCENT_W = 5;
-const DEFAULT_BREAKPOINTS: { maxWidth: number; cols: number }[] = [
-  { maxWidth: 600, cols: 1 },
-  { maxWidth: 960, cols: 6 },
-];
-
 function opaqueBackground(color: string, behind?: string): string | undefined {
   const foreground = parseColor(color);
   if (!foreground || ![foreground.r, foreground.g, foreground.b, foreground.a].every(Number.isFinite)) return undefined;
@@ -217,13 +214,158 @@ export function renderDashboardToContext(target: HeadlessTarget, spec: Dashboard
   }
 
   const wired = wireViews(spec.views as DashboardView[], spec.interactions ?? 'auto') as WiredView[];
-  const sections = resolveDashboardSections(wired, layout);
+  const { stripViews, gridViews } = partitionDashboardViews(wired, layout);
+  const sections = resolveDashboardSections(gridViews, layout);
   const clippedViews: RenderDiagnostic[] = [];
   let naturalRight = target.width;
   let naturalBottom = cursorY;
 
+  const renderCard = (cell: WiredView, cx: number, cy: number, cw: number, ch: number, overlapsPaintedCard: boolean): void => {
+    naturalRight = Math.max(naturalRight, cx + cw + pad);
+    naturalBottom = Math.max(naturalBottom, cy + ch);
+    const framed = cell.frame ?? true;
+    const hasHeader = !!(cell.title || cell.subtitle);
+    const inset = cell.padding === 'none' ? 0 : tokens.spacing.sm;
+    const cardTitleHeight = Math.max(CARD_HEADER_TITLE_H, Math.ceil(tokens.font.size.base * 1.2) + 4);
+    const cardSubtitleHeight = Math.max(CARD_HEADER_SUBTITLE_H, Math.ceil(tokens.font.size.small * 1.2) + 4);
+    const headerH = hasHeader
+      ? tokens.spacing.sm +
+        (cell.title ? cardTitleHeight : 0) +
+        (cell.subtitle ? cardSubtitleHeight : 0) +
+        tokens.spacing.xs
+      : 0;
+    const cardBackground = cell.background ?? (framed ? tokens.color.surface : pageBackground);
+    const cardBackdrop = opaqueBackground(cardBackground, overlapsPaintedCard ? undefined : pageBackdrop) ?? cardBackground;
+    ctx.save();
+    if (cell.background || framed) {
+      ctx.fillStyle = cell.background ?? tokens.color.surface;
+      ctx.fillRect(cx, cy, cw, ch);
+    }
+    if (framed) {
+      ctx.strokeStyle = tokens.color.border;
+      ctx.lineWidth = 1;
+      ctx.strokeRect(cx, cy, cw, ch);
+    }
+    if (cell.accent) {
+      ctx.fillStyle = cell.accent;
+      ctx.fillRect(cx, cy, ACCENT_W, ch);
+    }
+    if (cell.title) {
+      text(target, ledger, {
+        text: cell.title,
+        x: cx + tokens.spacing.md,
+        y: cy + tokens.spacing.sm,
+        width: Math.max(1, cw - tokens.spacing.md * 2),
+        color: textColor('text', cardBackdrop, cell.spec.theme),
+        size: tokens.font.size.base,
+        family: tokens.font.family,
+        weight: tokens.font.weight.medium,
+        role: 'title',
+        path: `/views/${viewIndices.get(cell.id)}/title`,
+        background: cardBackdrop,
+      });
+    }
+    if (cell.subtitle) {
+      text(target, ledger, {
+        text: cell.subtitle,
+        x: cx + tokens.spacing.md,
+        y: cy + tokens.spacing.sm + (cell.title ? cardTitleHeight : 0),
+        width: Math.max(1, cw - tokens.spacing.md * 2),
+        color: textColor('textMuted', cardBackdrop, cell.spec.theme),
+        size: tokens.font.size.small,
+        family: tokens.font.family,
+        weight: tokens.font.weight.normal,
+        role: 'subtitle',
+        path: `/views/${viewIndices.get(cell.id)}/subtitle`,
+        background: cardBackdrop,
+      });
+    }
+    ctx.restore();
+
+    const contentX = cx + inset;
+    const contentY = cy + headerH + inset;
+    const contentW = cw - inset * 2;
+    const contentH = ch - headerH - inset * 2;
+    const viewSpec = inheritInto(cell.spec, spec, tokens, hasHeader) as ChartSpec;
+    ctx.save();
+    ctx.translate(contentX, contentY);
+    ctx.beginPath();
+    ctx.rect(0, 0, contentW, contentH);
+    ctx.clip();
+    try {
+      if (contentW <= 1 || contentH <= 1) {
+        diagnostics.push({
+          code: 'empty-view',
+          severity: 'error',
+          message: `View "${cell.id}" collapsed to ${Math.round(contentW)}×${Math.round(contentH)}px.`,
+          details: { viewId: cell.id, viewType: cell.spec.type },
+          viewId: cell.id,
+          path: `/views/${viewIndices.get(cell.id)}`,
+        });
+      } else {
+        const pageClip = target.clip ?? { x: 0, y: 0, width: target.width, height: target.height };
+        const left = Math.max(contentX, pageClip.x);
+        const top = Math.max(contentY, pageClip.y);
+        const right = Math.min(contentX + contentW, pageClip.x + pageClip.width);
+        const bottom = Math.min(contentY + contentH, pageClip.y + pageClip.height);
+        const clip = { x: left - contentX, y: top - contentY, width: Math.max(0, right - left), height: Math.max(0, bottom - top) };
+        const visibleCardWidth = Math.max(0, Math.min(cx + cw, pageClip.x + pageClip.width) - Math.max(cx, pageClip.x));
+        const visibleCardHeight = Math.max(0, Math.min(cy + ch, pageClip.y + pageClip.height) - Math.max(cy, pageClip.y));
+        const r = renderToContext({ marks: ctx, interaction: target.interaction, width: contentW, height: contentH,
+          clip, store, frame: framed }, viewSpec);
+        reports.push({ id: cell.id, index: viewIndices.get(cell.id)!, report: r });
+        if (visibleCardWidth + 1e-6 < cw || visibleCardHeight + 1e-6 < ch) clippedViews.push({
+          code: 'view-clipped', severity: 'warning', viewId: cell.id,
+          path: `/views/${viewIndices.get(cell.id)}`,
+          message: `View "${cell.id}" is clipped by the ${Math.round(pageClip.width)}×${Math.round(pageClip.height)}px static viewport; unlike the browser, this output cannot scroll.`,
+          details: {
+            viewId: cell.id, visibleWidth: clip.width, visibleHeight: clip.height,
+            visibleCardWidth, visibleCardHeight,
+            viewBounds: { x: cx, y: cy, width: cw, height: ch },
+            contentBounds: { x: contentX, y: contentY, width: contentW, height: contentH },
+            viewport: { ...pageClip },
+          },
+          action: { kind: 'presentation', safety: 'default-only', paths: ['/dimensions'] },
+        });
+      }
+    } catch (error) {
+      diagnostics.push({
+        code: 'view-render-error',
+        severity: 'error',
+        message: `View "${cell.id}" failed to render: ${(error as Error)?.message ?? String(error)}`,
+        details: { viewId: cell.id, viewType: cell.spec.type },
+        viewId: cell.id,
+        path: `/views/${viewIndices.get(cell.id)}`,
+      });
+    }
+    ctx.restore();
+  };
+
+  if (stripViews.length) {
+    const minW = 200;
+    const desiredW = Math.max(minW, 220);
+    const perRow = Math.max(1, Math.floor((innerW + gap) / (desiredW + gap)));
+    const cellW = (innerW - gap * (perRow - 1)) / perRow;
+    let row = 0;
+    let col = 0;
+    let rowBottom = cursorY;
+    for (const view of stripViews) {
+      const h = stripCellHeight(view, layout.rowHeight);
+      const x = pageX + pad + col * (cellW + gap);
+      const y = cursorY + row * (h + gap);
+      renderCard(view, x, y, cellW, h, false);
+      rowBottom = Math.max(rowBottom, y + h);
+      col += 1;
+      if (col >= perRow) {
+        col = 0;
+        row += 1;
+      }
+    }
+    cursorY = rowBottom + gap;
+    naturalBottom = Math.max(naturalBottom, cursorY);
+  }
+
   for (const section of sections) {
-    if (section.collapsed) continue;
     if (section.section?.title) {
       text(target, ledger, {
         text: section.section.title,
@@ -254,6 +396,11 @@ export function renderDashboardToContext(target: HeadlessTarget, spec: Dashboard
       });
       cursorY += Math.max(SECTION_SUBTITLE_H, Math.ceil(tokens.font.size.small * 1.2) + 4);
     }
+    if (section.collapsed) {
+      naturalBottom = Math.max(naturalBottom, cursorY);
+      cursorY += gap;
+      continue;
+    }
     const baseCols = Math.max(1, section.cols);
     const cols = effectiveCols(innerW, baseCols);
     const colW = (innerW - gap * (cols - 1)) / cols;
@@ -261,6 +408,12 @@ export function renderDashboardToContext(target: HeadlessTarget, spec: Dashboard
     const painted: GridSlot[] = [];
     let maxBottom = cursorY;
     for (const cell of cells) {
+      if (cell.placement) diagnostics.push({
+        ...cell.placement,
+        severity: 'warning',
+        viewId: cell.view.id,
+        path: `/views/${viewIndices.get(cell.view.id)}`,
+      });
       if (cell.hidden) continue;
       const slot = { x: cell.x!, y: cell.y!, w: cell.w, h: cell.h };
       const overlapsPaintedCard = painted.some((other) => overlapsSlot(slot, other));

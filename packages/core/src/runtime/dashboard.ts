@@ -13,11 +13,12 @@ import type { ChartSpec } from '../spec/types';
 import type { DashboardLayout, DashboardSection, DashboardSpec, DashboardView } from '../spec/dashboard';
 import type { SelectionValue } from '../spec/selection';
 import { resolveTheme, type ThemeTokens } from '../theme';
-import { createSelectionStore, type SelectionStore } from '../interaction/store';
+import { createSelectionStore, type SelectionListener, type SelectionStore } from '../interaction/store';
 import { render, type ChartInstance, type SelectionChangeListener } from './render';
 import { createInspector, type Inspector } from './inspect';
 import { validateSpec } from '../spec/validate';
 import { wireViews, isSlicerType } from './wire';
+import { DEFAULT_BREAKPOINTS, partitionDashboardViews } from './dashboardLayout';
 import { aggregateDashboardReports, type RenderReport, type RenderDiagnostic, type DashboardRenderReport } from './report';
 import { LabelLedger, recordDomLabels, type LabelRole } from '../render/labelLedger';
 
@@ -63,12 +64,6 @@ const DENSITY: Record<NonNullable<DashboardLayout['density']>, { rowHeight: numb
   standard: { rowHeight: DEFAULTS.rowHeight, gap: DEFAULTS.gap },
   comfortable: { rowHeight: 116, gap: 18 },
 };
-const DEFAULT_BREAKPOINTS: { maxWidth: number; cols: number }[] = [
-  { maxWidth: 600, cols: 1 },
-  { maxWidth: 960, cols: 6 },
-];
-/** Compact slicers that belong in the top navigator strip (lists stay in the grid). */
-const STRIP_SLICERS = new Set(['dropdown', 'search', 'dateRange', 'range']);
 const DASHBOARD_CLASS = 'graphein-dashboard';
 const DASHBOARD_CELL_CLASS = 'graphein-dashboard-cell';
 const DASHBOARD_SOURCE_CLASS = 'is-source';
@@ -107,12 +102,52 @@ function selectionIsActive(value: SelectionValue | null | unknown): boolean {
   return true;
 }
 
+type CoalescedSelectionStore = SelectionStore & { flush(): void; destroy(): void };
+
+function coalescedStore(base: SelectionStore): CoalescedSelectionStore {
+  const listeners = new Set<SelectionListener>();
+  const pending = new Map<string, SelectionValue | null>();
+  let queued = false;
+  const flush = (): void => {
+    if (pending.size === 0) return;
+    queued = false;
+    const batch = [...pending];
+    pending.clear();
+    for (const [name, value] of batch) {
+      for (const listener of [...listeners]) listener(name, value);
+    }
+  };
+  const schedule = (name: string, value: SelectionValue | null): void => {
+    pending.set(name, value);
+    if (queued) return;
+    queued = true;
+    queueMicrotask(flush);
+  };
+  const unsubscribe = base.subscribe(schedule);
+  return {
+    get: (name) => base.get(name),
+    set: (name, value) => base.set(name, value),
+    clear: (name) => base.clear(name),
+    all: () => base.all(),
+    subscribe(listener) {
+      listeners.add(listener);
+      return () => listeners.delete(listener);
+    },
+    flush,
+    destroy() {
+      unsubscribe();
+      pending.clear();
+      listeners.clear();
+    },
+  };
+}
+
 /**
  * Height for a navigator-strip cell. Slider-based slicers (`dateRange`, `range`)
  * need room for their header, preset chips, and the dual-slider track + thumbs,
  * which the default compact height clips; titled cards add a header bar on top.
  */
-function stripCellHeight(view: DashboardView, rowHeight: number): number {
+export function stripCellHeight(view: DashboardView, rowHeight: number): number {
   const titled = !!(view.title || view.subtitle);
   const titlePad = titled ? 30 : 0;
   const base = Math.max(96, rowHeight + 8);
@@ -136,6 +171,7 @@ export type DashboardCell = {
   baseCols: number;
   /** Responsive hidden views do not reserve a grid footprint. */
   hidden?: boolean;
+  placement?: { code: 'dashboard-placement-adjusted'; message: string; details: Record<string, unknown> };
 };
 type Cell = DashboardCell;
 export type { WiredView };
@@ -242,6 +278,13 @@ export function placeViews(
     cell.y = y;
     occupied.push({ x, y, w: cell.w, h: cell.h });
   };
+  const markAdjusted = (cell: Cell, reason: string, from: { x?: number; y?: number }, to: { x: number; y: number }): void => {
+    cell.placement = {
+      code: 'dashboard-placement-adjusted',
+      message: `View "${cell.view.id}" was moved because its requested dashboard placement ${reason}.`,
+      details: { viewId: cell.view.id, requested: from, resolved: to, columns, span: { w: cell.w, h: cell.h } },
+    };
+  };
   const atColumn = (cell: Cell, x: number, startY = 1): number => {
     let y = startY;
     for (;;) {
@@ -260,16 +303,31 @@ export function placeViews(
   for (const cell of visible) {
     if (cell.y != null && cell.x == null) {
       let x = 1;
+      let y = cell.y!;
       for (;;) {
-        const hits = occupied.filter((slot) => overlaps({ x, y: cell.y!, w: cell.w, h: cell.h }, slot));
+        if (x + cell.w - 1 > columns) {
+          const nextY = atColumn(cell, 1, y + 1);
+          markAdjusted(cell, 'would escape the grid columns', { y: cell.y }, { x: 1, y: nextY });
+          x = 1;
+          y = nextY;
+          break;
+        }
+        const hits = occupied.filter((slot) => overlaps({ x, y, w: cell.w, h: cell.h }, slot));
         if (!hits.length) break;
         x = hits.reduce((next, slot) => Math.max(next, slot.x + slot.w), x);
       }
-      reserve(cell, x, cell.y);
+      reserve(cell, x, y);
     }
   }
   for (const cell of visible) {
-    if (cell.x != null && cell.y == null) reserve(cell, cell.x, atColumn(cell, cell.x));
+    if (cell.x != null && cell.y == null) {
+      let x = cell.x;
+      if (x + cell.w - 1 > columns) {
+        x = 1;
+        markAdjusted(cell, 'would escape the grid columns', { x: cell.x }, { x, y: atColumn(cell, x) });
+      }
+      reserve(cell, x, atColumn(cell, x));
+    }
   }
   const automatic = visible.filter((cell) => cell.x == null && cell.y == null);
   if (fullWidth && preset === 'sidebar') {
@@ -358,11 +416,13 @@ export function renderDashboard(
 ): DashboardInstance {
   const container = resolveContainer(target);
   const store = options?.store ?? createSelectionStore();
+  const childStore = coalescedStore(store);
 
   let currentSpec = spec;
   const instances: ChartInstance[] = [];
   const mounted: Array<{ instance: ChartInstance; id: string; index: number; host: HTMLElement }> = [];
   const mountErrors: Array<{ host: HTMLElement; diagnostic: RenderDiagnostic }> = [];
+  const layoutDiagnostics: RenderDiagnostic[] = [];
   const chrome: Array<{ el: HTMLElement; role: LabelRole; path: string; background: string }> = [];
   const hostListeners = new Set<SelectionChangeListener>();
   let root: HTMLElement | undefined;
@@ -371,7 +431,7 @@ export function renderDashboard(
   // Recreated each build() (the root is rebuilt); disconnected in teardown().
   let dashboardInspector: Inspector | undefined;
   let destroyed = false;
-  let sourceCells = new Map<string, HTMLElement>();
+  let sourceCells = new Map<string, Set<HTMLElement>>();
   const visible = (element: HTMLElement): boolean => {
     for (let el: HTMLElement | null = element; el && el !== root; el = el.parentElement) {
       if (el.style.display === 'none' || el.style.visibility === 'hidden') return false;
@@ -380,9 +440,9 @@ export function renderDashboard(
   };
 
   const syncSourceCell = (name: string, value: SelectionValue | null): void => {
-    const cell = sourceCells.get(name);
-    if (!cell) return;
-    cell.classList.toggle(DASHBOARD_SOURCE_CLASS, selectionIsActive(value));
+    const cells = sourceCells.get(name);
+    if (!cells) return;
+    for (const cell of cells) cell.classList.toggle(DASHBOARD_SOURCE_CLASS, selectionIsActive(value));
   };
 
   const build = (): void => {
@@ -477,20 +537,14 @@ export function renderDashboard(
     const wired = wireViews(currentSpec.views as DashboardView[], currentSpec.interactions ?? 'auto') as WiredView[];
 
     // ---- Partition: top-strip navigators vs grid views ---------------------
-    const sectionedIds = new Set((layout.sections ?? []).flatMap((section) => section.views));
-    const stripViews =
-      navMode === 'top'
-        ? wired.filter((v) => STRIP_SLICERS.has(v.spec.type) && v.x == null && v.y == null && !sectionedIds.has(v.id))
-        : [];
-    const stripIds = new Set(stripViews.map((v) => v.id));
-    const gridViews = wired.filter((v) => !stripIds.has(v.id));
+    const { stripViews, gridViews } = partitionDashboardViews(wired, { ...layout, navigators: navMode });
 
     const mount = (host: HTMLElement, view: WiredView): void => {
       const finalSpec = inheritInto(view.spec, currentSpec, tokens, !!(view.title || view.subtitle));
       const index = currentSpec.views.findIndex((v) => v.id === view.id);
       try {
         const instance = render(host, finalSpec, {
-          store, frame: view.frame ?? true, inspect: options?.inspect,
+          store: childStore, frame: view.frame ?? true, inspect: options?.inspect,
           get synchronous() { return options?.synchronous; },
         });
         instances.push(instance);
@@ -610,7 +664,9 @@ export function renderDashboard(
 
     const registerSourceCell = (view: WiredView, cell: HTMLElement): void => {
       for (const name of publishingParams(view)) {
-        sourceCells.set(name, cell);
+        const cells = sourceCells.get(name) ?? new Set<HTMLElement>();
+        cells.add(cell);
+        sourceCells.set(name, cells);
         syncSourceCell(name, store.get(name));
       }
     };
@@ -752,6 +808,15 @@ export function renderDashboard(
 
       const cells = placeViews(plan.views, plan.cols, layout.preset ?? 'auto');
       for (const cellInfo of cells) {
+        if (cellInfo.placement) {
+          const index = currentSpec.views.findIndex((v) => v.id === cellInfo.view.id);
+          layoutDiagnostics.push({
+            ...cellInfo.placement,
+            severity: 'warning',
+            viewId: cellInfo.view.id,
+            path: `/views/${index}`,
+          });
+        }
         const { cell, host } = createCard(cellInfo.view);
         registerSourceCell(cellInfo.view, cell);
         grid.appendChild(cell);
@@ -861,6 +926,7 @@ export function renderDashboard(
     instances.length = 0;
     mounted.length = 0;
     mountErrors.length = 0;
+    layoutDiagnostics.length = 0;
     chrome.length = 0;
     if (root && root.parentNode) root.parentNode.removeChild(root);
     root = undefined;
@@ -893,7 +959,10 @@ export function renderDashboard(
         if (!recordDomLabels(ledger, item.el, { x: rect?.left ?? 0, y: rect?.top ?? 0 },
           item.background, item.role, item.path)) measured = false;
       }
-      const diagnostics = mountErrors.filter((e) => visible(e.host)).map((e) => e.diagnostic);
+      const diagnostics = [
+        ...layoutDiagnostics,
+        ...mountErrors.filter((e) => visible(e.host)).map((e) => e.diagnostic),
+      ];
       const reports: NonNullable<RenderReport['views']> = [];
       for (const mountedView of mounted) {
         if (!visible(mountedView.host)) continue;
@@ -936,9 +1005,11 @@ export function renderDashboard(
     },
     setSelection(name: string, value: SelectionValue | null): void {
       store.set(name, value);
+      childStore.flush();
     },
     clearSelection(name?: string): void {
       store.clear(name);
+      childStore.flush();
     },
     on(_event: 'selectionchange', listener: SelectionChangeListener): () => void {
       hostListeners.add(listener);
@@ -959,6 +1030,7 @@ export function renderDashboard(
     destroy(): void {
       destroyed = true;
       unsubscribe();
+      childStore.destroy();
       hostListeners.clear();
       teardown();
     },
