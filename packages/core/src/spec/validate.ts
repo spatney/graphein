@@ -77,6 +77,10 @@ const REQUIRED_CHANNELS = Object.freeze(Object.fromEntries(
 ) as { readonly [K in ChartType]: readonly string[] });
 
 const AGG_OPS = ['sum', 'mean', 'avg', 'min', 'max', 'count', 'countDistinct', 'median', 'first', 'last'];
+const FIELD_TYPES = ['quantitative', 'temporal', 'ordinal', 'nominal'];
+const SCALE_TYPES = ['linear', 'log', 'time', 'band', 'point'];
+const FIELD_DEF_KEYS = ['field', 'type', 'aggregate', 'title', 'format', 'scale'];
+const SCALE_KEYS = ['type', 'domain', 'nice', 'zero', 'clamp', 'padding', 'base', 'reverse'];
 const DENSITIES = ['comfortable', 'standard', 'compact'];
 const COMBO_MARKS = ['line', 'bar', 'area', 'scatter'];
 const COMBO_AXES = ['left', 'right'];
@@ -86,6 +90,14 @@ const DEBUG_SECTIONS = ['preview', 'spec', 'data', 'validation', 'report', 'summ
 
 function isObject(v: unknown): v is Record<string, unknown> {
   return typeof v === 'object' && v !== null && !Array.isArray(v);
+}
+
+function warnUnknownKeys(path: string, obj: Record<string, unknown>, allowed: readonly string[], warn: Reporter): void {
+  for (const key of Object.keys(obj)) {
+    if (allowed.includes(key)) continue;
+    const cands = suggestions(key, allowed);
+    warn(`${path}.${key}`, `Unknown property "${key}" on "${path}".`, cands.length ? { suggestion: { kind: 'enum', candidates: cands } } : undefined);
+  }
 }
 
 function validatePalette(palette: unknown, path: string, err: Reporter): void {
@@ -116,11 +128,121 @@ function validateThemePalette(theme: unknown, warn: Reporter): void {
   }
 }
 
+function validateScale(path: string, scale: unknown, err: Reporter, warn: Reporter): void {
+  if (scale === undefined) return;
+  if (!isObject(scale)) {
+    err(path, '"scale" must be an object.');
+    return;
+  }
+  warnUnknownKeys(path, scale, SCALE_KEYS, warn);
+  if (scale.type !== undefined && !SCALE_TYPES.includes(scale.type as string)) {
+    err(`${path}.type`, `Expected "type" to be one of: ${SCALE_TYPES.join(', ')}.`, enumRepair(`${path}.type`, scale.type, SCALE_TYPES));
+  }
+  const domain = scale.domain;
+  if (domain !== undefined) {
+    if (!Array.isArray(domain) || domain.length !== 2) {
+      err(`${path}.domain`, '"domain" must be a [min, max] pair or two category values.');
+    } else {
+      const allNumbers = domain.every((v) => typeof v === 'number' && Number.isFinite(v));
+      const allStrings = domain.every((v) => typeof v === 'string');
+      if (!allNumbers && !allStrings) {
+        err(`${path}.domain`, '"domain" must contain either two finite numbers or two strings.');
+      } else if (allNumbers && (domain[0] as number) >= (domain[1] as number)) {
+        err(`${path}.domain`, '"domain" min must be less than max.');
+      } else if (scale.type === 'log' && allNumbers && domain.some((v) => (v as number) <= 0)) {
+        warn(`${path}.domain`, 'A "log" scale needs a strictly positive domain; values <= 0 have no logarithm. The domain will be clamped to the positive data range.', {
+          rule: 'log-scale-nonpositive-domain',
+          severity: 'warning',
+          fix: [{ op: 'remove', path: toPointer(`${path}.domain`) }],
+        });
+      }
+    }
+  }
+  for (const key of ['nice', 'zero', 'clamp', 'reverse'] as const) {
+    if (scale[key] !== undefined && typeof scale[key] !== 'boolean') err(`${path}.${key}`, `"${key}" must be a boolean.`);
+  }
+  if (scale.padding !== undefined && (typeof scale.padding !== 'number' || !Number.isFinite(scale.padding) || scale.padding < 0 || scale.padding > 1)) {
+    err(`${path}.padding`, '"padding" must be a finite number between 0 and 1.');
+  }
+  if (scale.base !== undefined && (typeof scale.base !== 'number' || !Number.isFinite(scale.base) || scale.base <= 0 || scale.base === 1)) {
+    err(`${path}.base`, '"base" must be a finite positive number other than 1.');
+  }
+}
+
+function validateFieldDef(
+  path: string,
+  def: unknown,
+  checkField: (path: string, field: unknown) => void,
+  err: Reporter,
+  warn: Reporter,
+): void {
+  if (!isObject(def)) {
+    err(path, 'Encoding channels must be field definition objects.');
+    return;
+  }
+  warnUnknownKeys(path, def, FIELD_DEF_KEYS, warn);
+  checkField(`${path}.field`, def.field);
+  if (def.type !== undefined && !FIELD_TYPES.includes(def.type as string)) {
+    err(`${path}.type`, `Expected "type" to be one of: ${FIELD_TYPES.join(', ')}.`, enumRepair(`${path}.type`, def.type, FIELD_TYPES));
+  }
+  if (def.aggregate !== undefined && !AGG_OPS.includes(def.aggregate as string)) {
+    err(`${path}.aggregate`, `Expected "aggregate" to be one of: ${AGG_OPS.join(', ')}.`, enumRepair(`${path}.aggregate`, def.aggregate, AGG_OPS));
+  }
+  for (const key of ['title', 'format'] as const) {
+    if (def[key] !== undefined && typeof def[key] !== 'string') err(`${path}.${key}`, `"${key}" must be a string.`);
+  }
+  validateScale(`${path}.scale`, def.scale, err, warn);
+}
+
+function validateValueRef(
+  path: string,
+  ref: unknown,
+  label: string,
+  required: boolean,
+  checkField: (path: string, field: unknown) => void,
+  err: Reporter,
+): void {
+  if (ref === undefined) {
+    if (required) err(path, `"${label}" requires a "${path}" (a number or { field, aggregate? }).`);
+    return;
+  }
+  if (isObject(ref)) {
+    checkField(`${path}.field`, ref.field);
+    if (ref.aggregate !== undefined && !AGG_OPS.includes(ref.aggregate as string)) {
+      err(`${path}.aggregate`, `Expected "aggregate" to be one of: ${AGG_OPS.join(', ')}.`, enumRepair(`${path}.aggregate`, ref.aggregate, AGG_OPS));
+    }
+  } else if (typeof ref !== 'number') {
+    err(path, `"${path}" must be a number or an object with a "field".`);
+  } else if (!Number.isFinite(ref)) {
+    err(path, `"${path}" must be a finite number.`);
+  }
+}
+
+function validateBinParams(path: string, bin: Record<string, unknown>, err: Reporter): void {
+  if (bin.maxbins !== undefined && (typeof bin.maxbins !== 'number' || !Number.isInteger(bin.maxbins) || bin.maxbins < 1)) {
+    err(`${path}.maxbins`, '"maxbins" must be a positive integer.');
+  }
+  if (bin.step !== undefined && (typeof bin.step !== 'number' || !Number.isFinite(bin.step) || bin.step <= 0)) {
+    err(`${path}.step`, '"step" must be a finite positive number.');
+  }
+  if (bin.extent !== undefined) {
+    const e = bin.extent as unknown;
+    if (!Array.isArray(e) || e.length !== 2 || e.some((x) => typeof x !== 'number' || !Number.isFinite(x))) {
+      err(`${path}.extent`, '"extent" must be a [min, max] pair of finite numbers.');
+    } else if (e[0] >= e[1]) {
+      err(`${path}.extent`, '"extent" min must be less than max.');
+    }
+  }
+  if (bin.nice !== undefined && typeof bin.nice !== 'boolean') {
+    err(`${path}.nice`, '"nice" must be a boolean.');
+  }
+}
+
 /**
  * Validate a chart spec, returning friendly, path-pointed errors and warnings.
  * Designed so an agent can read the messages and fix its spec without guessing.
  */
-export function validateSpec(spec: unknown): ValidationResult {
+function validateSpecInner(spec: unknown): ValidationResult {
   const errors: ValidationError[] = [];
   const warnings: ValidationError[] = [];
   const err = (path: string, message: string, extra?: Partial<ValidationError>) =>
@@ -201,22 +323,18 @@ export function validateSpec(spec: unknown): ValidationResult {
 
   // A ValueRef is a literal number or { field, aggregate? } (kpi/gauge/bullet).
   const checkValueRef = (path: string, ref: unknown, label: string, required: boolean) => {
-    if (ref === undefined) {
-      if (required) err(path, `"${label}" requires a "${path}" (a number or { field, aggregate? }).`);
-      return;
-    }
-    if (isObject(ref)) {
-      checkField(`${path}.field`, ref.field);
-    } else if (typeof ref !== 'number') {
-      err(path, `"${path}" must be a number or an object with a "field".`);
-    } else if (!Number.isFinite(ref)) {
-      err(path, `"${path}" must be a finite number.`);
-    }
+    validateValueRef(path, ref, label, required, checkField, err);
   };
+
+  const encoding = spec.encoding;
+  if (isObject(encoding)) {
+    for (const [ch, channel] of Object.entries(encoding)) {
+      validateFieldDef(`encoding.${ch}`, channel, checkField, err, warn);
+    }
+  }
 
   // Encoding-based charts (those with required channels).
   if (REQUIRED_CHANNELS[type].length > 0) {
-    const encoding = spec.encoding;
     if (!isObject(encoding)) {
       err('encoding', `"${type}" requires an "encoding" object.`);
     } else {
@@ -224,34 +342,7 @@ export function validateSpec(spec: unknown): ValidationResult {
         const channel = encoding[ch];
         if (!isObject(channel)) {
           err(`encoding.${ch}`, `"${type}" requires the "${ch}" channel.`);
-        } else {
-          checkField(`encoding.${ch}.field`, channel.field);
         }
-      }
-    }
-  }
-
-  // A "log" scale needs a strictly positive domain — zero and negatives have no
-  // logarithm. An explicit domain that includes a non-positive bound is an
-  // authoring mistake: warn, and offer to drop the bad domain so the runtime can
-  // derive a positive one from the data.
-  if (isObject(spec.encoding)) {
-    for (const ch of ['x', 'y'] as const) {
-      const channel = spec.encoding[ch];
-      if (!isObject(channel) || !isObject(channel.scale)) continue;
-      const scale = channel.scale;
-      if (scale.type !== 'log') continue;
-      const domain = scale.domain;
-      if (Array.isArray(domain) && domain.some((v) => typeof v === 'number' && v <= 0)) {
-        warn(
-          `encoding.${ch}.scale.domain`,
-          'A "log" scale needs a strictly positive domain; values <= 0 have no logarithm. The domain will be clamped to the positive data range.',
-          {
-            rule: 'log-scale-nonpositive-domain',
-            severity: 'warning',
-            fix: [{ op: 'remove', path: toPointer(`encoding.${ch}.scale.domain`) }],
-          },
-        );
       }
     }
   }
@@ -432,6 +523,8 @@ export function validateSpec(spec: unknown): ValidationResult {
     const columns = spec.columns;
     if (columns !== undefined && !Array.isArray(columns)) {
       err('columns', '"columns" must be an array of field names.');
+    } else if (Array.isArray(columns)) {
+      columns.forEach((f, i) => checkField(`columns[${i}]`, f));
     }
     if (spec.density !== undefined && !DENSITIES.includes(spec.density as string)) {
       err('density', 'Expected "comfortable", "standard", or "compact".', enumRepair('density', spec.density, DENSITIES));
@@ -558,7 +651,7 @@ export function validateSpec(spec: unknown): ValidationResult {
         if (!isObject(enc) || !isObject(enc.y)) {
           err(`${base}.encoding.y`, 'Each combo layer requires an "encoding.y" field definition.');
         } else {
-          checkField(`${base}.encoding.y.field`, enc.y.field);
+          validateFieldDef(`${base}.encoding.y`, enc.y, checkField, err, warn);
         }
         if (layer.axis !== undefined && !COMBO_AXES.includes(layer.axis as string)) {
           err(`${base}.axis`, 'Expected "left" or "right".', enumRepair(`${base}.axis`, layer.axis, COMBO_AXES));
@@ -578,23 +671,7 @@ export function validateSpec(spec: unknown): ValidationResult {
       if (!isObject(bin)) {
         err('bin', '"bin" must be an object { maxbins?, step?, extent?, nice? }.');
       } else {
-        if (bin.maxbins !== undefined && (typeof bin.maxbins !== 'number' || bin.maxbins < 1)) {
-          err('bin.maxbins', '"maxbins" must be a positive number.');
-        }
-        if (bin.step !== undefined && (typeof bin.step !== 'number' || bin.step <= 0)) {
-          err('bin.step', '"step" must be a positive number.');
-        }
-        if (bin.extent !== undefined) {
-          const e = bin.extent as unknown;
-          if (!Array.isArray(e) || e.length !== 2 || typeof e[0] !== 'number' || typeof e[1] !== 'number') {
-            err('bin.extent', '"extent" must be a [min, max] pair of numbers.');
-          } else if (e[0] >= e[1]) {
-            err('bin.extent', '"extent" min must be less than max.');
-          }
-        }
-        if (bin.nice !== undefined && typeof bin.nice !== 'boolean') {
-          err('bin.nice', '"nice" must be a boolean.');
-        }
+        validateBinParams('bin', bin, err);
       }
     }
     if (spec.density !== undefined && typeof spec.density !== 'boolean') {
@@ -707,6 +784,15 @@ export function validateSpec(spec: unknown): ValidationResult {
   }
 
   return { valid: errors.length === 0, errors, warnings };
+}
+
+export function validateSpec(spec: unknown): ValidationResult {
+  try {
+    return validateSpecInner(spec);
+  } catch (e) {
+    const message = e instanceof Error ? e.message : String(e);
+    return { valid: false, errors: [{ path: '', message: `Validation failed: ${message}` }], warnings: [] };
+  }
 }
 
 type Reporter = (path: string, message: string, extra?: Partial<ValidationError>) => void;
@@ -902,17 +988,7 @@ function validateTransform(
       } else {
         err(`${p}.as`, '"as" must be an output field name or a [start, end] pair of names.');
       }
-      for (const key of ['maxbins', 'step'] as const) {
-        if (step[key] !== undefined && (typeof step[key] !== 'number' || !Number.isFinite(step[key]))) {
-          err(`${p}.${key}`, `"${key}" must be a finite number.`);
-        }
-      }
-      if (
-        step.extent !== undefined &&
-        (!Array.isArray(step.extent) || step.extent.length !== 2 || step.extent.some((x) => typeof x !== 'number'))
-      ) {
-        err(`${p}.extent`, '"extent" must be a [min, max] pair of numbers.');
-      }
+      validateBinParams(p, step, err);
     } else if (present[0] === 'filter') {
       validateFilterPredicate(`${p}.filter`, step.filter, err);
     } else if (present[0] === 'fold') {
@@ -1189,6 +1265,10 @@ function validateFilterPredicate(path: string, pred: unknown, err: Reporter): vo
     err(path, `A filter on "${pred.field}" needs one of: ${ops.join(', ')}.`);
     return;
   }
+  if (present.length > 1) {
+    err(path, `A filter leaf on "${pred.field}" must use exactly one comparison operator; found: ${present.join(', ')}. Use "range" or wrap separate comparisons in "and".`);
+    return;
+  }
   if ('oneOf' in pred && !Array.isArray(pred.oneOf)) {
     err(`${path}.oneOf`, '"oneOf" must be an array of values.');
   }
@@ -1318,7 +1398,7 @@ function validateSelectionValue(path: string, value: unknown, err: Reporter): vo
  * doesn't error on "missing data"), the cross-interaction surface, and explicit
  * link references. Messages are path-pointed (e.g. `views[2].spec.encoding.x`).
  */
-export function validateDashboard(spec: Record<string, unknown>): ValidationResult {
+function validateDashboardInner(spec: Record<string, unknown>): ValidationResult {
   const errors: ValidationError[] = [];
   const warnings: ValidationError[] = [];
   const err = (path: string, message: string, extra?: Partial<ValidationError>) =>
@@ -1532,6 +1612,15 @@ export function validateDashboard(spec: Record<string, unknown>): ValidationResu
   }
 
   return { valid: errors.length === 0, errors, warnings };
+}
+
+export function validateDashboard(spec: Record<string, unknown>): ValidationResult {
+  try {
+    return validateDashboardInner(spec);
+  } catch (e) {
+    const message = e instanceof Error ? e.message : String(e);
+    return { valid: false, errors: [{ path: '', message: `Dashboard validation failed: ${message}` }], warnings: [] };
+  }
 }
 
 export function assertValidSpec(spec: unknown): ChartSpec {

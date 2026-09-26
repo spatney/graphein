@@ -20,7 +20,7 @@ export function applyAggregate(transform: AggregateTransform, data: Datum[]): Da
       out[field] = keyValues[i];
     });
     for (const agg of transform.aggregate) {
-      const values = agg.field === undefined ? rows : rows.map((r) => r[agg.field as string]);
+      const values = agg.field === undefined ? rows : rows.map(accessor(agg.field));
       out[agg.as] = aggregateValues(values as unknown[], agg.op);
     }
     return out;

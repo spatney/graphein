@@ -9,7 +9,7 @@
 import type { Datum } from '../../../types';
 import { toDate, toNumber } from '../../../util/data';
 import { ExpressionError } from './error';
-import type { Node } from './parse';
+import { MAX_EXPRESSION_DEPTH, type Node } from './parse';
 
 const BLOCKED_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
 
@@ -99,7 +99,15 @@ const FUNCTIONS: Record<string, Fn> = {
 /** Names the parser may treat as callable — exposed for validation. */
 export const FUNCTION_NAMES: readonly string[] = Object.keys(FUNCTIONS);
 
-function evalNode(node: Node, row: Datum): unknown {
+function safeGet(obj: Record<string, unknown>, key: string): unknown {
+  if (BLOCKED_KEYS.has(key)) return undefined;
+  return Object.prototype.hasOwnProperty.call(obj, key) ? obj[key] : undefined;
+}
+
+function evalNode(node: Node, row: Datum, depth = 0): unknown {
+  if (depth > MAX_EXPRESSION_DEPTH) {
+    throw new ExpressionError(`Expression evaluation exceeds ${MAX_EXPRESSION_DEPTH} levels.`);
+  }
   switch (node.type) {
     case 'num':
     case 'str':
@@ -108,33 +116,34 @@ function evalNode(node: Node, row: Datum): unknown {
     case 'datum':
       return row;
     case 'field':
-      return row[node.name];
+      return safeGet(row, node.name);
     case 'unary': {
-      const v = evalNode(node.arg, row);
+      const v = evalNode(node.arg, row, depth + 1);
       if (node.op === '!') return !truthy(v);
       if (node.op === '-') return -toNumber(v);
       return toNumber(v); // '+'
     }
     case 'logical': {
-      const left = evalNode(node.left, row);
-      if (node.op === '&&') return truthy(left) ? evalNode(node.right, row) : left;
-      return truthy(left) ? left : evalNode(node.right, row);
+      const left = evalNode(node.left, row, depth + 1);
+      if (node.op === '&&') return truthy(left) ? evalNode(node.right, row, depth + 1) : left;
+      return truthy(left) ? left : evalNode(node.right, row, depth + 1);
     }
     case 'ternary':
-      return truthy(evalNode(node.test, row)) ? evalNode(node.then, row) : evalNode(node.alt, row);
+      return truthy(evalNode(node.test, row, depth + 1))
+        ? evalNode(node.then, row, depth + 1)
+        : evalNode(node.alt, row, depth + 1);
     case 'binary':
-      return evalBinary(node.op, evalNode(node.left, row), evalNode(node.right, row));
+      return evalBinary(node.op, evalNode(node.left, row, depth + 1), evalNode(node.right, row, depth + 1));
     case 'member': {
-      const obj = evalNode(node.obj, row);
+      const obj = evalNode(node.obj, row, depth + 1);
       if (obj == null || typeof obj !== 'object') return undefined;
-      const key = node.computed ? toStr(evalNode(node.prop, row)) : (node.prop as { value: string }).value;
-      if (BLOCKED_KEYS.has(key)) return undefined;
-      return (obj as Record<string, unknown>)[key];
+      const key = node.computed ? toStr(evalNode(node.prop, row, depth + 1)) : (node.prop as { value: string }).value;
+      return safeGet(obj as Record<string, unknown>, key);
     }
     case 'call': {
       const fn = Object.prototype.hasOwnProperty.call(FUNCTIONS, node.callee) ? FUNCTIONS[node.callee] : undefined;
       if (!fn) throw new ExpressionError(`Unknown function "${node.callee}".`);
-      return fn(node.args.map((a) => evalNode(a, row)));
+      return fn(node.args.map((a) => evalNode(a, row, depth + 1)));
     }
   }
 }
