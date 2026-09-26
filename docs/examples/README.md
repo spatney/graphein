@@ -40,3 +40,7 @@ renderDashboard('#app', dashboard);
 
 All examples are validated against [`../chart-spec.schema.json`](../chart-spec.schema.json),
 which is generated from the TypeScript spec types via `npm run gen:schema`.
+They are also covered by `diagnostics.test.ts`, which validates each JSON file and
+renders it through the core headless path plus the DOM runtime. Expected diagnostics
+in the table are intentional teaching/lint findings; a dash means no intentional
+diagnostic is part of the example.

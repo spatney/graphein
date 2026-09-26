@@ -154,6 +154,17 @@ export function buildRenderReport(input: ReportInput): RenderReport {
   unknown.reset(size, data.length, spec.background ?? tokens.color.background);
   const evidence = input.evidence ? { ...input.evidence, coverage: { ...input.evidence.coverage } } : unknown.snapshot();
 
+  if (evidence.backingStore?.clamped) {
+    const { requestedDpr, effectiveDpr, pixelWidth, pixelHeight } = evidence.backingStore;
+    add({
+      code: 'backing-store-clamped',
+      severity: 'info',
+      message: `Canvas backing store DPR was lowered from ${round(requestedDpr)} to ${round(effectiveDpr)} to keep the ${pixelWidth}×${pixelHeight}px raster within safe limits.`,
+      details: { ...evidence.backingStore },
+      hint: 'Reduce the chart dimensions or requested DPR if you require the exact raster scale.',
+    });
+  }
+
   // --- Mark / series / color facts ---
   const seriesColors = model ? model.series.map((s) => s.color) : [];
   const seriesCount = model ? Math.max(model.series.length, 1) : seriesCountOf(spec, data);

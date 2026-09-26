@@ -50,6 +50,9 @@ a static canvas snapshot, so the whole catalog returns an image + report.
 `width`/`height` are limited to 1–8192 CSS pixels, `dpr` to 0.25–4, and the
 rasterized canvas to 67,108,864 pixels; invalid sizes return a structured tool
 error instead of allocating an unsafe canvas.
+CSV/TSV parsing keeps a column as strings unless every value converts losslessly,
+so leading-zero identifiers stay identifiers. Bundled resources are served only
+from the package's committed resource set.
 
 ### Opt-in presentation improvement
 

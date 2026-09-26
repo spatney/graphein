@@ -50,6 +50,12 @@ import { validateSpec } from 'graphein';
 const { valid, errors, warnings } = validateSpec(spec);
 ```
 
+Validation is defensive for any JSON input: nested encodings/scales/ValueRefs are
+shape-checked, calculate/filter/bin constraints are reported before rendering,
+and repair skips unsafe or unresolvable JSON Patch operations. Type inference is
+shared across the engine, numbers-first, strict about calendar dates, and supports
+dot-path fields.
+
 ## Agent drafting
 
 ```ts

@@ -225,6 +225,11 @@ columns onto visual **channels** through `encoding`.
 > **Temporal fields:** JSON has no `Date` type, so pass dates as ISO‑ish strings
 > (`"2024-01-15"`, `"2024-01"`) or epoch milliseconds. Graphein parses them for time
 > axes, and `%` date formats coerce date strings for display in tables.
+> Numeric evidence wins inference first, so a year-like string such as `"2019"`
+> is quantitative unless you set `type:'temporal'`. Temporal strings without
+> `Z`/offset parse in local time; `YYYY` is local Jan 1. Date-only range bounds
+> cover whole local periods, so `max:"2024-01-31"` includes all of Jan 31.
+> Strict calendar validation rejects impossible dates such as `"2024-02-30"`.
 
 ---
 
@@ -334,12 +339,24 @@ Supported:
   max number isFinite isNaN str lower upper trim length substring replace contains
   startsWith endsWith concat coalesce if year month day hours minutes`. No
   `now()`/`random()` — transforms stay deterministic.
+- **Limits:** expressions may be at most 10,000 characters and 100 nested levels.
+  Unknown functions and wrong arity are validation errors, not render-time throws.
 
 > **Note:** Aggregation is chart-specific. KPI/gauge/bullet ValueRefs aggregate
 > values (sum by default); matrix uses `values[].op`; pie honors
 > `encoding.theta.aggregate` (sum by default), and funnel sums each stage.
 > Cartesian channels plot rows as supplied: use an explicit `transform`
 > `aggregate` step when you want one row per mark.
+
+Validation also shape-checks every present encoding channel, FieldDef, scale and
+ValueRef; unknown nested property names are warnings with did-you-mean guidance.
+`filter` leaves may contain only one comparison operator (use `range` or compose
+with `and`), bin params require integer `maxbins >= 1`, finite positive `step`, and
+finite increasing `extent`, and ValueRef aggregates for `kpi`/`gauge`/`bullet` use
+the same aggregate-op enum as other value references. `validateSpec` and
+`validateDashboard` return structured failures for any JSON input rather than
+throwing. Repair JSON Patches follow RFC 6901/6902 index rules, reject
+`__proto__`/`constructor`/`prototype` path segments, and skip unresolvable ops.
 
 ---
 
@@ -494,6 +511,38 @@ remaining information does not fit.
 ---
 
 ## Chart types
+
+<!-- generated:chart-types:start -->
+| Type | Label | Purpose | Required channels/properties |
+| --- | --- | --- | --- |
+| `line` | Line chart | Trend over time | `x`, `y` |
+| `area` | Area chart | Part-to-whole or filled trend over time | `x`, `y` |
+| `bar` | Bar chart | Compare categories | `x`, `y` |
+| `scatter` | Scatter plot | Correlation or distribution across two measures | `x`, `y` |
+| `combo` | Combo chart | Two measures or mark types on a shared axis | `x` |
+| `histogram` | Histogram | Distribution of one quantitative measure | `x` |
+| `pie` | Pie chart | Composition of a total | `theta`, `color` |
+| `heatmap` | Heatmap | Density across two categories | `x`, `y`, `color` |
+| `funnel` | Funnel chart | Conversion through stages | `stage`, `value` |
+| `kpi` | KPI card | Single headline value or compact scorecard | — |
+| `treemap` | Treemap | Hierarchical or categorical part-to-whole | `category`, `value` |
+| `gauge` | Gauge | Single value against a scale | — |
+| `bullet` | Bullet graph | Compact KPI versus a target | — |
+| `calendarHeatmap` | Calendar heatmap | Daily values over a year | `date`, `color` |
+| `waterfall` | Waterfall chart | Running total or bridge of signed deltas | `stage`, `value` |
+| `slope` | Slope chart | Before/after change across series | `x`, `y`, `series` |
+| `dumbbell` | Dumbbell plot | Gap between two groups by category | `category`, `value`, `group` |
+| `table` | Data table | Tabular detail | — |
+| `matrix` | Pivot matrix | Pivot or cross-tab summary | — |
+| `box` | Box plot | Spread and distribution by group | `x`, `y` |
+| `sankey` | Sankey diagram | Flows between nodes | `source`, `target`, `value` |
+| `choropleth` | Choropleth map | Values over map regions | `geo`, `key`, `color`, `featureId` |
+| `dropdown` | Dropdown filter | Single- or multi-select field filter | `field` |
+| `search` | Search filter | Text search filter for a field | `field` |
+| `list` | List filter | Checkbox list filter for a field | `field` |
+| `range` | Range filter | Numeric range filter for a field | `field` |
+| `dateRange` | Date range filter | Temporal range filter for a field | `field` |
+<!-- generated:chart-types:end -->
 
 ### line
 
@@ -1562,6 +1611,10 @@ Inspect these fields rather than assuming input rows equal visible data:
   nominal backdrop, not a pixel-level account of overlapping marks. Samples with
   `intentionalDim:true` retain their actual opacity but are not treated as contrast
   defects caused by deliberate cross-highlighting.
+- `backingStore:{requestedDpr,effectiveDpr,pixelWidth,pixelHeight,clamped}` appears
+  when a renderer can report canvas allocation. If `clamped` is true, the report
+  includes `backing-store-clamped` info because Graphein lowered DPR to keep the
+  raster within safe browser/headless limits while preserving CSS layout size.
 
 Dashboards expose `views:[{id,index,report}]` with each child's own size/evidence.
 Aggregate diagnostic paths and `viewId` identify the affected view. Both
@@ -1577,37 +1630,53 @@ that static-output limitation rather than counting off-page marks as visible.
 
 **Diagnostic codes**
 
-| `code` | Severity | Meaning |
-| --- | --- | --- |
-| `empty-data` | warning | No rows to plot — the chart is blank. |
-| `empty-plot` | error | The plot area collapsed (chrome ate all the space). |
-| `axis-label-overlap` | warning | Adjacent x-axis category labels collide — too many to show. |
-| `legend-overflow` | warning | A vertical legend was truncated; some series aren't shown. |
-| `degenerate-axis` | warning/info | The y values are all equal (flat line) or the scale is too narrow. |
-| `marks-clipped` | warning | Data falls outside the y range and is clipped at the plot edge. |
-| `low-contrast-mark` | warning | A series color is nearly invisible against the background. |
-| `low-contrast-fill` | info | Pale filled regions rely on a contrasting stroke/boundary rather than interior fill contrast. Darken the scheme/background or keep a visible perimeter. |
-| `low-contrast-text` | warning | Axis/legend label color fails the 4.5:1 text-contrast minimum. |
-| `too-many-colors` | info | More than ~8 series share one color scale — hard to tell apart. |
-| `too-many-categories` | info | More than ~30 bands on one axis — too thin to compare individually. |
-| `truncated-baseline` | warning | A bar value axis starts above 0, so bar length no longer encodes magnitude. Carries a `fix`. |
-| `text-clipped` | info / warning | A label was ellipsized to fit. `warning` when it lost more than half its text. |
-| `label-collision` | warning | Two drawn labels' boxes overlap. |
-| `text-occluded` | warning | A label extends past the canvas edge and is cut off. |
-| `invalid-label-geometry` | error | A text label reached reporting with non-finite or negative bounds. Fix invalid geometry/data or report a renderer bug. |
-| `labels-suppressed` | warning / info | Identifying / optional labels were not drawn; count and reason are explicit. |
-| `render-evidence-incomplete` | warning | Logical-mark coverage cannot establish that data was visibly drawn. |
-| `no-visible-marks` | warning | Data/literal values exist but no logical mark has visible finite bounds. |
-| `invalid-mark-geometry` | error | A logical mark reached drawing with non-finite or negative geometry. |
-| `unrepresented-data` | warning | Effective source rows were omitted rather than represented by the visual. |
-| `scatter-quantized` | info | Dense scatter rendering was quantized to fewer drawn points for interaction performance; filter, aggregate, or accept the optimization. |
-| `view-clipped` | warning | A headless dashboard view extends beyond the available page viewport. |
-| `empty-dashboard` | warning | A dashboard spec has no views. Add at least one view. |
-| `empty-view` | error | A dashboard child view collapsed to an unusable size. Increase its span/page size or reduce chrome. |
-| `view-render-error` | error | A dashboard child view threw while rendering. Inspect the scoped `viewId`/path and fix that child spec. |
-| `label-collision-coverage` | warning | Collision checking was bounded; unchecked pairs are not evidence of no overlap. |
-| `font-fallback` | warning | Node could not register a requested font; text may use a fallback. |
-| `annotation-clipped` | warning | Point annotation labels or connectors overflow the plot. Enlarge the chart, shorten labels, or remove labels/insights that cannot fit. |
+<!-- generated:diagnostics:start -->
+| `code` | Severity | Meaning | What to do |
+| --- | --- | --- | --- |
+| `ambiguous-type` | info | A profiled field has mixed evidence and no single type dominates. | Choose the field type explicitly in the encoding or clean the source values. |
+| `annotation-clipped` | warning | Point annotation markers or labels overflow the plot. | Increase the chart size, shorten labels, or remove optional annotation labels/insights. |
+| `axis-label-overlap` | warning | Not every x-axis category label can be shown readably. | Widen the chart, rotate labels, facet, filter, or aggregate the long tail. |
+| `backing-store-clamped` | info | The requested canvas DPR was lowered to keep the backing store within safe limits. | Reduce the chart dimensions or requested DPR if you require the exact raster scale. |
+| `dashboard-placement-adjusted` | warning | A dashboard view could not keep its requested grid placement. | Review the view span, row pin, and dashboard column count. |
+| `degenerate-axis` | warning / info | An axis collapsed to one value or too few ticks. | Check constant data, explicit domains, or use a mark type that better suits a single value. |
+| `duplicate-keys` | info | Profiled rows contain repeated keys for a candidate encoding. | Decide whether to aggregate, preserve repeated rows, or add a series/detail field. |
+| `empty-dashboard` | warning | A dashboard has no views. | Add at least one view. |
+| `empty-data` | warning | No rows remain to render. | Check data, transforms, filters, and selection state. |
+| `empty-plot` | error / warning | The plotting area collapsed or every series resolved to zero rows. | Increase size, reduce chrome, or fix encoding field names. |
+| `empty-view` | error | A dashboard child view collapsed to an unusable size. | Increase the view span/page size or reduce card chrome. |
+| `flow-cycle` | warning | A recommended Sankey contains feedback/cyclic flow that cannot be fully laid out. | Remove feedback links, split the flow into stages, or expect omitted links. |
+| `font-fallback` | warning | A requested Node font could not be registered. | Supply a readable font file registered under the family used by the theme. |
+| `invalid-label-geometry` | error | A label reached reporting with non-finite or invalid bounds. | Fix invalid data/geometry or report a renderer bug with the spec. |
+| `invalid-mark-geometry` | error | A logical mark reached drawing with non-finite or negative geometry. | Check invalid values, scale domains, and renderer evidence. |
+| `invalid-rows` | warning | Profiling skipped non-object rows. | Pass tidy row objects or parse tabular data before profiling/recommendation. |
+| `invalid-values` | warning | A profiled field contains values that do not fit its inferred role. | Clean/coerce the field or set the intended type explicitly. |
+| `label-collision` | warning | Drawn labels overlap. | Give the chart more room or reduce optional labels while preserving identifiers. |
+| `label-collision-coverage` | warning | The bounded label collision scan was incomplete. | Do not treat the absence of detected collisions as proof of readability; simplify or enlarge the chart. |
+| `labels-suppressed` | warning / info | Some required or optional labels were intentionally not drawn. | Provide more room or choose a presentation that can show the identifiers. |
+| `legend-overflow` | warning | The legend was truncated to fit. | Move the legend to top/bottom, increase height, filter series, or facet. |
+| `low-contrast-fill` | info | A pale fill relies on a contrasting perimeter for identification. | Keep the boundary visible or choose stronger fills/backgrounds. |
+| `low-contrast-mark` | warning | Recorded mark paints have low contrast against their backgrounds. | Choose palette/background changes explicitly. |
+| `low-contrast-text` | warning | Recorded text fails the 4.5:1 contrast target. | Adjust theme text colors or background. |
+| `marks-clipped` | warning | Data falls outside an explicit value-axis range and is clipped. | Drop or widen the manual scale domain after reviewing the semantic impact. |
+| `missing-maximum` | warning | A bounded value chart recommendation lacks a finite maximum. | Supply a meaningful max/range rather than inferring one from the data alone. |
+| `missing-values` | info | A profiled field has missing values. | Decide whether missingness is acceptable, should be filtered, or needs imputation outside the spec. |
+| `no-visible-marks` | warning | Rows or literal values exist, but no visible finite logical marks were observed. | Inspect encoded values, chart size, explicit domains, and render evidence. |
+| `nonfinite-values` | warning | A profiled field contains non-finite numeric values. | Remove or replace NaN/Infinity before rendering quantitative marks. |
+| `render-evidence-incomplete` | warning | Renderer evidence is incomplete. | Do not infer visual success from row counts; inspect available evidence and renderer coverage. |
+| `sampled-data` | info | Profiling sampled a large dataset. | Treat profile counts as sample evidence unless you profile the full data yourself. |
+| `scatter-quantized` | info | Dense scatter rendering reduced drawn points for performance. | Filter, aggregate, resize, or accept quantization while using full data for interaction. |
+| `signed-composition` | warning | A composition recommendation found negative or mixed-sign values. | Use a signed chart type or explicitly transform values before part-to-whole charts. |
+| `sparse-combinations` | info | Profiled categorical combinations are sparse. | Decide whether absent combinations are meaningful gaps or just missing rows. |
+| `structured-values` | warning | A profiled field contains arrays/objects. | Flatten or stringify the values deliberately before encoding. |
+| `text-clipped` | info / warning | Text was shortened to fit; severe truncation is a warning. | Widen the chart, shorten source labels, or move space-consuming chrome. |
+| `text-occluded` | warning | Text extends past the visible boundary. | Increase chart size or reduce competing chrome. |
+| `too-many-categories` | info | A categorical axis has more bands than are individually readable. | Aggregate, filter to top-N, or choose a different visual. |
+| `too-many-colors` | info | Too many series share one discrete color scale. | Facet, filter/group the long tail, or use the colorblind palette. |
+| `truncated-baseline` | warning | A bar value axis starts above zero. | Remove the truncated domain unless the semantic distortion is intentional and disclosed. |
+| `unrepresented-data` | warning | Some effective rows were omitted rather than represented. | Inspect missing values, joins, unsupported values, and duplicate positions. |
+| `view-clipped` | warning | A headless dashboard view extends beyond the static viewport. | Increase the page size or reduce/reflow dashboard content for static output. |
+| `view-render-error` | error | A dashboard child view threw while rendering. | Inspect the scoped viewId/path and fix that child spec. |
+<!-- generated:diagnostics:end -->
 
 The text and label diagnostics come from a ledger of the text each renderer actually drew, so they
 apply to **every** chart type — a pie callout, a sankey node name or a treemap tile

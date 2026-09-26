@@ -3,6 +3,7 @@ export * from './combo';
 export * from './histogram';
 export * from './facet';
 export * from './report';
+export * from './diagnostics';
 export * from './headless';
 export * from './render';
 export * from './debug';
