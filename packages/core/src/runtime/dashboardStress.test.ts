@@ -16,7 +16,7 @@ import { placeViews, type WiredView } from './dashboard';
 import { dashboardCoverageManifest, dashboardStressCases, type DashboardStressCase } from './dashboardStress.fixtures';
 import type { AnyRenderReport } from './report';
 import { freezeStressData, stressContext } from './stress.context';
-import { consumeExpectedDiagnostic } from './stress.expectations';
+import { consumeExpectedDiagnostic, missingRequiredDiagnostics } from './stress.expectations';
 
 interface Outcome {
   c: DashboardStressCase;
@@ -171,6 +171,17 @@ describe('dashboard stress matrix', () => {
       });
     });
     expect(unexpected, unexpected.slice(0, 40).join('\n')).toEqual([]);
+  });
+
+  it('retains required dashboard disclosures', () => {
+    const missing = OUTCOMES.flatMap((o) => {
+      const allowed = o.c.expected.diagnostics.map((d) => ({ ...d }));
+      for (const d of o.report?.diagnostics ?? []) {
+        if (d.severity !== 'info') consumeExpectedDiagnostic(allowed, d);
+      }
+      return missingRequiredDiagnostics(allowed).map((message) => `${label(o.c)}: ${message}`);
+    });
+    expect(missing, missing.slice(0, 40).join('\n')).toEqual([]);
   });
 
   it('surfaces dashboard and per-view diagnostics instead of dropping them', () => {

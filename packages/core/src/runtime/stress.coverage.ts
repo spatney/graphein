@@ -140,6 +140,8 @@ export interface StressDiagnosticExpectation {
   reason: string;
   /** Bound per case, not an unlimited diagnostic waiver. */
   max: number;
+  /** When true, at least one matching diagnostic must be observed. */
+  required?: boolean;
   viewId?: string;
   scope?: 'dashboard-chrome';
   maxAffected?: number;
@@ -167,7 +169,7 @@ export function stressExpectation(type: ChartType, mutation: StressMutationId, v
   if (mutation === 'empty-data') {
     expected.render = profile.kind === 'control' ? 'control' : 'empty';
     expected.reason = 'A deliberately empty dataset must be disclosed; a control may still render its input chrome.';
-    expected.diagnostics.push({ code: 'empty-data', reason: expected.reason, max: 1 });
+    expected.diagnostics.push({ code: 'empty-data', reason: expected.reason, max: 1, required: true });
   }
   if (mutation === 'all-unusable' || ((mutation === 'zero' || mutation === 'negatives') && ['composition', 'flow'].includes(profile.kind))) {
     expected.render = profile.kind === 'control' ? 'control' : 'unrepresentable';
@@ -202,7 +204,7 @@ export function stressExpectation(type: ChartType, mutation: StressMutationId, v
   if (variant === 'manual-domain') {
     expected.render = 'partial';
     expected.reason = 'The caller deliberately clips observations with an explicit y domain; the harness must not silently remove that intent.';
-    expected.diagnostics.push({ code: 'marks-clipped', reason: expected.reason, max: 1 });
+    expected.diagnostics.push({ code: 'marks-clipped', reason: expected.reason, max: 1, required: true });
   }
   if (variant === 'log-y' && ['negatives', 'zero', 'mixed-sign'].includes(mutation)) {
     expected.render = mutation === 'mixed-sign' ? 'partial' : 'unrepresentable';
@@ -211,7 +213,7 @@ export function stressExpectation(type: ChartType, mutation: StressMutationId, v
       expected.render = 'partial';
       expected.reason = 'The non-positive middle observation splits this three-row logarithmic area into two isolated points. Preserve those points, but do not bridge the known gap or invent a filled area.';
     }
-    expected.diagnostics.push({ code: 'unrepresented-data', reason: expected.reason, max: 1 });
+    expected.diagnostics.push({ code: 'unrepresented-data', reason: expected.reason, max: 1, required: true });
   }
   if (expected.render === 'unrepresentable' || expected.render === 'zero-extent' ||
       (profile.kind === 'control' && ['zero', 'all-equal', 'single-row', 'all-unusable'].includes(mutation))) {
