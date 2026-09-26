@@ -16,6 +16,7 @@ import type { Surface } from '../../render/surface';
 import type { ThemeTokens } from '../../theme';
 import { paintCanvasText, type CanvasTextCmd } from '../../render/overlayText';
 import { recordCanvasLabel, recordDomLabels } from '../../render/labelLedger';
+import { roundedRect } from '../../shape';
 
 /** The param a slicer publishes to: explicit `param`, else the field name. */
 export function slicerParam(spec: BaseSlicerSpec): string {
@@ -104,6 +105,50 @@ export function paintSlicerText(
     background: options.background ?? surface.evidence?.background, clip: options.clip, path: '/field',
     fullText: options.fullText, budget: options.budget,
   });
+}
+
+export function paintSlicerFieldSnapshot(
+  surface: Surface,
+  tokens: ThemeTokens,
+  input: {
+    rect: Rect;
+    y: number;
+    height: number;
+    text: string;
+    font: string;
+    active: boolean;
+    textColor?: string;
+    textMuted?: boolean;
+    rightInset: number;
+  },
+): void {
+  const ctx = surface.marks.ctx;
+  surface.evidence?.mark('control', input.rect.x, input.y, input.rect.width, input.height, tokens.color.text);
+  ctx.save();
+  ctx.beginPath();
+  roundedRect(ctx, input.rect.x, input.y, input.rect.width, input.height, tokens.radius.md);
+  ctx.fillStyle = tokens.color.surface;
+  ctx.fill();
+  ctx.lineWidth = 1;
+  ctx.strokeStyle = input.active ? tokens.color.accent : tokens.color.border;
+  ctx.stroke();
+  ctx.restore();
+  const x = input.rect.x + tokens.spacing.sm;
+  const width = Math.max(0, input.rect.width - input.rightInset);
+  ctx.save();
+  ctx.beginPath();
+  ctx.rect(x, input.y, width, input.height);
+  ctx.clip();
+  paintSlicerText(surface, {
+    x,
+    y: input.y + input.height / 2,
+    text: input.text,
+    font: input.font,
+    color: input.textColor ?? (input.textMuted ? tokens.color.textMuted : tokens.color.text),
+    size: tokens.font.size.base,
+    baseline: 'middle',
+  }, { background: tokens.color.surface, clip: { x, y: input.y, width, height: input.height } });
+  ctx.restore();
 }
 
 /** Controls count actual mounted widgets/options, never the source row count. */

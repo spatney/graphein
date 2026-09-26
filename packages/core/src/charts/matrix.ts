@@ -35,35 +35,10 @@ function drawMatrixCanvas(surface: Surface, spec: MatrixSpec, tokens: ThemeToken
   const rect = drawTitleBlock(surface, tokens, size, spec.title);
   const prepared = prepareMatrix(spec);
   paintTableCanvas({
+    ...matrixTableOptions(prepared, spec, tokens, rect),
     ctx: surface.marks.ctx,
     evidence: surface.evidence,
     labels: surface.labels,
-    dataRepresentation: 'aggregate',
-    sourceRepresentedRows: prepared.sourceRepresentedRows,
-    tokens,
-    rect,
-    columns: prepared.columns,
-    rowCount: prepared.rows.length,
-    getCell(rowIndex, colIndex) {
-      const row = prepared.rows[rowIndex];
-      if (colIndex === 0) return { value: rowLabel(row), raw: null };
-      const { leaf, valueIndex } = prepared.leafValueColumns[colIndex - 1];
-      const value = row.cellsByColumnKey.get(leaf.path.join(PATH_SEPARATOR))?.values[valueIndex] ?? null;
-      const display = displayMatrixValue(value, rowIndex, colIndex - 1, prepared.denominators, spec);
-      return { value: display, raw: display };
-    },
-    rowClass(rowIndex) {
-      const row = prepared.rows[rowIndex];
-      return row.isGrandTotal === true ? 'grandtotal' : row.isSubtotal === true ? 'subtotal' : 'normal';
-    },
-    cellIndent(rowIndex, colIndex) {
-      return colIndex === 0 ? prepared.rows[rowIndex].depth * 16 : 0;
-    },
-    rowHeaderSpan: 1,
-    striped: false,
-    conditionalDomains: prepared.bodyDomains,
-    headerRows: prepared.headerRows,
-    density: spec.density,
     sketch: resolveSketch(spec),
   });
 }
@@ -87,36 +62,11 @@ function renderMatrix(surface: Surface, spec: MatrixSpec, tokens: ThemeTokens, s
     const visible = Math.ceil(Math.max(rect.height, host.clientHeight || rect.height) / rowHeight) + BUFFER_ROWS * 2;
     const end = Math.min(prepared.rows.length, start + visible);
     buildOpts = {
+      ...matrixTableOptions(prepared, spec, tokens, rect),
       container: host,
       evidence: surface.evidence,
       labels: surface.labels,
-      dataRepresentation: 'aggregate',
-      sourceRepresentedRows: prepared.sourceRepresentedRows,
-      tokens,
-      rect,
-      columns: prepared.columns,
-      rowCount: prepared.rows.length,
-      getCell(rowIndex, colIndex) {
-        const row = prepared.rows[rowIndex];
-        if (colIndex === 0) return { value: rowLabel(row), raw: null };
-        const { leaf, valueIndex } = prepared.leafValueColumns[colIndex - 1];
-        const value = row.cellsByColumnKey.get(leaf.path.join(PATH_SEPARATOR))?.values[valueIndex] ?? null;
-        const display = displayMatrixValue(value, rowIndex, colIndex - 1, prepared.denominators, spec);
-        return { value: display, raw: display };
-      },
-      rowClass(rowIndex) {
-        const row = prepared.rows[rowIndex];
-        return row.isGrandTotal === true ? 'grandtotal' : row.isSubtotal === true ? 'subtotal' : 'normal';
-      },
-      cellIndent(rowIndex, colIndex) {
-        return colIndex === 0 ? prepared.rows[rowIndex].depth * 16 : 0;
-      },
-      rowHeaderSpan: 1,
       stickyHeader: true,
-      striped: false,
-      conditionalDomains: prepared.bodyDomains,
-      headerRows: prepared.headerRows,
-      density: spec.density,
       visibleRange: { start, end, rowHeight },
       sketch,
     };
@@ -185,6 +135,42 @@ function renderMatrix(surface: Surface, spec: MatrixSpec, tokens: ThemeTokens, s
         }, 16);
   });
   renderWindow();
+}
+
+function matrixTableOptions(
+  prepared: ReturnType<typeof prepareMatrix>,
+  spec: MatrixSpec,
+  tokens: ThemeTokens,
+  rect: ReturnType<typeof drawTitleBlock>,
+): Omit<BuildTableOptions, 'container' | 'evidence' | 'labels'> {
+  return {
+    dataRepresentation: 'aggregate',
+    sourceRepresentedRows: prepared.sourceRepresentedRows,
+    tokens,
+    rect,
+    columns: prepared.columns,
+    rowCount: prepared.rows.length,
+    getCell(rowIndex, colIndex) {
+      const row = prepared.rows[rowIndex];
+      if (colIndex === 0) return { value: rowLabel(row), raw: null };
+      const { leaf, valueIndex } = prepared.leafValueColumns[colIndex - 1];
+      const value = row.cellsByColumnKey.get(leaf.path.join(PATH_SEPARATOR))?.values[valueIndex] ?? null;
+      const display = displayMatrixValue(value, rowIndex, colIndex - 1, prepared.denominators, spec);
+      return { value: display, raw: display };
+    },
+    rowClass(rowIndex) {
+      const row = prepared.rows[rowIndex];
+      return row.isGrandTotal === true ? 'grandtotal' : row.isSubtotal === true ? 'subtotal' : 'normal';
+    },
+    cellIndent(rowIndex, colIndex) {
+      return colIndex === 0 ? prepared.rows[rowIndex].depth * 16 : 0;
+    },
+    rowHeaderSpan: 1,
+    striped: false,
+    conditionalDomains: prepared.bodyDomains,
+    headerRows: prepared.headerRows,
+    density: spec.density,
+  };
 }
 
 function prepareMatrix(spec: MatrixSpec): {

@@ -23,7 +23,6 @@ import {
 import { formatValue } from '../../format';
 import { toKey } from '../../util/data';
 import { fontString } from '../../render/text';
-import { roundedRect } from '../../shape';
 import {
   currentValue,
   publish,
@@ -33,6 +32,7 @@ import {
   observeSlicer,
   optionMatches,
   paintSlicerText,
+  paintSlicerFieldSnapshot,
 } from './common';
 import { nextDomId } from '../domIds';
 
@@ -352,7 +352,6 @@ function drawDropdownCanvas(
   size: Size,
   context?: RenderContext,
 ): void {
-  const ctx = surface.marks.ctx;
   const rect = drawTitleBlock(surface, tokens, size, s.title ?? slicerLabel(s));
   const options = slicerOptions(s, context);
   const display = (v: unknown): string => formatValue(v, undefined) || '—';
@@ -370,33 +369,11 @@ function drawDropdownCanvas(
 
   const h = Math.min(42, Math.max(32, rect.height));
   const y = rect.y + Math.max(0, (rect.height - h) * 0.12);
-  surface.evidence?.mark('control', rect.x, y, rect.width, h, tokens.color.text);
-  ctx.save();
-  ctx.beginPath();
-  roundedRect(ctx, rect.x, y, rect.width, h, tokens.radius.md);
-  ctx.fillStyle = tokens.color.surface;
-  ctx.fill();
-  ctx.lineWidth = 1;
-  ctx.strokeStyle = selected.size ? tokens.color.accent : tokens.color.border;
-  ctx.stroke();
-  ctx.restore();
-
   const font = fontString(tokens.font.size.base, tokens.font.family, tokens.font.weight.normal);
-  ctx.save();
-  ctx.beginPath();
-  ctx.rect(rect.x + tokens.spacing.sm, y, Math.max(0, rect.width - tokens.spacing.sm * 4 - 14), h);
-  ctx.clip();
-  paintSlicerText(surface, {
-    x: rect.x + tokens.spacing.sm,
-    y: y + h / 2,
-    text: label,
-    font,
-    color: selected.size ? tokens.color.text : tokens.color.textMuted,
-    size: tokens.font.size.base,
-    baseline: 'middle',
-  }, { background: tokens.color.surface,
-    clip: { x: rect.x + tokens.spacing.sm, y, width: Math.max(0, rect.width - tokens.spacing.sm * 4 - 14), height: h } });
-  ctx.restore();
+  paintSlicerFieldSnapshot(surface, tokens, {
+    rect, y, height: h, text: label, font, active: selected.size > 0, textMuted: selected.size === 0,
+    rightInset: tokens.spacing.sm * 4 + 14,
+  });
   paintSlicerText(surface, {
     x: rect.x + rect.width - tokens.spacing.sm,
     y: y + h / 2,
