@@ -15,7 +15,7 @@ import type { BarSpec, ComboSpec, DumbbellSpec, LineSpec, SlopeSpec, WaterfallSp
 const tokens = resolveTheme();
 const size = { width: 640, height: 360 };
 
-describe('w1 model regressions', () => {
+describe('chart model regressions', () => {
   it('draws Date values on categorical band scales with date labels', () => {
     const spec: BarSpec = {
       type: 'bar',
