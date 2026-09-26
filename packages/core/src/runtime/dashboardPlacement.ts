@@ -2,16 +2,23 @@ import type { ChartSpec } from '../spec/types';
 import type { DashboardLayout, DashboardSection, DashboardView } from '../spec/dashboard';
 import { isSlicerType } from './wire';
 
+/** Full-width dashboard grid defaults before density and caller overrides apply. */
 const DEFAULTS = { cols: 12, rowHeight: 96, gap: 14 } as const;
+/** Density presets that tune row height and gaps together. */
 const DENSITY: Record<NonNullable<DashboardLayout['density']>, { rowHeight: number; gap: number }> = {
   compact: { rowHeight: 80, gap: 10 },
   standard: { rowHeight: DEFAULTS.rowHeight, gap: DEFAULTS.gap },
   comfortable: { rowHeight: 116, gap: 18 },
 };
 
+/** Dashboard layout with defaulted grid dimensions, preserving optional caller fields. */
 export type ResolvedLayout = Required<Pick<DashboardLayout, 'cols' | 'rowHeight' | 'gap'>> &
   Pick<DashboardLayout, 'breakpoints' | 'navigators' | 'sections' | 'preset' | 'maxWidth' | 'density' | 'padding'>;
+
+/** A dashboard view after interaction wiring has normalized its chart spec. */
 export type WiredView = DashboardView & { spec: ChartSpec };
+
+/** Diagnostic emitted when partially explicit placement cannot fit as requested. */
 export type PlacementDiagnostic = {
   code: 'dashboard-placement-adjusted';
   message: string;
@@ -25,9 +32,13 @@ export type DashboardCell = {
   w: number;
   h: number;
   baseCols: number;
+  /** Responsive hidden views do not reserve a grid footprint. */
   hidden?: boolean;
+  /** Placement warning produced while keeping the resolved card inside the grid. */
   placement?: PlacementDiagnostic;
 };
+
+/** A section-level layout plan: view membership plus effective grid settings. */
 export type SectionPlan = {
   section?: DashboardSection;
   views: WiredView[];
@@ -36,8 +47,11 @@ export type SectionPlan = {
   collapsed: boolean;
   explicit: boolean;
 };
+
 export interface DashboardPlacementOptions {
+  /** Effective responsive columns; defaults to the full-width `cols`. */
   columns?: number;
+  /** Grid width for per-view responsive rules. Omit to resolve base placement. */
   width?: number;
 }
 
@@ -57,6 +71,7 @@ function matchingResponsive(view: DashboardView, width: number): NonNullable<Das
     .sort((a, b) => a.maxWidth - b.maxWidth)[0];
 }
 
+/** Default column/row span for a view, by type (at full column count). */
 export function defaultSpan(spec: ChartSpec, cols: number): { w: number; h: number } {
   const t = spec.type;
   if (isSlicerType(t)) return { w: Math.min(3, cols), h: 2 };
@@ -66,6 +81,7 @@ export function defaultSpan(spec: ChartSpec, cols: number): { w: number; h: numb
   return { w: Math.min(6, cols), h: 4 };
 }
 
+/** Resolve dashboard layout defaults from optional caller-supplied layout chrome. */
 export function resolveDashboardLayout(layout?: DashboardLayout): ResolvedLayout {
   const density = layout?.density ?? 'standard';
   const dense = DENSITY[density];
@@ -85,6 +101,7 @@ export function resolveDashboardLayout(layout?: DashboardLayout): ResolvedLayout
 
 function makeCells(views: readonly WiredView[], cols: number, columns: number, preset: DashboardLayout['preset'], width?: number): DashboardCell[] {
   const fullWidth = columns === cols;
+  // Narrow grids reflow in source order; caller coordinates return at full width.
   const sideW = Math.min(3, cols);
   const isSidebar = (view: WiredView) =>
     isSlicerType(view.spec.type) || view.spec.type === 'table' || view.spec.type === 'matrix';
@@ -134,13 +151,18 @@ function createReservoir(columns: number) {
 
 function reservePartial(cells: DashboardCell[], columns: number, reservoir: ReturnType<typeof createReservoir>): void {
   const visible = cells.filter((cell) => !cell.hidden);
+  // Reserve fixed cells first, including ones later in source order. Explicit
+  // overlaps remain caller intent; automatic cells must avoid those footprints.
   for (const cell of visible) if (cell.x != null && cell.y != null) reservoir.reserve(cell, cell.x, cell.y);
+  // Fixed rows are reserved before column-only views choose their free row.
   for (const cell of visible) {
     if (cell.y == null || cell.x != null) continue;
     let x = 1;
     let y = cell.y;
     for (;;) {
       if (x + cell.w - 1 > columns) {
+        // A row-pinned card can exhaust the row after avoiding fixed cards.
+        // Move it to the next free row rather than allowing x + w to escape.
         y = reservoir.atColumn(cell, 1, y + 1);
         reservoir.markAdjusted(cell, 'would escape the grid columns', { y: cell.y }, { x: 1, y });
         x = 1;
@@ -156,6 +178,8 @@ function reservePartial(cells: DashboardCell[], columns: number, reservoir: Retu
     if (cell.x == null || cell.y != null) continue;
     let x = cell.x;
     if (x + cell.w - 1 > columns) {
+      // A column-pinned card wider than the responsive grid cannot honor that
+      // column; preserve the span but restart in column 1 with a diagnostic.
       x = 1;
       reservoir.markAdjusted(cell, 'would escape the grid columns', { x: cell.x }, { x, y: reservoir.atColumn(cell, x) });
     }
@@ -220,6 +244,7 @@ function reserveFlow(cells: DashboardCell[], columns: number, reservoir: ReturnT
   }
 }
 
+/** Resolve grid positions once for browser and headless, keeping spans distinct from coordinates. */
 export function placeViews(
   views: readonly WiredView[], cols: number, preset: DashboardLayout['preset'],
   options: DashboardPlacementOptions = {},
@@ -232,6 +257,7 @@ export function placeViews(
   return cells;
 }
 
+/** Resolve explicit dashboard sections plus any implicit trailing section. */
 export function resolveDashboardSections(
   views: WiredView[],
   layout: Pick<ResolvedLayout, 'cols' | 'rowHeight' | 'sections'>,

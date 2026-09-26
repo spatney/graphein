@@ -2,10 +2,14 @@ import type { ChartSpec } from '../spec/types';
 import type { DashboardSpec, DashboardView } from '../spec/dashboard';
 import type { ThemeTokens } from '../theme';
 
+/** Root class for browser dashboard chrome. */
 export const DASHBOARD_CLASS = 'graphein-dashboard';
+/** Class applied to every dashboard view card. */
 export const DASHBOARD_CELL_CLASS = 'graphein-dashboard-cell';
+/** Class toggled on cards that currently publish an active selection. */
 export const DASHBOARD_SOURCE_CLASS = 'is-source';
 
+/** Scoped dashboard chrome styles injected into each browser dashboard root. */
 export function dashboardStyles(tokens: ThemeTokens): string {
   const accent = tokens.color.accent;
   const surface = tokens.color.surface;
@@ -28,6 +32,11 @@ export function dashboardStyles(tokens: ThemeTokens): string {
 `;
 }
 
+/**
+ * Height for a navigator-strip cell. Slider-based slicers (`dateRange`, `range`)
+ * need room for their header, preset chips, and the dual-slider track + thumbs,
+ * which the default compact height clips; titled cards add a header bar on top.
+ */
 export function stripCellHeight(view: DashboardView, rowHeight: number): number {
   const titled = !!(view.title || view.subtitle);
   const titlePad = titled ? 30 : 0;
@@ -37,6 +46,7 @@ export function stripCellHeight(view: DashboardView, rowHeight: number): number 
   return Math.max(base, 96 + titlePad);
 }
 
+/** Inherit the dashboard's data/theme/background onto a (wired) view spec. */
 export function inheritInto(spec: ChartSpec, dash: DashboardSpec, tokens: ThemeTokens, suppressTitle = false): ChartSpec {
   const next = { ...spec } as ChartSpec & { data?: unknown; theme?: unknown; background?: string; title?: unknown };
   if (next.data == null && dash.data) next.data = dash.data;

@@ -2,8 +2,10 @@ import type { SelectionValue } from '../spec/selection';
 import type { SelectionListener, SelectionStore } from '../interaction/store';
 import { DASHBOARD_SOURCE_CLASS } from './dashboardChrome';
 
+/** Dashboard-facing selection bus that defers child chart notifications. */
 export type CoalescedSelectionStore = SelectionStore & { flush(): void; destroy(): void };
 
+/** Is a resolved selection value visually active enough to mark a source card? */
 export function selectionIsActive(value: SelectionValue | null | unknown): boolean {
   if (value == null) return false;
   if (Array.isArray(value)) return value.length > 0;
@@ -16,6 +18,11 @@ export function selectionIsActive(value: SelectionValue | null | unknown): boole
   return true;
 }
 
+/**
+ * Wrap a selection store so dashboard children redraw at most once per microtask
+ * while `getSelection()`/`report()` stay synchronous: public dashboard setters
+ * flush immediately, ordinary store broadcasts coalesce.
+ */
 export function coalescedStore(base: SelectionStore): CoalescedSelectionStore {
   const listeners = new Set<SelectionListener>();
   const pending = new Map<string, SelectionValue | null>();
@@ -54,6 +61,7 @@ export function coalescedStore(base: SelectionStore): CoalescedSelectionStore {
   };
 }
 
+/** Tracks every card that can publish a param so active source styling is not one-to-one. */
 export class SourceCellRegistry {
   private cells = new Map<string, Set<HTMLElement>>();
 

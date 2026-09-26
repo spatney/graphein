@@ -11,7 +11,9 @@ export const DEFAULT_BREAKPOINTS: { maxWidth: number; cols: number }[] = [
 export const STRIP_SLICERS = new Set(['dropdown', 'search', 'dateRange', 'range']);
 
 export interface DashboardViewPartition {
+  /** Slicer views rendered in the top navigator strip. */
   stripViews: WiredView[];
+  /** Views rendered through section/grid layout. */
   gridViews: WiredView[];
 }
 
@@ -22,6 +24,8 @@ export function partitionDashboardViews(
 ): DashboardViewPartition {
   const navMode = layout.navigators ?? 'top';
   const sectionedIds = new Set((layout.sections ?? []).flatMap((section) => section.views));
+  // Explicitly sectioned slicers stay where the caller placed them; only
+  // unplaced compact slicers become dashboard-level navigator controls.
   const stripViews =
     navMode === 'top'
       ? views.filter((v) => STRIP_SLICERS.has(v.spec.type) && v.x == null && v.y == null && !sectionedIds.has(v.id))
