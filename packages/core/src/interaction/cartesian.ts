@@ -65,7 +65,22 @@ interface SeriesLookup {
   byX: Map<string, { y: number; seriesValue: unknown }>;
 }
 
-function indexInteraction(model: CartesianModel): InteractionModel | null {
+interface IndexContext {
+  model: CartesianModel;
+  xField: string;
+  yField: string;
+  xFormat: string | undefined;
+  yFormat: string | undefined;
+  band: boolean;
+  horizontal: boolean;
+  showDots: boolean;
+  stops: Stop[];
+  lookups: SeriesLookup[];
+  multi: boolean;
+  nearestStop(px: number): Stop;
+}
+
+function buildIndexContext(model: CartesianModel): IndexContext | null {
   const { plot, x, y, series } = model;
   const xField = x.field;
   const yField = y.field ?? model.spec.encoding.y.field;
@@ -111,10 +126,22 @@ function indexInteraction(model: CartesianModel): InteractionModel | null {
     }
     return best;
   };
+  void plot;
+  void y;
+  return { model, xField, yField, xFormat, yFormat, band, horizontal, showDots, stops, lookups, multi, nearestStop };
+}
 
-  const hitTest = (px: number, py: number): Hover | null => {
+function indexInteraction(model: CartesianModel): InteractionModel | null {
+  const ctx = buildIndexContext(model);
+  if (!ctx) return null;
+  return { region: model.plot, hitTest: indexHitTest(ctx), pick: indexPick(ctx) };
+}
+
+function indexHitTest(ctx: IndexContext): (px: number, py: number) => Hover | null {
+  return (px, py) => {
+    const { model, yField, yFormat, xFormat, horizontal, showDots, lookups, multi, nearestStop } = ctx;
+    const { plot, y } = model;
     if (!inside(plot, px, py, 6)) return null;
-
     const best = nearestStop(horizontal ? py : px);
 
     const rows: TooltipRow[] = [];
@@ -151,47 +178,64 @@ function indexInteraction(model: CartesianModel): InteractionModel | null {
       anchorX: horizontal ? px : best.px,
       anchorY: horizontal ? best.px : anchorY,
       content: { title: formatValue(best.value, xFormat), rows },
-      draw: (ctx) => {
-        ctx.save();
-        // Crosshair / category band.
-        if (band) {
-          const half = x.bandwidth / 2;
-          ctx.fillStyle = withAlpha(model.tokens.color.text, 0.06);
-          if (horizontal) {
-            ctx.fillRect(plot.x, best.px - half, plot.width, x.bandwidth);
-          } else {
-            ctx.fillRect(best.px - half, plot.y, x.bandwidth, plot.height);
-          }
-        } else {
-          ctx.strokeStyle = withAlpha(model.tokens.color.text, 0.28);
-          ctx.lineWidth = 1;
-          ctx.setLineDash([4, 3]);
-          ctx.beginPath();
-          ctx.moveTo(Math.round(best.px) + 0.5, plot.y);
-          ctx.lineTo(Math.round(best.px) + 0.5, plot.y + plot.height);
-          ctx.stroke();
-          ctx.setLineDash([]);
-        }
-        // Focus dots.
-        for (let i = 0; i < dots.length; i++) {
-          const d = dots[i];
-          const strong = i === nearestIdx;
-          ctx.beginPath();
-          ctx.fillStyle = model.tokens.color.background;
-          ctx.arc(best.px, d.py, strong ? 6 : 5, 0, Math.PI * 2);
-          ctx.fill();
-          ctx.beginPath();
-          ctx.fillStyle = d.color;
-          ctx.arc(best.px, d.py, strong ? 4 : 3, 0, Math.PI * 2);
-          ctx.fill();
-        }
-        ctx.restore();
+      draw: (canvasCtx) => {
+        drawIndexHover(ctx, best, dots, nearestIdx, canvasCtx);
       },
     };
   };
+}
 
-  const pick = (px: number, py: number): SelectionValue | null => {
-    if (!inside(plot, px, py, 6)) return null;
+function drawIndexHover(
+  state: IndexContext,
+  best: Stop,
+  dots: { py: number; color: string }[],
+  nearestIdx: number,
+  ctx: CanvasRenderingContext2D,
+): void {
+  const { model, band, horizontal } = state;
+  const { plot, x } = model;
+  ctx.save();
+  // Crosshair / category band.
+  if (band) {
+    const half = x.bandwidth / 2;
+    ctx.fillStyle = withAlpha(model.tokens.color.text, 0.06);
+    if (horizontal) ctx.fillRect(plot.x, best.px - half, plot.width, x.bandwidth);
+    else ctx.fillRect(best.px - half, plot.y, x.bandwidth, plot.height);
+  } else {
+    ctx.strokeStyle = withAlpha(model.tokens.color.text, 0.28);
+    ctx.lineWidth = 1;
+    ctx.setLineDash([4, 3]);
+    ctx.beginPath();
+    ctx.moveTo(Math.round(best.px) + 0.5, plot.y);
+    ctx.lineTo(Math.round(best.px) + 0.5, plot.y + plot.height);
+    ctx.stroke();
+    ctx.setLineDash([]);
+  }
+  for (let i = 0; i < dots.length; i++) drawIndexDot(ctx, model, best, dots[i], i === nearestIdx);
+  ctx.restore();
+}
+
+function drawIndexDot(
+  ctx: CanvasRenderingContext2D,
+  model: CartesianModel,
+  best: Stop,
+  dot: { py: number; color: string },
+  strong: boolean,
+): void {
+  ctx.beginPath();
+  ctx.fillStyle = model.tokens.color.background;
+  ctx.arc(best.px, dot.py, strong ? 6 : 5, 0, Math.PI * 2);
+  ctx.fill();
+  ctx.beginPath();
+  ctx.fillStyle = dot.color;
+  ctx.arc(best.px, dot.py, strong ? 4 : 3, 0, Math.PI * 2);
+  ctx.fill();
+}
+
+function indexPick(ctx: IndexContext): (px: number, py: number) => SelectionValue | null {
+  return (px, py) => {
+    const { model, xField, horizontal, nearestStop, lookups } = ctx;
+    if (!inside(model.plot, px, py, 6)) return null;
     const best = nearestStop(horizontal ? py : px);
     if (model.seriesField) {
       let nearest: { seriesValue: unknown } | undefined;
@@ -200,7 +244,7 @@ function indexInteraction(model: CartesianModel): InteractionModel | null {
       for (const lk of lookups) {
         const raw = lk.byX.get(best.key);
         if (!raw) continue;
-        const d = Math.abs(y.pixel(raw.y) - valuePx);
+        const d = Math.abs(model.y.pixel(raw.y) - valuePx);
         if (d < bestDist) {
           bestDist = d;
           nearest = raw;
@@ -212,8 +256,6 @@ function indexInteraction(model: CartesianModel): InteractionModel | null {
     }
     return { kind: 'point', fields: [xField], tuples: [[best.value]] };
   };
-
-  return { region: plot, hitTest, pick };
 }
 
 /* ------------------------------------------------------------------ */
@@ -231,7 +273,20 @@ interface ScatterPoint {
   sizeVal?: unknown;
 }
 
-function scatterInteraction(model: CartesianModel): InteractionModel | null {
+interface ScatterState {
+  model: CartesianModel;
+  xField: string;
+  yField: string;
+  sizeField?: string;
+  xFormat?: string;
+  yFormat?: string;
+  sizeFormat?: string;
+  multi: boolean;
+  points: ScatterPoint[];
+  nearest(px: number, py: number): number;
+}
+
+function buildScatterState(model: CartesianModel): ScatterState | null {
   const { plot, x, y, series } = model;
   const xField = x.field;
   const yField = y.field ?? model.spec.encoding.y.field;
@@ -300,8 +355,18 @@ function scatterInteraction(model: CartesianModel): InteractionModel | null {
     }
     return best;
   };
+  return { model, xField, yField, sizeField, xFormat, yFormat, sizeFormat, multi, points, nearest };
+}
 
-  const hitTest = (px: number, py: number): Hover | null => {
+function scatterInteraction(model: CartesianModel): InteractionModel | null {
+  const state = buildScatterState(model);
+  if (!state) return null;
+  return { region: model.plot, hitTest: scatterHitTest(state), pick: scatterPick(state) };
+}
+
+function scatterHitTest(state: ScatterState): (px: number, py: number) => Hover | null {
+  return (px, py) => {
+    const { model, xField, yField, sizeField, xFormat, yFormat, sizeFormat, multi, points, nearest } = state;
     const best = nearest(px, py);
     if (best < 0) return null;
     const p = points[best];
@@ -339,8 +404,11 @@ function scatterInteraction(model: CartesianModel): InteractionModel | null {
       },
     };
   };
+}
 
-  const pick = (px: number, py: number): SelectionValue | null => {
+function scatterPick(state: ScatterState): (px: number, py: number) => SelectionValue | null {
+  return (px, py) => {
+    const { model, xField, yField, points, nearest } = state;
     const best = nearest(px, py);
     if (best < 0) return null;
     const p = points[best];
@@ -349,6 +417,4 @@ function scatterInteraction(model: CartesianModel): InteractionModel | null {
     }
     return { kind: 'point', fields: [xField, yField], tuples: [[p.xVal, p.yVal]] };
   };
-
-  return { region: plot, hitTest, pick };
 }

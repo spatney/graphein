@@ -85,9 +85,19 @@ export function createServer(): McpServer {
     { name: 'graphein-mcp', version: VERSION },
     { instructions: SERVER_INSTRUCTIONS },
   );
+  registerTools(server);
+  registerResources(server);
+  registerCreateChartPrompt(server);
+  return server;
+}
 
+function registerTools(server: McpServer): void {
   // --- Tools: the runtime loop -------------------------------------------------
+  registerRenderTools(server);
+  registerSpecTools(server);
+}
 
+function registerRenderTools(server: McpServer): void {
   server.registerTool(
     'render_chart',
     {
@@ -127,7 +137,9 @@ export function createServer(): McpServer {
     },
     async (args) => critiqueChartHandler(args),
   );
+}
 
+function registerSpecTools(server: McpServer): void {
   server.registerTool(
     'validate_chart',
     {
@@ -186,9 +198,11 @@ export function createServer(): McpServer {
     },
     async (args) => summarizeChartHandler(args),
   );
+}
+
+function registerResources(server: McpServer): void {
 
   // --- Resources: deliver the API knowledge at runtime -------------------------
-
   for (const r of RESOURCES) {
     server.registerResource(
       r.name,
@@ -199,9 +213,11 @@ export function createServer(): McpServer {
       }),
     );
   }
+}
+
+function registerCreateChartPrompt(server: McpServer): void {
 
   // --- Prompt: teach the workflow ---------------------------------------------
-
   server.registerPrompt(
     'create_chart',
     {
@@ -230,6 +246,4 @@ export function createServer(): McpServer {
       ],
     }),
   );
-
-  return server;
 }
