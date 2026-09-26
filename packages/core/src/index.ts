@@ -3,7 +3,7 @@
  *
  * The barrel grows as modules land. Keep exports explicit and tree-shakeable.
  */
-export const VERSION = '0.18.0';
+export const VERSION = '0.19.0';
 
 export * from './types';
 export * from './scales';
