@@ -23,7 +23,9 @@ export interface SsrResult {
   error?: string;
 }
 
-export type McpTool = 'render' | 'validate' | 'repair' | 'summarize';
+export const MCP_TOOLS = ['render', 'critique', 'validate', 'recommend', 'repair', 'list-types', 'summarize'] as const;
+
+export type McpTool = (typeof MCP_TOOLS)[number];
 
 export interface McpContent {
   type: 'text' | 'image';

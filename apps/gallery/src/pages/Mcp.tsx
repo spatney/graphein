@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useState, type ReactNode } from 'react';
 import type { ChartSpec } from 'graphein';
-import { mcpCall, backendAvailable, fetchMcpResource, type McpResource, type McpTool } from '../lib/api';
+import { MCP_TOOLS, mcpCall, backendAvailable, fetchMcpResource, type McpResource, type McpTool } from '../lib/api';
 import { Page, PageHeader } from '../components/ui/Page';
 import { CodeBlock } from '../components/ui/CodeBlock';
 import { Tabs } from '../components/ui/Tabs';
@@ -50,14 +50,31 @@ const workingSpec = {
   trendline: true,
 } as ChartSpec;
 
-const toolSpecs: Record<McpTool, ChartSpec> = {
+const toolSpecs: Partial<Record<McpTool, ChartSpec>> = {
+  render: workingSpec,
+  critique: workingSpec,
   validate: brokenSpec,
   repair: brokenSpec,
-  render: workingSpec,
   summarize: workingSpec,
 };
 
+const recommendRows = [
+  { month: '2026-01', revenue: 184000 },
+  { month: '2026-02', revenue: 213000 },
+  { month: '2026-03', revenue: 239000 },
+];
+
 const toolCopy: Record<McpTool, { title: string; purpose: string; endpoint: string }> = {
+  render: {
+    title: 'render_chart',
+    purpose: 'Validates, safely repairs by default, renders a PNG, and returns the machine-readable critique payload.',
+    endpoint: 'POST /api/mcp/render',
+  },
+  critique: {
+    title: 'critique_chart',
+    purpose: 'Runs the same validate → repair → render diagnostics loop as render_chart, but returns no image.',
+    endpoint: 'POST /api/mcp/critique',
+  },
   validate: {
     title: 'validate_chart',
     purpose: 'Checks the spec contract and returns errors, warnings, safe fixes, and suggestions. No rendering work.',
@@ -68,10 +85,15 @@ const toolCopy: Record<McpTool, { title: string; purpose: string; endpoint: stri
     purpose: 'Applies only unambiguous JSON Patch fixes, returns the patched spec, and leaves remaining issues visible.',
     endpoint: 'POST /api/mcp/repair',
   },
-  render: {
-    title: 'render_chart',
-    purpose: 'Validates, safely repairs by default, renders a PNG, and returns the machine-readable critique payload.',
-    endpoint: 'POST /api/mcp/render',
+  recommend: {
+    title: 'recommend_chart',
+    purpose: 'Profiles tidy rows and returns ranked starter specs, rationale, findings, and any needs-decision status.',
+    endpoint: 'POST /api/mcp/recommend',
+  },
+  'list-types': {
+    title: 'list_chart_types',
+    purpose: 'Lists every Graphein chart type with capabilities, required channels, aggregation semantics, and starter specs.',
+    endpoint: 'POST /api/mcp/list-types',
   },
   summarize: {
     title: 'summarize_chart',
@@ -200,13 +222,12 @@ function ToolRunner({ tool }: { tool: McpTool }) {
   const [running, setRunning] = useState(false);
   const [result, setResult] = useState<ToolResult | null>(null);
   const [error, setError] = useState<string | null>(null);
-  const body = useMemo(
-    () =>
-      tool === 'render'
-        ? { spec: toolSpecs[tool], width: 640, height: 360, dpr: 1 }
-        : { spec: toolSpecs[tool] },
-    [tool],
-  );
+  const body = useMemo(() => {
+    if (tool === 'render' || tool === 'critique') return { spec: toolSpecs[tool], width: 640, height: 360, dpr: 1 };
+    if (tool === 'recommend') return { data: recommendRows, intent: 'trend', targetSize: { width: 640, height: 360 } };
+    if (tool === 'list-types') return {};
+    return { spec: toolSpecs[tool] };
+  }, [tool]);
 
   const run = useCallback(async () => {
     setRunning(true);
@@ -480,7 +501,7 @@ export function Mcp() {
             <Callout tone="neutral">Start the gallery backend to enable these live runners.</Callout>
           ) : (
             <Tabs
-              tabs={(Object.keys(toolSpecs) as McpTool[]).map((tool) => ({
+              tabs={MCP_TOOLS.map((tool) => ({
                 id: tool,
                 label: tool,
                 content: <ToolRunner tool={tool} />,

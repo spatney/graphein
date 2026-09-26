@@ -43,6 +43,10 @@ export async function mountShot(root: HTMLElement, params: URLSearchParams): Pro
   host.style.height = `${h}px`;
   host.dataset.visualCase = dataCase;
   host.dataset.visualId = id;
+  window.__grapheinChart?.destroy();
+  window.__grapheinDashboard?.destroy();
+  window.__grapheinChart = undefined;
+  window.__grapheinDashboard = undefined;
   root.innerHTML = '';
   root.appendChild(host);
 

@@ -480,9 +480,8 @@ export const chartStories: Story[] = [
         group: { field: 'group' },
         category: { field: 'category' },
         value: { field: 'revenue', title: 'Revenue ($k)', format: money },
-        color: { field: 'growth', title: 'Growth %' },
+        color: { field: 'group', title: 'Product area' },
       },
-      scheme: 'teal',
       title: 'Revenue by product area',
     }),
   }),
@@ -554,7 +553,7 @@ export const chartStories: Story[] = [
     wide: true,
     spec: () => ({
       type: 'heatmap',
-      data: heatmapGrid(),
+      data: heatmapGrid({ cols: Array.from({ length: 12 }, (_, h) => `${h * 2}:00`) }),
       encoding: { x: { field: 'hour' }, y: { field: 'day' }, color: { field: 'value', type: 'quantitative', title: 'Requests' } },
       scheme: 'teal',
       title: 'Traffic by day and hour',
@@ -882,6 +881,7 @@ export const chartStories: Story[] = [
     title: 'Dumbbell — Compensation Bands',
     blurb: 'Dumbbells show company versus market pay endpoints for each level.',
     tags: ['gap', 'people'],
+    wide: true,
     spec: () => ({
       type: 'dumbbell',
       data: [
@@ -951,7 +951,7 @@ export const chartStories: Story[] = [
       ({
         type: 'choropleth',
         geo: usStates,
-        data: choroplethMetric(usStateNames, { seed: 51, base: 40 }),
+        data: choroplethMetric(usStateNames.filter((name) => name !== 'Puerto Rico'), { seed: 51, base: 40 }),
         encoding: { key: { field: 'name' }, color: { field: 'value', title: 'Adoption index', type: 'quantitative' } },
         featureId: 'name',
         projection: 'identity',
@@ -971,7 +971,9 @@ export const chartStories: Story[] = [
       ({
         type: 'choropleth',
         geo: usStates,
-        data: usStates.features.map((f) => ({ name: f.properties?.name, density: f.properties?.density })),
+        data: usStates.features
+          .filter((f) => f.properties?.name !== 'Puerto Rico')
+          .map((f) => ({ name: f.properties?.name, density: f.properties?.density })),
         encoding: { key: { field: 'name' }, color: { field: 'density', title: 'People / sq mi', type: 'quantitative' } },
         featureId: 'name',
         projection: 'identity',

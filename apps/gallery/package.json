@@ -8,7 +8,8 @@
     "build": "vite build",
     "build:map": "node scripts/project-us.mjs",
     "preview": "vite preview --port 4317",
-    "typecheck": "tsc --noEmit"
+    "typecheck": "tsc --noEmit",
+    "check:reports": "vite-node --config scripts/vite.story-check.config.ts scripts/check-story-reports.ts"
   },
   "dependencies": {
     "graphein": "*",
