@@ -40,6 +40,7 @@ function hslToRgb(h: number, s: number, l: number): { r: number; g: number; b: n
 
 function parseHex(hex: string): RGBA | null {
   const h = hex.slice(1);
+  if (!/^[\da-f]+$/i.test(h)) return null;
   const expand = (s: string) => parseInt(s.length === 1 ? s + s : s, 16);
   if (h.length === 3 || h.length === 4) {
     const r = expand(h[0]);
@@ -53,10 +54,23 @@ function parseHex(hex: string): RGBA | null {
     const g = parseInt(h.slice(2, 4), 16);
     const b = parseInt(h.slice(4, 6), 16);
     const a = h.length === 8 ? parseInt(h.slice(6, 8), 16) / 255 : 1;
-    if ([r, g, b].some(Number.isNaN)) return null;
+    if ([r, g, b, a].some((value) => !Number.isFinite(value))) return null;
     return { r, g, b, a };
   }
   return null;
+}
+
+function finiteNumber(token: string): number | null {
+  if (!/^[-+]?(?:\d+\.?\d*|\.\d+)(?:e[-+]?\d+)?%?$/i.test(token)) return null;
+  const value = Number(token.endsWith('%') ? token.slice(0, -1) : token);
+  return Number.isFinite(value) ? value : null;
+}
+
+function alpha(token: string | undefined): number | null {
+  if (token === undefined) return 1;
+  const parsed = finiteNumber(token);
+  if (parsed == null) return null;
+  return clamp01(token.endsWith('%') ? parsed / 100 : parsed);
 }
 
 /**
@@ -80,23 +94,39 @@ export function parseColor(input: string): RGBA | null {
     .map((p) => p.trim())
     .filter((p) => p !== '');
 
-  const num = (p: string): number => (p.endsWith('%') ? parseFloat(p) / 100 : parseFloat(p));
+  const num = (p: string): number | null => {
+    const value = finiteNumber(p);
+    return value == null ? null : p.endsWith('%') ? value / 100 : value;
+  };
 
   if (kind === 'rgb' || kind === 'rgba') {
     if (parts.length < 3) return null;
-    const ch = (p: string) => (p.endsWith('%') ? Math.round((parseFloat(p) / 100) * 255) : Math.round(parseFloat(p)));
+    const ch = (p: string): number | null => {
+      const value = finiteNumber(p);
+      if (value == null) return null;
+      return Math.round(p.endsWith('%') ? clamp01(value / 100) * 255 : Math.max(0, Math.min(255, value)));
+    };
+    const r = ch(parts[0]);
+    const g = ch(parts[1]);
+    const b = ch(parts[2]);
+    const a = alpha(parts[3]);
+    if (r == null || g == null || b == null || a == null) return null;
     return {
-      r: ch(parts[0]),
-      g: ch(parts[1]),
-      b: ch(parts[2]),
-      a: parts[3] !== undefined ? clamp01(num(parts[3])) : 1,
+      r,
+      g,
+      b,
+      a,
     };
   }
   // hsl / hsla
   if (parts.length < 3) return null;
-  const h = parseFloat(parts[0]);
-  const s = clamp01(num(parts[1]));
-  const l = clamp01(num(parts[2]));
+  const h = finiteNumber(parts[0]);
+  const sValue = num(parts[1]);
+  const lValue = num(parts[2]);
+  const a = alpha(parts[3]);
+  if (h == null || sValue == null || lValue == null || a == null) return null;
+  const s = clamp01(sValue);
+  const l = clamp01(lValue);
   const { r, g, b } = hslToRgb(h, s, l);
-  return { r, g, b, a: parts[3] !== undefined ? clamp01(num(parts[3])) : 1 };
+  return { r, g, b, a };
 }

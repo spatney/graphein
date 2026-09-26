@@ -173,6 +173,24 @@ describe('line', () => {
       ['moveTo', 3, 3],
     ]);
   });
+
+  it('treats infinite coordinates as gaps', () => {
+    const mock = sink();
+
+    line()(
+      [
+        { x: 0, y: 0 },
+        { x: Infinity, y: 1 },
+        { x: 2, y: 2 },
+      ],
+      mock,
+    );
+
+    expect(mock.commands.filter((command) => command[0] === 'moveTo')).toEqual([
+      ['moveTo', 0, 0],
+      ['moveTo', 2, 2],
+    ]);
+  });
 });
 
 describe('area', () => {
@@ -197,6 +215,22 @@ describe('area', () => {
       ['lineTo', 0, 10],
       ['closePath'],
     ]);
+  });
+
+  it('breaks area segments at infinite coordinates', () => {
+    const mock = sink();
+
+    area()(
+      [
+        { x: 0, y0: 10, y1: 20 },
+        { x: 1, y0: Infinity, y1: 22 },
+        { x: 2, y0: 12, y1: 24 },
+      ],
+      mock,
+    );
+
+    expect(mock.commands.filter((command) => command[0] === 'closePath')).toHaveLength(2);
+    expect(mock.commands).not.toContainEqual(['lineTo', 1, Infinity]);
   });
 });
 

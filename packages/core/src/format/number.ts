@@ -53,6 +53,11 @@ const SI_SYMBOLS: Array<[number, string]> = [
   [1e9, 'B'],
   [1e6, 'M'],
   [1e3, 'k'],
+  [1, ''],
+  [1e-3, 'm'],
+  [1e-6, 'µ'],
+  [1e-9, 'n'],
+  [1e-12, 'p'],
 ];
 
 function groupThousands(intDigits: string): string {
@@ -91,15 +96,23 @@ function trimZeros(s: string): string {
 
 function formatSI(value: number, precision?: number): string {
   const abs = Math.abs(value);
-  for (const [factor, symbol] of SI_SYMBOLS) {
-    if (abs >= factor) {
-      const scaled = value / factor;
-      const digits = precision ?? (Math.abs(scaled) >= 100 ? 0 : Math.abs(scaled) >= 10 ? 1 : 2);
-      return trimZeros(scaled.toFixed(clampDigits(digits, 0, 100))) + symbol;
-    }
+  if (abs === 0) return '0';
+  let index = SI_SYMBOLS.findIndex(([factor]) => abs >= factor);
+  if (index < 0) index = SI_SYMBOLS.length - 1;
+
+  while (index > 0) {
+    const [factor] = SI_SYMBOLS[index];
+    const scaledAbs = abs / factor;
+    const digits = precision ?? (scaledAbs >= 100 ? 0 : scaledAbs >= 10 ? 1 : 2);
+    const rounded = Number(scaledAbs.toFixed(clampDigits(digits, 0, 100)));
+    if (rounded < 1000) break;
+    index--;
   }
-  const digits = precision ?? (abs >= 100 || abs === 0 ? 0 : abs >= 1 ? 1 : 2);
-  return trimZeros(value.toFixed(clampDigits(digits, 0, 100)));
+
+  const [factor, symbol] = SI_SYMBOLS[index];
+  const scaled = value / factor;
+  const digits = precision ?? (Math.abs(scaled) >= 100 ? 0 : Math.abs(scaled) >= 10 ? 1 : 2);
+  return trimZeros(scaled.toFixed(clampDigits(digits, 0, 100))) + symbol;
 }
 
 /** Format a number according to a parsed or string spec. */

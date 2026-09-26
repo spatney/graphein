@@ -1,5 +1,6 @@
 import { formatNumber } from './format';
 import type { ContinuousScale } from './types';
+import { ticks as linearTicks } from '../ticks';
 
 export interface LogScaleOptions {
   domain: [number, number];
@@ -35,29 +36,76 @@ function untransform(value: number, sign: number, base: number): number {
   return sign > 0 ? base ** value : -(base ** -value);
 }
 
+function orderLogTicks(values: number[], sign: number, reverse: boolean): number[] {
+  const signed = sign > 0 ? values : values.map((value) => -value).reverse();
+  return reverse ? signed.reverse() : signed;
+}
+
+function limitTickCount(values: number[], count: number): number[] {
+  const limit = Number.isFinite(count) ? Math.max(1, Math.floor(count)) : 10;
+  if (values.length <= limit) return values;
+  if (limit === 1) return [values[0]];
+  const out: number[] = [];
+  const last = values.length - 1;
+  for (let i = 0; i < limit; i++) {
+    const value = values[Math.round((i * last) / (limit - 1))];
+    if (out[out.length - 1] !== value) out.push(value);
+  }
+  return out;
+}
+
+function preferredMultiples(base: number): number[] {
+  if (Math.abs(base - 10) < 1e-12) return [1, 2, 5];
+  if (Number.isInteger(base) && base > 2 && base <= 36) {
+    return Array.from({ length: base - 1 }, (_, i) => i + 1);
+  }
+  return [1];
+}
+
 function logTicks(domain: [number, number], base: number, count: number): number[] {
   base = base < 1 ? 1 / base : base;
   const sign = domain[0] < 0 ? -1 : 1;
   const reverse = domain[1] < domain[0];
   const min = Math.min(Math.abs(domain[0]), Math.abs(domain[1]));
   const max = Math.max(Math.abs(domain[0]), Math.abs(domain[1]));
+  if (min === max) return [domain[0]];
+  const intervals = Number.isFinite(count) ? Math.max(1, Math.floor(count)) : 10;
+  const minLog = Math.log(min) / Math.log(base);
+  const maxLog = Math.log(max) / Math.log(base);
+  const minDecade = Math.floor(minLog + 1e-12);
+  const maxDecade = Math.floor(maxLog + 1e-12);
+  if (minDecade === maxDecade) {
+    const values = linearTicks(min, max, intervals).filter((value) => value > 0 && value >= min && value <= max);
+    return orderLogTicks(limitTickCount(values.length ? values : [min, max], intervals), sign, reverse);
+  }
+
   const first = Math.ceil(Math.log(min) / Math.log(base) - 1e-12);
   const last = Math.floor(Math.log(max) / Math.log(base) + 1e-12);
-  const values: number[] = [];
-  const intervals = Number.isFinite(count) ? Math.max(1, Math.floor(count)) : 10;
+  const powers: number[] = [];
   const stride = Math.max(1, Math.ceil((last - first) / intervals));
 
   for (let offset = 0; offset <= Math.floor((last - first) / stride); offset += 1) {
-    const value = sign * base ** (first + offset * stride);
-    if (Number.isFinite(value) && value !== 0 && values[values.length - 1] !== value)
-      values.push(value);
+    const value = base ** (first + offset * stride);
+    if (Number.isFinite(value) && value !== 0 && powers[powers.length - 1] !== value)
+      powers.push(value);
   }
+  if (powers.length >= 2) return orderLogTicks(powers, sign, reverse);
 
-  if (sign < 0) {
-    values.reverse();
+  const dense: number[] = [];
+  const multiples = preferredMultiples(base);
+  const lowExp = Math.floor(minLog);
+  const highExp = Math.ceil(maxLog);
+  for (let exp = lowExp; exp <= highExp; exp++) {
+    const factor = base ** exp;
+    for (const multiple of multiples) {
+      const value = multiple * factor;
+      if (value >= min - 1e-12 && value <= max + 1e-12 && Number.isFinite(value)) dense.push(value);
+    }
   }
+  dense.sort((a, b) => a - b);
+  const unique = dense.filter((value, index) => index === 0 || value !== dense[index - 1]);
 
-  return reverse ? values.reverse() : values;
+  return orderLogTicks(limitTickCount(unique.length ? unique : linearTicks(min, max, intervals), intervals), sign, reverse);
 }
 
 function niceLogDomain(domain: [number, number], base: number): [number, number] {

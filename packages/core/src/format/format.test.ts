@@ -21,6 +21,16 @@ describe('format/number', () => {
     expect(formatNumber(950, 's')).toBe('950');
   });
 
+  it('promotes SI suffixes after rounding at unit boundaries', () => {
+    expect(formatNumber(999_950, '.1s')).toBe('1M');
+    expect(formatNumber(-999_950, '.1s')).toBe('-1M');
+    expect(formatNumber(999_950_000, '.1s')).toBe('1B');
+    expect(formatNumber(0.000_999_95, '.1s')).toBe('1m');
+    expect(formatNumber(0.000_000_999_95, '.1s')).toBe('1µ');
+    expect(formatNumber(0.000_000_000_999_95, '.1s')).toBe('1n');
+    expect(formatNumber(999.95, 's')).toBe('1k');
+  });
+
   it('prefixes currency and keeps sign outside', () => {
     expect(formatNumber(1234.5, '$,.2f')).toBe('$1,234.50');
     expect(formatNumber(-1234.5, '$,.2f')).toBe('-$1,234.50');

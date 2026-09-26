@@ -73,6 +73,19 @@ describe('decimate (gap-aware)', () => {
     expect(Number.isNaN(out[out.length - 1].x)).toBe(false);
   });
 
+  it('reserves gap markers inside the requested threshold', () => {
+    const left = Array.from({ length: 100 }, (_, i) => ({ x: i, y: Math.sin(i) }));
+    const right = Array.from({ length: 100 }, (_, i) => ({ x: 200 + i, y: Math.cos(i) }));
+    const out = decimate([...left, gap(), ...right], 10, { getX, getY, gap });
+
+    expect(out).toHaveLength(10);
+    expect(out.filter((p) => Number.isNaN(p.x))).toHaveLength(1);
+    expect(out[0]).toEqual(left[0]);
+    expect(out[4]).toEqual(left[left.length - 1]);
+    expect(out[6]).toEqual(right[0]);
+    expect(out[out.length - 1]).toEqual(right[right.length - 1]);
+  });
+
   it('handles empty input', () => {
     expect(decimate([], 100, { getX, getY, gap })).toEqual([]);
   });

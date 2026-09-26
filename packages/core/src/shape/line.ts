@@ -6,7 +6,7 @@ export interface LineOptions {
   curve?: Curve;
 }
 
-const isDefinedPoint = (point: Point): boolean => !Number.isNaN(point.x) && !Number.isNaN(point.y);
+const isDefinedPoint = (point: Point): boolean => Number.isFinite(point.x) && Number.isFinite(point.y);
 
 export function line(opts: LineOptions = {}): (points: Point[], sink: PathSink) => void {
   const curve = opts.curve ?? curveLinear;

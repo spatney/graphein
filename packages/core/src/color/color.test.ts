@@ -26,6 +26,15 @@ describe('parseColor', () => {
     expect(parseColor('white')).toEqual(WHITE);
     expect(parseColor('transparent')).toEqual({ r: 0, g: 0, b: 0, a: 0 });
     expect(parseColor('not-a-color')).toBeNull();
+    expect(parseColor('#ggg')).toBeNull();
+    expect(parseColor('rgb(foo 0 0)')).toBeNull();
+    expect(parseColor('rgb(10px 0 0)')).toBeNull();
+    expect(parseColor('rgb(10 20 30 / nope)')).toBeNull();
+  });
+  it('clamps CSS functional channels and supports percentage space syntax', () => {
+    expect(parseColor('rgb(120% -10 260 / 150%)')).toEqual({ r: 255, g: 0, b: 255, a: 1 });
+    expect(parseColor('rgb(100% 0% 0% / 50%)')).toEqual({ r: 255, g: 0, b: 0, a: 0.5 });
+    expect(parseColor('hsl(120 100% 25% / .25)')).toEqual({ r: 0, g: 128, b: 0, a: 0.25 });
   });
 });
 
@@ -166,5 +175,10 @@ describe('contrast', () => {
   it('readableTextColor picks dark on light bg and light on dark bg', () => {
     expect(readableTextColor({ r: 245, g: 245, b: 245, a: 1 })).toEqual(BLACK);
     expect(readableTextColor({ r: 20, g: 20, b: 30, a: 1 })).toEqual(WHITE);
+  });
+  it('composites alpha before measuring contrast', () => {
+    expect(contrastRatio({ r: 0, g: 0, b: 0, a: 0.5 }, WHITE)).toBeCloseTo(3.95, 1);
+    expect(contrastRatio(BLACK, { r: 255, g: 255, b: 255, a: 0.5 })).toBeCloseTo(21, 1);
+    expect(readableTextColor({ r: 0, g: 0, b: 0, a: 0.25 })).toEqual(BLACK);
   });
 });
