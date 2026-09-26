@@ -4,13 +4,14 @@ import { fontString, measureText, ellipsize } from '../render/text';
 import { accessor, toNumber, toKey } from '../util/data';
 import { RoughPen } from '../rough';
 import { resolveSketch } from '../spec/sketch';
-import { addOverlayText, drawTitleBlock, CHROME_PAD } from './chrome';
+import { addOverlayText, drawTitleBlock } from './chrome';
 import type { ChartSpec, TreemapSpec } from '../spec/types';
 import type { Surface } from '../render/surface';
 import type { ThemeTokens } from '../theme';
 import type { InteractionModel } from '../interaction/types';
 import type { RenderContext } from './index';
 import type { Datum, Rect, RGBA, Size } from '../types';
+import { addCenteredEmptyMessage } from './emptyOverlay';
 
 export interface TreemapLayoutInput {
   value: number;
@@ -364,15 +365,7 @@ function drawNoPositiveTreemap(
   tokens: ThemeTokens,
   content: Rect,
 ): void {
-  addOverlayText(surface, tokens, {
-    left: content.x,
-    top: content.y + Math.max(CHROME_PAD.top, content.height / 2 - tokens.font.size.small / 2),
-    width: content.width,
-    text: 'No positive values',
-    color: tokens.color.textMuted,
-    size: tokens.font.size.small,
-    align: 'center',
-  });
+  addCenteredEmptyMessage(surface, tokens, content, 'No positive values');
 }
 
 function drawTreemapTiles(

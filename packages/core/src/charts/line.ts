@@ -15,6 +15,7 @@ import { minFinite, verticalFill } from './fill';
 import { seriesEmphasisMode, type SeriesEmphasisMode } from './emphasis';
 import { isolatedPoints, lineStrokeWidth, markerRadius, markerStroke } from '../render/metrics';
 import { recordRuns } from '../render/evidence';
+import { drawMatchedPointMarkers, drawSeriesMarkers } from './pointMarkers';
 
 /** Longest single-series point run — drives density-aware marker sizing. */
 function maxSeriesLength(allSeries: SeriesPoints[]): number {
@@ -317,36 +318,9 @@ function drawLineNormal(
 
   // Point markers.
   if (geometry.showPoints) {
-    for (const { series, markers, alpha } of allSeries) {
-      ctx.fillStyle = series.color;
-      ctx.strokeStyle = tokens.color.background;
-      ctx.lineWidth = geometry.markerSW;
-      ctx.globalAlpha = alpha;
-      for (const p of markers) {
-        if (Number.isNaN(p.x) || Number.isNaN(p.y)) continue;
-        ctx.beginPath();
-        ctx.arc(p.x, p.y, geometry.markerR, 0, Math.PI * 2);
-        ctx.fill();
-        ctx.stroke();
-      }
-      ctx.globalAlpha = 1;
-    }
+    drawSeriesMarkers(ctx, tokens, allSeries, geometry, (point) => point, true);
   }
-
-  for (const { series, mode, matchPoints } of allSeries) {
-    if (mode !== 'partial') continue;
-    ctx.fillStyle = series.color;
-    ctx.strokeStyle = tokens.color.background;
-    ctx.lineWidth = geometry.markerSW;
-    ctx.globalAlpha = 1;
-    for (const p of matchPoints) {
-      ctx.beginPath();
-      ctx.arc(p.x, p.y, geometry.markerR, 0, Math.PI * 2);
-      ctx.fill();
-      ctx.stroke();
-    }
-  }
-  ctx.globalAlpha = 1;
+  drawMatchedPointMarkers(ctx, tokens, allSeries, geometry);
 }
 
 export function drawLine(surface: Surface, model: CartesianModel): void {

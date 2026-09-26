@@ -10,8 +10,9 @@ import type { Point, RGBA, Size } from '../types';
 import { accessor, toKey, toNumber } from '../util/data';
 import type { InteractionModel } from '../interaction/types';
 import type { RenderContext } from './index';
-import { addOverlayText, CHROME_PAD, drawTitleBlock } from './chrome';
+import { addOverlayText, drawTitleBlock } from './chrome';
 import { spreadCenters } from './labelLayout';
+import { addCenteredEmptyMessage } from './emptyOverlay';
 
 export interface Stage {
   key: string;
@@ -111,15 +112,7 @@ function drawNoPositiveFunnel(
   tokens: ThemeTokens,
   content: { x: number; y: number; width: number; height: number },
 ): void {
-  addOverlayText(surface, tokens, {
-    left: content.x,
-    top: content.y + Math.max(CHROME_PAD.top, content.height / 2 - tokens.font.size.small / 2),
-    width: content.width,
-    text: 'No positive values',
-    color: tokens.color.textMuted,
-    size: tokens.font.size.small,
-    align: 'center',
-  });
+  addCenteredEmptyMessage(surface, tokens, content, 'No positive values');
 }
 
 function funnelLayout(
