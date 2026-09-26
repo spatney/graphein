@@ -240,86 +240,122 @@ function layoutLegend(
   maxHeight: number,
 ): LegendBlock {
   const rowH = Math.max(m.legendSwatch, lineHeight(font.size.small));
-  const horizontal = position === 'top' || position === 'bottom';
   const maxRows = Math.max(
     1,
     Math.floor((maxHeight - m.legendPad * 2 + m.legendRowGap) / (rowH + m.legendRowGap)),
   );
+  return position === 'top' || position === 'bottom'
+    ? layoutHorizontalLegend(items, font, m, maxWidth, rowH, maxRows)
+    : layoutVerticalLegend(items, font, m, maxWidth, rowH, maxRows);
+}
 
-  if (horizontal) {
-    const rows: PositionedLegendItem[][] = [[]];
-    const innerWidth = Math.max(0, maxWidth - m.legendPad * 2);
-    let x = 0;
-    let row = 0;
-    let overflow = 0;
-    for (let i = 0; i < items.length; i++) {
-      const item = items[i];
-      const w = Math.min(innerWidth, legendItemWidth(item.label, font, m));
-      if (x > 0 && x + w > innerWidth) {
-        if (row + 1 >= maxRows) {
-          overflow = items.length - i;
-          break;
-        }
-        row++;
-        rows[row] = [];
-        x = 0;
+function layoutHorizontalLegend(
+  items: LegendItem[],
+  font: ThemeFont,
+  m: LayoutMetrics,
+  maxWidth: number,
+  rowH: number,
+  maxRows: number,
+): LegendBlock {
+  const rows: PositionedLegendItem[][] = [[]];
+  const innerWidth = Math.max(0, maxWidth - m.legendPad * 2);
+  let x = 0;
+  let row = 0;
+  let overflow = 0;
+  for (let i = 0; i < items.length; i++) {
+    const item = items[i];
+    const w = Math.min(innerWidth, legendItemWidth(item.label, font, m));
+    if (x > 0 && x + w > innerWidth) {
+      if (row + 1 >= maxRows) {
+        overflow = items.length - i;
+        break;
       }
-      rows[row].push({ ...item, x, y: row * (rowH + m.legendRowGap), width: w });
-      x += w + m.legendItemGap;
+      row++;
+      rows[row] = [];
+      x = 0;
     }
-    let overflowRow: Rect | undefined;
-    if (overflow > 0) {
-      const last = rows[rows.length - 1];
-      const fontStringValue = fontString(font.size.small, font.family, font.weight.normal);
-      let chipWidth = 0;
-      let chipX = 0;
-      while (true) {
-        chipWidth = Math.min(innerWidth, measureText(`+${overflow} more`, fontStringValue).width);
-        const previous = last[last.length - 1];
-        chipX = previous ? previous.x + previous.width + m.legendItemGap : 0;
-        if (!previous || chipX + chipWidth <= innerWidth) break;
-        last.pop();
-        overflow++;
-      }
-      overflowRow = { x: chipX, y: row * (rowH + m.legendRowGap), width: chipWidth, height: rowH };
-    }
-    const rowWidths = rows.map((r) => (r.length ? r[r.length - 1].x + r[r.length - 1].width : 0));
-    if (overflowRow) rowWidths[row] = overflowRow.x + overflowRow.width;
-    let widest = 0;
-    for (const width of rowWidths) widest = Math.max(widest, width);
-    const height = rows.length * rowH + (rows.length - 1) * m.legendRowGap;
-    // Center each row horizontally within the block.
-    const blockWidth = Math.min(innerWidth, widest);
-    const positioned: PositionedLegendItem[] = [];
-    for (let i = 0; i < rows.length; i++) {
-      const r = rows[i];
-      const rowWidth = rowWidths[i];
-      const offset = Math.max(0, (blockWidth - rowWidth) / 2);
-      for (const it of r) positioned.push({ ...it, x: it.x + offset });
-      if (overflowRow && i === row) overflowRow.x += offset;
-    }
-    return {
-      width: blockWidth + m.legendPad * 2,
-      height: height + m.legendPad * 2,
-      items: positioned,
-      overflow,
-      overflowRow,
-    };
+    rows[row].push({ ...item, x, y: row * (rowH + m.legendRowGap), width: w });
+    x += w + m.legendItemGap;
   }
 
+  const overflowResult = placeHorizontalOverflow(rows, row, overflow, innerWidth, rowH, font, m);
+  const overflowRow = overflowResult?.row;
+  if (overflowResult) overflow = overflowResult.overflow;
+  const rowWidths = rows.map((r) => (r.length ? r[r.length - 1].x + r[r.length - 1].width : 0));
+  if (overflowRow) rowWidths[row] = overflowRow.x + overflowRow.width;
+  let widest = 0;
+  for (const width of rowWidths) widest = Math.max(widest, width);
+  const height = rows.length * rowH + (rows.length - 1) * m.legendRowGap;
+  const blockWidth = Math.min(innerWidth, widest);
+  const positioned = centerLegendRows(rows, rowWidths, blockWidth, overflowRow, row);
+  return {
+    width: blockWidth + m.legendPad * 2,
+    height: height + m.legendPad * 2,
+    items: positioned,
+    overflow,
+    overflowRow,
+  };
+}
+
+function placeHorizontalOverflow(
+  rows: PositionedLegendItem[][],
+  row: number,
+  overflow: number,
+  innerWidth: number,
+  rowH: number,
+  font: ThemeFont,
+  m: LayoutMetrics,
+): { row: Rect; overflow: number } | undefined {
+  if (overflow <= 0) return undefined;
+  const last = rows[rows.length - 1];
+  const fontStringValue = fontString(font.size.small, font.family, font.weight.normal);
+  let chipWidth = 0;
+  let chipX = 0;
+  while (true) {
+    chipWidth = Math.min(innerWidth, measureText(`+${overflow} more`, fontStringValue).width);
+    const previous = last[last.length - 1];
+    chipX = previous ? previous.x + previous.width + m.legendItemGap : 0;
+    if (!previous || chipX + chipWidth <= innerWidth) break;
+    last.pop();
+    overflow++;
+  }
+  return { row: { x: chipX, y: row * (rowH + m.legendRowGap), width: chipWidth, height: rowH }, overflow };
+}
+
+function centerLegendRows(
+  rows: PositionedLegendItem[][],
+  rowWidths: number[],
+  blockWidth: number,
+  overflowRow: Rect | undefined,
+  overflowRowIndex: number,
+): PositionedLegendItem[] {
+  const positioned: PositionedLegendItem[] = [];
+  for (let i = 0; i < rows.length; i++) {
+    const offset = Math.max(0, (blockWidth - rowWidths[i]) / 2);
+    for (const it of rows[i]) positioned.push({ ...it, x: it.x + offset });
+    if (overflowRow && i === overflowRowIndex) overflowRow.x += offset;
+  }
+  return positioned;
+}
+
+function layoutVerticalLegend(
+  items: LegendItem[],
+  font: ThemeFont,
+  m: LayoutMetrics,
+  maxWidth: number,
+  rowH: number,
+  maxRows: number,
+): LegendBlock {
   // Vertical (left/right): stack, truncating to the rows that fit. When items
   // must be dropped, the final row becomes a "+N more" chip so the legend is
   // honest about what it is not showing instead of silently hiding series.
   const overflowing = items.length > maxRows;
   const shown = overflowing ? items.slice(0, Math.max(0, maxRows - 1)) : items;
   const overflow = items.length - shown.length;
-  // Cap the column so one long series name can't consume the plot; renderers
-  // ellipsize labels to the capped width.
   const cap = Math.max(0, maxWidth * MAX_LEGEND_WIDTH_FRACTION);
-  let natural =
-    overflow > 0
-      ? measureText(`+${overflow} more`, fontString(font.size.small, font.family)).width
-      : 0;
+  let natural = overflow > 0
+    ? measureText(`+${overflow} more`, fontString(font.size.small, font.family)).width
+    : 0;
   for (const item of shown) natural = Math.max(natural, legendItemWidth(item.label, font, m));
   const width = Math.min(natural, cap);
   const positioned = shown.map((it, i) => ({
@@ -330,10 +366,9 @@ function layoutLegend(
   }));
   const rows = shown.length + (overflow > 0 ? 1 : 0);
   const height = Math.max(0, rows * rowH + (rows - 1) * m.legendRowGap);
-  const overflowRow =
-    overflow > 0
-      ? { x: 0, y: shown.length * (rowH + m.legendRowGap), width, height: rowH }
-      : undefined;
+  const overflowRow = overflow > 0
+    ? { x: 0, y: shown.length * (rowH + m.legendRowGap), width, height: rowH }
+    : undefined;
   return { width: width + m.legendPad * 2, height, items: positioned, overflow, overflowRow };
 }
 
@@ -347,172 +382,183 @@ function resolveDensity(frame: Frame): FrameDensity {
     : 'comfortable';
 }
 
+interface FrameBounds {
+  top: number;
+  right: number;
+  bottom: number;
+  left: number;
+}
+
+function createInitialFrame(input: FrameInput, density: FrameDensity, dropped: DroppedChrome[], b: FrameBounds, ox: number, oy: number): Frame {
+  return {
+    width: input.width,
+    height: input.height,
+    originX: ox,
+    originY: oy,
+    plot: { x: b.left, y: b.top, width: Math.max(0, b.right - b.left), height: Math.max(0, b.bottom - b.top) },
+    xLabelAngle: 0,
+    xLabelMaxWidth: Math.max(0, b.right - b.left),
+    yLabelMaxWidth: Math.max(0, b.right - b.left),
+    legendOverflow: 0,
+    legendLabelMaxWidth: Math.max(0, b.right - b.left),
+    density,
+    dropped,
+  };
+}
+
+function reserveTitle(input: FrameInput, frame: Frame, b: FrameBounds, font: ThemeFont, m: LayoutMetrics, drop: Set<DroppedChrome>): void {
+  if (!input.title?.text || drop.has('title')) return;
+  const titleH = lineHeight(font.size.title);
+  frame.titleRect = { x: b.left, y: b.top, width: b.right - b.left, height: titleH };
+  b.top += titleH;
+  if (input.title.subtitle && !drop.has('subtitle')) {
+    const subH = lineHeight(font.size.small);
+    frame.subtitleRect = { x: b.left, y: b.top, width: b.right - b.left, height: subH };
+    b.top += subH;
+  }
+  b.top += input.titleGap ?? m.titleGap;
+}
+
+function reserveLegend(input: FrameInput, frame: Frame, b: FrameBounds, font: ThemeFont, m: LayoutMetrics, drop: Set<DroppedChrome>): void {
+  if (!input.legend || input.legend.items.length === 0 || drop.has('legend')) return;
+  const pos = input.legend.position;
+  const availW = b.right - b.left;
+  const availH = b.bottom - b.top;
+  const horizontal = pos === 'top' || pos === 'bottom';
+  const legendHeight = horizontal ? Math.max(0, availH * 0.25) : availH;
+  const block = layoutLegend(input.legend.items, pos, font, m, availW, legendHeight);
+  frame.legendPosition = pos;
+  frame.legendOverflow = block.overflow;
+  frame.legendLabelMaxWidth = Math.max(
+    0,
+    block.width - m.legendPad * 2 - m.legendSwatch - m.legendSwatchGap,
+  );
+  placeLegendRect(pos, frame, b, block, availW, availH, m);
+  const ox = frame.legendRect!.x + m.legendPad;
+  const oy = frame.legendRect!.y + m.legendPad;
+  frame.legendItems = block.items.map((it) => ({ ...it, x: it.x + ox, y: it.y + oy }));
+  if (block.overflowRow) {
+    frame.legendOverflowRect = { ...block.overflowRow, x: block.overflowRow.x + ox, y: block.overflowRow.y + oy };
+  }
+}
+
+function placeLegendRect(pos: LegendPosition, frame: Frame, b: FrameBounds, block: LegendBlock, availW: number, availH: number, m: LayoutMetrics): void {
+  if (pos === 'top') {
+    frame.legendRect = { x: b.left, y: b.top, width: availW, height: block.height };
+    b.top += block.height + m.chromeGap;
+  } else if (pos === 'bottom') {
+    frame.legendRect = { x: b.left, y: b.bottom - block.height, width: availW, height: block.height };
+    b.bottom -= block.height + m.chromeGap;
+  } else if (pos === 'left') {
+    frame.legendRect = { x: b.left, y: b.top, width: block.width, height: availH };
+    b.left += block.width + m.chromeGap;
+  } else {
+    frame.legendRect = { x: b.right - block.width, y: b.top, width: block.width, height: availH };
+    b.right -= block.width + m.chromeGap;
+  }
+}
+
+function axisGutter(axis: AxisInput, frame: Frame, font: ThemeFont, m: LayoutMetrics, span: number, side: 'left' | 'right'): number {
+  let gutter = 0;
+  if (axis.labels.length) {
+    const wfont = fontString(font.size.small, font.family, font.weight.normal);
+    const widest = widestLabel(axis.labels, wfont);
+    // Cap the gutter so one outlier label (a long formatted currency value)
+    // can't swallow the plot; renderers ellipsize to the capped width instead.
+    const capped = Math.min(widest, Math.max(0, span * MAX_Y_GUTTER_FRACTION));
+    if (side === 'left') frame.yLabelMaxWidth = capped;
+    else frame.y2LabelMaxWidth = capped;
+    gutter = Math.ceil(capped) + m.tickSize + m.axisLabelGap;
+  }
+  return gutter;
+}
+
+function reserveYAxis(input: FrameInput, frame: Frame, b: FrameBounds, font: ThemeFont, m: LayoutMetrics, drop: Set<DroppedChrome>): void {
+  if (!input.yAxis?.show) return;
+  let gutter = axisGutter(input.yAxis, frame, font, m, b.right - b.left, 'left');
+  if (input.yAxis.title && !drop.has('axis-titles')) gutter += lineHeight(font.size.base) + m.axisTitleGap;
+  b.left += gutter;
+  reserveYTickHalfLine(b, font);
+}
+
+function reserveY2Axis(input: FrameInput, frame: Frame, b: FrameBounds, font: ThemeFont, m: LayoutMetrics, drop: Set<DroppedChrome>): void {
+  if (!input.y2Axis?.show) return;
+  let gutter = axisGutter(input.y2Axis, frame, font, m, b.right - b.left, 'right');
+  if (input.y2Axis.title && !drop.has('axis-titles')) gutter += lineHeight(font.size.base) + m.axisTitleGap;
+  b.right -= gutter;
+  if (!input.yAxis?.show) reserveYTickHalfLine(b, font);
+}
+
+function reserveYTickHalfLine(b: FrameBounds, font: ThemeFont): void {
+  // Reserve half a label line so the top/bottom tick labels (which center on
+  // the plot edges) never collide with the legend above or x labels below.
+  const yHalf = Math.ceil(lineHeight(font.size.small) / 2);
+  b.top += yHalf;
+  b.bottom -= yHalf;
+}
+
+function reserveXAxis(input: FrameInput, frame: Frame, b: FrameBounds, font: ThemeFont, m: LayoutMetrics, drop: Set<DroppedChrome>, ox: number): void {
+  if (!input.xAxis?.show) return;
+  const angle = resolveXLabelAngle(input.xAxis, b.right - b.left, font);
+  frame.xLabelAngle = angle;
+  const labelH = lineHeight(font.size.small);
+  let labelBand = labelH;
+  frame.xLabelMaxWidth = Math.max(0, b.right - b.left);
+  if (angle > 0 && input.xAxis.labels.length) {
+    const wfont = fontString(font.size.small, font.family, font.weight.normal);
+    const widest = widestLabel(input.xAxis.labels, wfont);
+    // Cap how much vertical room rotated labels may claim so very long names
+    // don't swallow the plot; the band rounds up to whole pixels.
+    const cappedW = Math.min(widest, (b.bottom - b.top) * MAX_X_BAND_FRACTION);
+    frame.xLabelMaxWidth = Math.max(0, cappedW);
+    const rad = (angle * Math.PI) / 180;
+    labelBand = Math.ceil(cappedW * Math.sin(rad) + labelH * Math.cos(rad));
+  }
+  let gutter = labelBand + m.tickSize + m.axisLabelGap;
+  if (input.xAxis.title && !drop.has('axis-titles')) gutter += lineHeight(font.size.base) + m.axisTitleGap;
+  b.bottom -= gutter;
+  reserveEdgeAnchoredXLabels(input, b, font, angle, ox);
+}
+
+function reserveEdgeAnchoredXLabels(input: FrameInput, b: FrameBounds, font: ThemeFont, angle: number, ox: number): void {
+  if (!input.xAxis?.edgeAnchored || angle !== 0 || !input.xAxis.labels.length) return;
+  const wfont = fontString(font.size.small, font.family, font.weight.normal);
+  const labels = input.xAxis.labels;
+  const firstHalf = Math.ceil(measureText(labels[0], wfont).width / 2);
+  const lastHalf = Math.ceil(measureText(labels[labels.length - 1], wfont).width / 2);
+  b.left = Math.max(b.left, ox + input.padding.left + firstHalf);
+  b.right -= lastHalf;
+}
+
 function computeFramePass(
   input: FrameInput,
   density: FrameDensity,
   dropped: DroppedChrome[],
 ): Frame {
   const { width, height, padding, font } = input;
-  const layoutFont = font;
-  const m = metricsForDensity(density, layoutFont);
+  const m = metricsForDensity(density, font);
   const drop = new Set<DroppedChrome>(dropped);
   const ox = input.originX ?? 0;
   const oy = input.originY ?? 0;
-  let top = oy + padding.top;
-  let right = ox + width - padding.right;
-  let bottom = oy + height - padding.bottom;
-  let left = ox + padding.left;
-
-  const frame: Frame = {
-    width,
-    height,
-    originX: ox,
-    originY: oy,
-    plot: { x: left, y: top, width: Math.max(0, right - left), height: Math.max(0, bottom - top) },
-    xLabelAngle: 0,
-    xLabelMaxWidth: Math.max(0, right - left),
-    yLabelMaxWidth: Math.max(0, right - left),
-    legendOverflow: 0,
-    legendLabelMaxWidth: Math.max(0, right - left),
-    density,
-    dropped,
+  const bounds = {
+    top: oy + padding.top,
+    right: ox + width - padding.right,
+    bottom: oy + height - padding.bottom,
+    left: ox + padding.left,
   };
+  const frame = createInitialFrame(input, density, dropped, bounds, ox, oy);
 
-  // --- Title (top band) ---
-  if (input.title?.text && !drop.has('title')) {
-    const titleH = lineHeight(layoutFont.size.title);
-    frame.titleRect = { x: left, y: top, width: right - left, height: titleH };
-    top += titleH;
-    if (input.title.subtitle && !drop.has('subtitle')) {
-      const subH = lineHeight(layoutFont.size.small);
-      frame.subtitleRect = { x: left, y: top, width: right - left, height: subH };
-      top += subH;
-    }
-    top += input.titleGap ?? m.titleGap;
-  }
-
-  // --- Legend (one side) ---
-  if (input.legend && input.legend.items.length > 0 && !drop.has('legend')) {
-    const pos = input.legend.position;
-    const availW = right - left;
-    const availH = bottom - top;
-    const horizontal = pos === 'top' || pos === 'bottom';
-    const legendHeight = horizontal ? Math.max(0, availH * 0.25) : availH;
-    const block = layoutLegend(input.legend.items, pos, layoutFont, m, availW, legendHeight);
-    frame.legendPosition = pos;
-    frame.legendOverflow = block.overflow;
-    frame.legendLabelMaxWidth = Math.max(
-      0,
-      block.width - m.legendPad * 2 - m.legendSwatch - m.legendSwatchGap,
-    );
-    if (pos === 'top') {
-      frame.legendRect = { x: left, y: top, width: availW, height: block.height };
-      top += block.height + m.chromeGap;
-    } else if (pos === 'bottom') {
-      frame.legendRect = { x: left, y: bottom - block.height, width: availW, height: block.height };
-      bottom -= block.height + m.chromeGap;
-    } else if (pos === 'left') {
-      frame.legendRect = { x: left, y: top, width: block.width, height: availH };
-      left += block.width + m.chromeGap;
-    } else {
-      frame.legendRect = { x: right - block.width, y: top, width: block.width, height: availH };
-      right -= block.width + m.chromeGap;
-    }
-    // Offset positioned items into absolute frame coordinates.
-    const ox = frame.legendRect.x + m.legendPad;
-    const oy = frame.legendRect.y + m.legendPad;
-    frame.legendItems = block.items.map((it) => ({ ...it, x: it.x + ox, y: it.y + oy }));
-    if (block.overflowRow) {
-      frame.legendOverflowRect = {
-        ...block.overflowRow,
-        x: block.overflowRow.x + ox,
-        y: block.overflowRow.y + oy,
-      };
-    }
-  }
-
-  // --- Axes (cartesian) ---
-  if (input.yAxis?.show) {
-    let gutter = 0;
-    if (input.yAxis.labels.length) {
-      const wfont = fontString(layoutFont.size.small, layoutFont.family, layoutFont.weight.normal);
-      const widest = widestLabel(input.yAxis.labels, wfont);
-      // Cap the gutter so one outlier label (a long formatted currency value)
-      // can't swallow the plot; renderers ellipsize to the capped width instead.
-      const capped = Math.min(widest, Math.max(0, (right - left) * MAX_Y_GUTTER_FRACTION));
-      frame.yLabelMaxWidth = capped;
-      gutter = Math.ceil(capped) + m.tickSize + m.axisLabelGap;
-    }
-    if (input.yAxis.title && !drop.has('axis-titles')) {
-      gutter += lineHeight(layoutFont.size.base) + m.axisTitleGap;
-    }
-    left += gutter;
-    // Reserve half a label line so the top/bottom tick labels (which center on
-    // the plot edges) never collide with the legend above or x labels below.
-    const yHalf = Math.ceil(lineHeight(layoutFont.size.small) / 2);
-    top += yHalf;
-    bottom -= yHalf;
-  }
-  // Secondary (right) y-axis — mirror of the left gutter on the right edge.
-  if (input.y2Axis?.show) {
-    let gutter = 0;
-    if (input.y2Axis.labels.length) {
-      const wfont = fontString(layoutFont.size.small, layoutFont.family, layoutFont.weight.normal);
-      const widest = widestLabel(input.y2Axis.labels, wfont);
-      const capped = Math.min(widest, Math.max(0, (right - left) * MAX_Y_GUTTER_FRACTION));
-      frame.y2LabelMaxWidth = capped;
-      gutter = Math.ceil(capped) + m.tickSize + m.axisLabelGap;
-    }
-    if (input.y2Axis.title && !drop.has('axis-titles')) {
-      gutter += lineHeight(layoutFont.size.base) + m.axisTitleGap;
-    }
-    right -= gutter;
-    if (!input.yAxis?.show) {
-      const yHalf = Math.ceil(lineHeight(layoutFont.size.small) / 2);
-      top += yHalf;
-      bottom -= yHalf;
-    }
-  }
-  if (input.xAxis?.show) {
-    const angle = resolveXLabelAngle(input.xAxis, right - left, layoutFont);
-    frame.xLabelAngle = angle;
-    const labelH = lineHeight(layoutFont.size.small);
-    let labelBand = labelH;
-    frame.xLabelMaxWidth = Math.max(0, right - left);
-    if (angle > 0 && input.xAxis.labels.length) {
-      const wfont = fontString(layoutFont.size.small, layoutFont.family, layoutFont.weight.normal);
-      const widest = widestLabel(input.xAxis.labels, wfont);
-      // Cap how much vertical room rotated labels may claim so very long names
-      // don't swallow the plot; the band rounds up to whole pixels.
-      const cappedW = Math.min(widest, (bottom - top) * MAX_X_BAND_FRACTION);
-      frame.xLabelMaxWidth = Math.max(0, cappedW);
-      const rad = (angle * Math.PI) / 180;
-      labelBand = Math.ceil(cappedW * Math.sin(rad) + labelH * Math.cos(rad));
-    }
-    let gutter = labelBand + m.tickSize + m.axisLabelGap;
-    if (input.xAxis.title && !drop.has('axis-titles')) {
-      gutter += lineHeight(layoutFont.size.base) + m.axisTitleGap;
-    }
-    bottom -= gutter;
-    // Edge-anchored x labels (linear/time) center on the first/last ticks, which
-    // sit on the plot's left/right edges — reserve half of each so they don't
-    // overflow (and get clipped) at narrow widths. Rotated labels anchor at the
-    // tick and lean left, so they don't push the right edge.
-    if (input.xAxis.edgeAnchored && angle === 0 && input.xAxis.labels.length) {
-      const wfont = fontString(layoutFont.size.small, layoutFont.family, layoutFont.weight.normal);
-      const labels = input.xAxis.labels;
-      const firstHalf = Math.ceil(measureText(labels[0], wfont).width / 2);
-      const lastHalf = Math.ceil(measureText(labels[labels.length - 1], wfont).width / 2);
-      left = Math.max(left, ox + padding.left + firstHalf);
-      right -= lastHalf;
-    }
-  }
+  reserveTitle(input, frame, bounds, font, m, drop);
+  reserveLegend(input, frame, bounds, font, m, drop);
+  reserveYAxis(input, frame, bounds, font, m, drop);
+  reserveY2Axis(input, frame, bounds, font, m, drop);
+  reserveXAxis(input, frame, bounds, font, m, drop, ox);
 
   frame.plot = {
-    x: left,
-    y: top,
-    width: Math.max(0, right - left),
-    height: Math.max(0, bottom - top),
+    x: bounds.left,
+    y: bounds.top,
+    width: Math.max(0, bounds.right - bounds.left),
+    height: Math.max(0, bounds.bottom - bounds.top),
   };
   return frame;
 }
