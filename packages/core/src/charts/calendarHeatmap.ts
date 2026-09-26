@@ -228,28 +228,23 @@ function humanDate(date: Date): string {
   }).format(date);
 }
 
-export function drawCalendarHeatmap(
-  surface: Surface,
-  spec: ChartSpec,
-  tokens: ThemeTokens,
-  size: Size,
-  context?: RenderContext,
-): InteractionModel | void {
-  surface.evidence?.begin('aggregate');
-  surface.evidence?.data(0, 'aggregate');
-  const cal = spec as CalendarHeatmapSpec;
-  const ctx = surface.marks.ctx;
-  const emphasis = context?.emphasis ?? null;
-  const dateField = cal.encoding.date.field;
-  const content = drawTitleBlock(surface, tokens, size, cal.title);
-  const days = collectDays(cal);
-  const grid = buildCalendarGrid(days);
+interface CalendarLayout {
+  labelSize: number;
+  labelFont: string;
+  leftGutter: number;
+  anchors: { label: string; week: number }[];
+  monthWidths: number[];
+  labelLineHeight: number;
+  labelHeight: number;
+  cellW: number;
+  cellH: number;
+  stepX: number;
+  stepY: number;
+  gridRect: Rect;
+  staggerMonths: boolean;
+}
 
-  if (days.length === 0 || content.width <= 0 || content.height <= 0) {
-    drawNoData(surface, tokens, content, 'No data', 'aggregate');
-    return;
-  }
-
+function buildCalendarLayout(grid: CalendarGrid, content: Rect, tokens: ThemeTokens): CalendarLayout | null {
   const labelSize = tokens.font.size.tiny;
   const labelFont = fontString(labelSize, tokens.font.family, tokens.font.weight.normal);
   const leftGutter = Math.ceil(
@@ -280,8 +275,7 @@ export function drawCalendarHeatmap(
   const cellH = Math.floor(Math.max(1, Math.min(rawH, Math.max(weekdayMinH, rawW * MAX_ASPECT))));
 
   if (!Number.isFinite(cellW) || !Number.isFinite(cellH) || cellW <= 0 || cellH <= 0) {
-    drawNoData(surface, tokens, content, 'No data', 'aggregate');
-    return;
+    return null;
   }
 
   const stepX = cellW + GAP;
@@ -297,47 +291,52 @@ export function drawCalendarHeatmap(
     width: gridW,
     height: gridH,
   };
-  const values = days.map((d) => d.value);
-  const [min, max] = extentOf(values)!;
-  const interp = sequential(cal.scheme ?? 'teal');
-  const cscale = sequentialColorScale({ domain: [min, max], interpolator: interp });
-  const sketch = resolveSketch(spec);
-  const pen = sketch ? new RoughPen(ctx, sketch) : null;
-  const radius = Math.min(3, tokens.radius.sm, Math.min(cellW, cellH) / 3);
+  return { labelSize, labelFont, leftGutter, anchors, monthWidths, labelLineHeight,
+    labelHeight, cellW, cellH, stepX, stepY, gridRect, staggerMonths };
+}
+
+function paintCalendarCells(
+  surface: Surface,
+  grid: CalendarGrid,
+  layout: CalendarLayout,
+  cscale: ReturnType<typeof sequentialColorScale>,
+  tokens: ThemeTokens,
+  dateField: string,
+  emphasis: RenderContext['emphasis'] | null,
+  pen: RoughPen | null,
+): Map<string, LaidOutCell> {
+  const ctx = surface.marks.ctx;
   const byPosition = new Map<string, LaidOutCell>();
-  surface.evidence?.data(
-    days.reduce((n, d) => n + (d.sourceRows ?? 0), 0),
-    'aggregate',
-  );
+  const radius = Math.min(3, tokens.radius.sm, Math.min(layout.cellW, layout.cellH) / 3);
 
   ctx.save();
   for (const c of grid.cells) {
-    const x = gridRect.x + c.week * stepX;
-    const y = gridRect.y + c.weekday * stepY;
+    const x = layout.gridRect.x + c.week * layout.stepX;
+    const y = layout.gridRect.y + c.weekday * layout.stepY;
     const fill =
       c.present && c.value !== undefined ? rgbaToCss(cscale.map(c.value)) : tokens.color.surface;
-    const laidCell = { ...c, x, y, w: cellW, h: cellH, fill };
+    const laidCell = { ...c, x, y, w: layout.cellW, h: layout.cellH, fill };
     byPosition.set(`${c.week},${c.weekday}`, laidCell);
 
     const alpha = c.present ? rowAlpha(emphasis, c.row ?? { [dateField]: c.rawDate ?? c.isoDate }) : 1;
     ctx.globalAlpha = alpha;
     if (pen) {
-      pen.rect(x, y, cellW, cellH, {
+      pen.rect(x, y, layout.cellW, layout.cellH, {
         fill,
         fillStyle: 'solid',
       });
     } else {
       ctx.fillStyle = fill;
-      drawRoundedCell(ctx, x, y, cellW, cellH, radius);
+      drawRoundedCell(ctx, x, y, layout.cellW, layout.cellH, radius);
     }
-    const boundary = drawCellBoundary(ctx, x, y, cellW, cellH, radius, tokens, alpha, pen);
+    const boundary = drawCellBoundary(ctx, x, y, layout.cellW, layout.cellH, radius, tokens, alpha, pen);
     if (c.present)
       surface.evidence?.mark(
         'cell',
         x,
         y,
-        cellW,
-        cellH,
+        layout.cellW,
+        layout.cellH,
         fill,
         alpha,
         undefined,
@@ -349,13 +348,16 @@ export function drawCalendarHeatmap(
     ctx.globalAlpha = 1;
   }
   ctx.restore();
+  return byPosition;
+}
 
-  const rowEnds = Array.from({ length: staggerMonths ? 2 : 1 }, () => -Infinity);
-  anchors.forEach((m, i) => {
-    const width = monthWidths[i] + 1;
+function drawCalendarLabels(surface: Surface, tokens: ThemeTokens, content: Rect, layout: CalendarLayout): void {
+  const rowEnds = Array.from({ length: layout.staggerMonths ? 2 : 1 }, () => -Infinity);
+  layout.anchors.forEach((m, i) => {
+    const width = layout.monthWidths[i] + 1;
     const left = Math.max(
       content.x,
-      Math.min(gridRect.x + m.week * stepX, content.x + content.width - width),
+      Math.min(layout.gridRect.x + m.week * layout.stepX, content.x + content.width - width),
     );
     const row = rowEnds.findIndex((end) => left >= end + 2);
     if (row < 0) {
@@ -371,11 +373,11 @@ export function drawCalendarHeatmap(
     rowEnds[row] = left + width;
     addOverlayText(surface, tokens, {
       left,
-      top: gridRect.y - labelHeight + row * labelLineHeight,
+      top: layout.gridRect.y - layout.labelHeight + row * layout.labelLineHeight,
       width,
       text: m.label,
       color: tokens.color.textMuted,
-      size: labelSize,
+      size: layout.labelSize,
       role: 'axis-label',
       path: '/encoding/date',
     });
@@ -384,46 +386,41 @@ export function drawCalendarHeatmap(
   for (const weekday of [1, 3, 5]) {
     addOverlayText(surface, tokens, {
       left: content.x,
-      top: gridRect.y + weekday * stepY + cellH / 2,
-      width: Math.max(0, leftGutter - tokens.spacing.xs),
+      top: layout.gridRect.y + weekday * layout.stepY + layout.cellH / 2,
+      width: Math.max(0, layout.leftGutter - tokens.spacing.xs),
       text: WEEKDAY_LABELS[weekday],
       color: tokens.color.textMuted,
-      size: labelSize,
+      size: layout.labelSize,
       align: 'right',
       transform: 'translateY(-50%)',
       role: 'axis-label',
       path: '/encoding/date',
     });
   }
+}
 
+function buildCalendarInteraction(
+  cal: CalendarHeatmapSpec,
+  layout: CalendarLayout,
+  byPosition: ReadonlyMap<string, LaidOutCell>,
+): InteractionModel {
   const colorLabel = cal.encoding.color.title ?? cal.encoding.color.field;
   const hitCell = (px: number, py: number): LaidOutCell | null => {
-    if (
-      px < gridRect.x ||
-      py < gridRect.y ||
-      px > gridRect.x + gridRect.width ||
-      py > gridRect.y + gridRect.height
-    )
+    const { gridRect, stepX, stepY, cellW, cellH } = layout;
+    if (px < gridRect.x || py < gridRect.y || px > gridRect.x + gridRect.width || py > gridRect.y + gridRect.height)
       return null;
     const week = Math.floor((px - gridRect.x) / stepX);
     const weekday = Math.floor((py - gridRect.y) / stepY);
     const x = gridRect.x + week * stepX;
     const y = gridRect.y + weekday * stepY;
-    if (
-      week < 0 ||
-      week >= grid.weeks ||
-      weekday < 0 ||
-      weekday > 6 ||
-      px > x + cellW ||
-      py > y + cellH
-    )
+    if (week < 0 || weekday < 0 || weekday > 6 || px > x + cellW || py > y + cellH)
       return null;
     const match = byPosition.get(`${week},${weekday}`);
     return match?.present ? match : null;
   };
 
   return {
-    region: gridRect,
+    region: layout.gridRect,
     hitTest: (px, py) => {
       const c = hitCell(px, py);
       if (!c || c.value === undefined) return null;
@@ -449,4 +446,48 @@ export function drawCalendarHeatmap(
       return { kind: 'point', fields: [cal.encoding.date.field], tuples: [[c.rawDate ?? c.isoDate]] };
     },
   };
+}
+
+export function drawCalendarHeatmap(
+  surface: Surface,
+  spec: ChartSpec,
+  tokens: ThemeTokens,
+  size: Size,
+  context?: RenderContext,
+): InteractionModel | void {
+  surface.evidence?.begin('aggregate');
+  surface.evidence?.data(0, 'aggregate');
+  const cal = spec as CalendarHeatmapSpec;
+  const ctx = surface.marks.ctx;
+  const emphasis = context?.emphasis ?? null;
+  const dateField = cal.encoding.date.field;
+  const content = drawTitleBlock(surface, tokens, size, cal.title);
+  const days = collectDays(cal);
+  const grid = buildCalendarGrid(days);
+
+  if (days.length === 0 || content.width <= 0 || content.height <= 0) {
+    drawNoData(surface, tokens, content, 'No data', 'aggregate');
+    return;
+  }
+
+  const layout = buildCalendarLayout(grid, content, tokens);
+  if (!layout) {
+    drawNoData(surface, tokens, content, 'No data', 'aggregate');
+    return;
+  }
+
+  const values = days.map((d) => d.value);
+  const [min, max] = extentOf(values)!;
+  const interp = sequential(cal.scheme ?? 'teal');
+  const cscale = sequentialColorScale({ domain: [min, max], interpolator: interp });
+  const sketch = resolveSketch(spec);
+  const pen = sketch ? new RoughPen(ctx, sketch) : null;
+  surface.evidence?.data(
+    days.reduce((n, d) => n + (d.sourceRows ?? 0), 0),
+    'aggregate',
+  );
+
+  const byPosition = paintCalendarCells(surface, grid, layout, cscale, tokens, dateField, emphasis, pen);
+  drawCalendarLabels(surface, tokens, content, layout);
+  return buildCalendarInteraction(cal, layout, byPosition);
 }
