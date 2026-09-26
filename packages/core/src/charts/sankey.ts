@@ -632,6 +632,17 @@ export function drawSankey(
   if (tt === false || (tt && typeof tt === 'object' && tt.show === false)) return;
 
   const valueLabel = sankey.encoding.value.title ?? sankey.encoding.value.field;
+  const linkBucketSize = 32;
+  const linkBuckets = new Map<number, SLink[]>();
+  for (const link of sorted) {
+    const c0 = Math.floor((Math.min(link.source.x1, link.target.x0) - content.x) / linkBucketSize);
+    const c1 = Math.floor((Math.max(link.source.x1, link.target.x0) - content.x) / linkBucketSize);
+    for (let c = c0; c <= c1; c += 1) {
+      const bucket = linkBuckets.get(c);
+      if (bucket) bucket.push(link);
+      else linkBuckets.set(c, [link]);
+    }
+  }
   const nodeAt = (px: number, py: number): SNode | null => {
     const col = graph.columns.find((nodes) => nodes.some((node) => px >= node.x0 - 1 && px <= node.x1 + 1));
     if (!col) return null;
@@ -647,7 +658,8 @@ export function drawSankey(
     return null;
   };
   const linkAt = (px: number, py: number): SLink | null => {
-    for (const l of sorted) {
+    const candidates = linkBuckets.get(Math.floor((px - content.x) / linkBucketSize)) ?? [];
+    for (const l of candidates) {
       const x0 = l.source.x1;
       const x1 = l.target.x0;
       if (px < x0 || px > x1) continue;
