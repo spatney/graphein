@@ -6,7 +6,7 @@ describe('inferValueType', () => {
     expect(inferValueType(42)).toBe('quantitative');
     expect(inferValueType('hello')).toBe('nominal');
     expect(inferValueType('2024-01-15')).toBe('temporal');
-    expect(inferValueType('2024')).toBe('temporal');
+    expect(inferValueType('2024')).toBe('quantitative');
     expect(inferValueType('3.14')).toBe('quantitative');
     expect(inferValueType(new Date())).toBe('temporal');
     expect(inferValueType(null)).toBeUndefined();

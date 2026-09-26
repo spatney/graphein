@@ -3,6 +3,7 @@
 import type { Datum } from '../../types';
 import type { TimeUnit, TimeUnitTransform } from './types';
 import { accessor, toDate } from '../../util/data';
+import { addLocalDays, startOfLocalDay } from '../../util/calendar';
 
 /** Truncate `date` to the start of `unit` (local time). */
 export function truncateTo(date: Date, unit: TimeUnit): Date {
@@ -20,12 +21,10 @@ export function truncateTo(date: Date, unit: TimeUnit): Date {
     case 'month':
       return new Date(year, month, 1);
     case 'week': {
-      const start = new Date(year, month, day - date.getDay());
-      start.setHours(0, 0, 0, 0);
-      return start;
+      return startOfLocalDay(addLocalDays(date, -date.getDay()));
     }
     case 'day':
-      return new Date(year, month, day);
+      return startOfLocalDay(date);
     case 'hour':
       return new Date(year, month, day, hour);
     case 'minute':

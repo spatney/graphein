@@ -3,6 +3,7 @@
 import type { Datum } from '../../types';
 import type { FilterPredicate, FilterTransform } from './types';
 import { accessor, toDate, toKey, toNumber } from '../../util/data';
+import { isTemporalValue, temporalRangeBound } from '../../util/calendar';
 
 /** Coerce a value to a comparable number (numeric first, then temporal). */
 function toComparable(value: unknown): number {
@@ -12,6 +13,49 @@ function toComparable(value: unknown): number {
   if (!Number.isNaN(n)) return n;
   const d = toDate(value);
   return d ? d.getTime() : NaN;
+}
+
+function compareBound(value: unknown, bound: unknown, op: 'gt' | 'gte' | 'lt' | 'lte'): boolean {
+  if (isTemporalValue(value)) {
+    const date = toDate(value);
+    const b = temporalRangeBound(bound, op === 'lt' || op === 'lte' ? 'max' : 'min');
+    if (!date || Number.isNaN(b.time)) return false;
+    const c = date.getTime();
+    if (op === 'gt') return c > b.time;
+    if (op === 'gte') return c >= b.time;
+    if (b.exclusive) return c < b.time;
+    return op === 'lt' ? c < b.time : c <= b.time;
+  }
+  const t = toComparable(bound);
+  const c = toComparable(value);
+  if (Number.isNaN(c) || Number.isNaN(t)) return false;
+  if (op === 'gt') return c > t;
+  if (op === 'gte') return c >= t;
+  if (op === 'lt') return c < t;
+  return c <= t;
+}
+
+function inRange(value: unknown, left: unknown, right: unknown): boolean {
+  if (isTemporalValue(value)) {
+    const date = toDate(value);
+    const leftMin = temporalRangeBound(left, 'min');
+    const leftMax = temporalRangeBound(left, 'max');
+    const rightMin = temporalRangeBound(right, 'min');
+    const rightMax = temporalRangeBound(right, 'max');
+    if (!date || Number.isNaN(leftMin.time) || Number.isNaN(leftMax.time) ||
+      Number.isNaN(rightMin.time) || Number.isNaN(rightMax.time)) return false;
+    const [lower, upper] = leftMin.time <= rightMin.time
+      ? [leftMin, rightMax]
+      : [rightMin, leftMax];
+    const c = date.getTime();
+    return c >= lower.time && (upper.exclusive ? c < upper.time : c <= upper.time);
+  }
+  const a = toComparable(left);
+  const b = toComparable(right);
+  const min = Math.min(a, b);
+  const max = Math.max(a, b);
+  const c = toComparable(value);
+  return !Number.isNaN(c) && c >= min && c <= max;
 }
 
 /**
@@ -62,42 +106,19 @@ export function compilePredicate(pred: FilterPredicate): (row: Datum) => boolean
     };
   }
   if ('range' in pred) {
-    const a = toComparable(pred.range[0]);
-    const b = toComparable(pred.range[1]);
-    const min = Math.min(a, b);
-    const max = Math.max(a, b);
-    return (row) => {
-      const c = toComparable(read(row));
-      return !Number.isNaN(c) && c >= min && c <= max;
-    };
+    return (row) => inRange(read(row), pred.range[0], pred.range[1]);
   }
   if ('gt' in pred) {
-    const t = toComparable(pred.gt);
-    return (row) => {
-      const c = toComparable(read(row));
-      return !Number.isNaN(c) && c > t;
-    };
+    return (row) => compareBound(read(row), pred.gt, 'gt');
   }
   if ('gte' in pred) {
-    const t = toComparable(pred.gte);
-    return (row) => {
-      const c = toComparable(read(row));
-      return !Number.isNaN(c) && c >= t;
-    };
+    return (row) => compareBound(read(row), pred.gte, 'gte');
   }
   if ('lt' in pred) {
-    const t = toComparable(pred.lt);
-    return (row) => {
-      const c = toComparable(read(row));
-      return !Number.isNaN(c) && c < t;
-    };
+    return (row) => compareBound(read(row), pred.lt, 'lt');
   }
   if ('lte' in pred) {
-    const t = toComparable(pred.lte);
-    return (row) => {
-      const c = toComparable(read(row));
-      return !Number.isNaN(c) && c <= t;
-    };
+    return (row) => compareBound(read(row), pred.lte, 'lte');
   }
   return () => false;
 }

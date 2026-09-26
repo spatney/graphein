@@ -1,5 +1,5 @@
 import type { Datum } from '../types';
-import { accessor, getField, toNumber } from '../util/data';
+import { accessor, getField, toKey, toNumber } from '../util/data';
 import { lerp } from '../util/math';
 
 export type AggOp =
@@ -97,7 +97,8 @@ export function aggregateValues(values: unknown[], op: AggOp): number | null {
   }
 
   if (op === 'countDistinct') {
-    return new Set(values).size;
+    const distinct = new Set(values.filter((value) => !isMissingAggregateValue(value)).map(toKey));
+    return distinct.size === 0 ? null : distinct.size;
   }
 
   if (op === 'first') {
@@ -177,7 +178,7 @@ export function groupBy<T extends Record<string, unknown>>(
   for (const row of rows) {
     let current = grouped;
     for (let depth = 0; depth < keyFields.length; depth += 1) {
-      const key = stringifyGroupKey(getField(row, keyFields[depth]));
+      const key = toKey(getField(row, keyFields[depth]));
       const isLeaf = depth === keyFields.length - 1;
       const existing = current.get(key);
 
@@ -218,14 +219,11 @@ export function pivot(data: Datum[], options: PivotOptions): PivotResult {
     sort,
   });
   const columnLeaves = flattenColumnLeaves(columnTree);
-  const flatRows = buildFlatRows(data, rowFields, columnLeaves, options, sort);
+  const cube = buildPivotCube(data, rowFields, columnFields, options.values);
+  const flatRows = buildFlatRows(data, rowFields, columnLeaves, options, sort, cube);
 
   const valueAt = (rowPath: string[], colPath: string[], valueIndex: number): number | null => {
-    const valueDef = options.values[valueIndex];
-    if (valueDef === undefined) {
-      return null;
-    }
-    return aggregateMatching(data, rowFields, rowPath, columnFields, colPath, valueDef);
+    return cube.valueAt(rowPath, colPath, valueIndex);
   };
 
   return {
@@ -244,16 +242,17 @@ function buildFlatRows(
   columnLeaves: PivotHeaderNode[],
   options: PivotOptions,
   sort: 'asc' | 'desc' | 'none',
+  cube: PivotCube,
 ): PivotFlatRow[] {
   if (rowFields.length === 0) {
-    return [makeFlatRow(data, [], 0, true, false, columnLeaves, options)];
+    return [makeFlatRow([], 0, true, false, columnLeaves, options, cube)];
   }
 
   const rows: PivotFlatRow[] = [];
-  appendFlatRows(rows, data, rowFields, [], 0, columnLeaves, options, sort);
+  appendFlatRows(rows, data, rowFields, [], 0, columnLeaves, options, sort, cube);
 
   if (options.includeGrandTotals === true) {
-    rows.push(makeFlatRow(data, [], 0, true, false, columnLeaves, options));
+    rows.push(makeFlatRow([], 0, true, false, columnLeaves, options, cube));
   }
 
   return rows;
@@ -268,6 +267,7 @@ function appendFlatRows(
   columnLeaves: PivotHeaderNode[],
   options: PivotOptions,
   sort: 'asc' | 'desc' | 'none',
+  cube: PivotCube,
 ): void {
   const field = fields[depth];
   const groups = groupRowsAtDepth(data, field, sort);
@@ -275,34 +275,31 @@ function appendFlatRows(
   for (const [key, groupRows] of groups) {
     const nextPath = [...path, key];
     if (depth === fields.length - 1) {
-      out.push(makeFlatRow(groupRows, nextPath, depth, false, false, columnLeaves, options));
+      out.push(makeFlatRow(nextPath, depth, false, false, columnLeaves, options, cube));
     } else {
-      appendFlatRows(out, groupRows, fields, nextPath, depth + 1, columnLeaves, options, sort);
+      appendFlatRows(out, groupRows, fields, nextPath, depth + 1, columnLeaves, options, sort, cube);
       if (options.includeRowSubtotals === true) {
-        out.push(makeFlatRow(groupRows, nextPath, depth, false, true, columnLeaves, options));
+        out.push(makeFlatRow(nextPath, depth, false, true, columnLeaves, options, cube));
       }
     }
   }
 }
 
 function makeFlatRow(
-  rowData: Datum[],
   path: string[],
   depth: number,
   isGrandTotal: boolean,
   isSubtotal: boolean,
   columnLeaves: PivotHeaderNode[],
   options: PivotOptions,
+  cube: PivotCube,
 ): PivotFlatRow {
   const cellsByColumnKey = new Map<string, PivotCell>();
-  const columnFields = options.columns ?? [];
 
   for (const columnLeaf of columnLeaves) {
     const columnKey = makePathKey(columnLeaf.path);
     cellsByColumnKey.set(columnKey, {
-      values: options.values.map((valueDef) =>
-        aggregateMatching(rowData, [], [], columnFields, columnLeaf.path, valueDef),
-      ),
+      values: options.values.map((_, valueIndex) => cube.valueAt(path, columnLeaf.path, valueIndex)),
     });
   }
 
@@ -403,31 +400,6 @@ function flattenColumnLeaves(nodes: PivotHeaderNode[]): PivotHeaderNode[] {
   return leaves;
 }
 
-function aggregateMatching(
-  data: Datum[],
-  rowFields: string[],
-  rowPath: string[],
-  columnFields: string[],
-  columnPath: string[],
-  valueDef: PivotValueDef,
-): number | null {
-  const matching = data.filter(
-    (row) => pathMatches(row, rowFields, rowPath) && pathMatches(row, columnFields, columnPath),
-  );
-  return aggregateValues(
-    matching.map((row) => getField(row, valueDef.field)),
-    valueDef.op,
-  );
-}
-
-function pathMatches(row: Datum, fields: string[], path: string[]): boolean {
-  if (path.length === 0) {
-    return true;
-  }
-
-  return path.every((key, index) => stringifyGroupKey(getField(row, fields[index])) === key);
-}
-
 function groupRowsAtDepth(
   data: Datum[],
   field: string,
@@ -436,7 +408,7 @@ function groupRowsAtDepth(
   const grouped = new Map<string, Datum[]>();
 
   for (const row of data) {
-    const key = stringifyGroupKey(getField(row, field));
+    const key = toKey(getField(row, field));
     const rows = grouped.get(key);
     if (rows === undefined) {
       grouped.set(key, [row]);
@@ -460,46 +432,6 @@ function groupRowsAtDepth(
   );
 }
 
-function stringifyGroupKey(value: unknown): string {
-  if (value instanceof Date) {
-    const time = value.getTime();
-    return Number.isFinite(time) ? value.toISOString() : 'Invalid Date';
-  }
-
-  if (value === null) {
-    return 'null';
-  }
-
-  if (value === undefined) {
-    return 'undefined';
-  }
-
-  if (typeof value === 'number') {
-    return Object.is(value, -0) ? '0' : String(value);
-  }
-
-  if (typeof value === 'string' || typeof value === 'boolean' || typeof value === 'bigint') {
-    return String(value);
-  }
-
-  return stableStringify(value);
-}
-
-function stableStringify(value: unknown): string {
-  if (Array.isArray(value)) {
-    return `[${value.map(stableStringify).join(',')}]`;
-  }
-
-  if (typeof value === 'object' && value !== null) {
-    return `{${Object.entries(value as Record<string, unknown>)
-      .sort(([left], [right]) => (left < right ? -1 : left > right ? 1 : 0))
-      .map(([key, entryValue]) => `${JSON.stringify(key)}:${stableStringify(entryValue)}`)
-      .join(',')}}`;
-  }
-
-  return String(value);
-}
-
 function coerceFinite(value: unknown): number | null {
   if (value === null || value === undefined) {
     return null;
@@ -511,4 +443,226 @@ function coerceFinite(value: unknown): number | null {
 
 function makePathKey(path: string[]): string {
   return path.join(PATH_SEPARATOR);
+}
+
+function isMissingAggregateValue(value: unknown): boolean {
+  return value == null || value === '' || (typeof value === 'number' && Number.isNaN(value));
+}
+
+interface PivotCube {
+  valueAt(rowPath: string[], colPath: string[], valueIndex: number): number | null;
+}
+
+interface AggregateState {
+  count?: number;
+  distinct?: Set<string>;
+  first?: number | null;
+  hasFirst?: boolean;
+  last?: number | null;
+  sum?: number;
+  numericCount?: number;
+  min?: number;
+  max?: number;
+  numbers?: number[];
+}
+
+class AxisPathInterner {
+  private readonly keyIds: Map<string, number>[];
+  private readonly children = new Map<number, Map<number, number>>();
+  private nextKeyId = 1;
+  private nextPathId = 1;
+
+  constructor(fields: readonly string[]) {
+    this.keyIds = fields.map(() => new Map<string, number>());
+  }
+
+  keyId(depth: number, key: string, create: boolean): number {
+    const ids = this.keyIds[depth];
+    let id = ids.get(key);
+    if (id === undefined && create) {
+      id = this.nextKeyId++;
+      ids.set(key, id);
+    }
+    return id ?? -1;
+  }
+
+  child(parentId: number, keyId: number, create: boolean): number {
+    let children = this.children.get(parentId);
+    if (!children) {
+      if (!create) return -1;
+      children = new Map<number, number>();
+      this.children.set(parentId, children);
+    }
+    let id = children.get(keyId);
+    if (id === undefined && create) {
+      id = this.nextPathId++;
+      children.set(keyId, id);
+    }
+    return id ?? -1;
+  }
+
+  pathId(path: readonly string[], create: boolean): number {
+    let id = 0;
+    for (let depth = 0; depth < path.length; depth++) {
+      const keyId = this.keyId(depth, path[depth], create);
+      if (keyId < 0) return -1;
+      id = this.child(id, keyId, create);
+      if (id < 0) return -1;
+    }
+    return id;
+  }
+}
+
+function emptyState(values: readonly PivotValueDef[]): AggregateState[] {
+  const states: AggregateState[] = [];
+  for (let i = 0; i < values.length; i++) states.push({});
+  return states;
+}
+
+function buildPivotCube(
+  data: Datum[],
+  rowFields: string[],
+  columnFields: string[],
+  values: PivotValueDef[],
+): PivotCube {
+  const rows = new AxisPathInterner(rowFields);
+  const columns = new AxisPathInterner(columnFields);
+  const rowReads = rowFields.map((field) => accessor(field));
+  const columnReads = columnFields.map((field) => accessor(field));
+  const valueReads = values.map((value) => accessor(value.field));
+  const rowPrefixIds = new Array<number>(rowFields.length + 1);
+  const columnPrefixIds = new Array<number>(columnFields.length + 1);
+  const valueCache = new Array<unknown>(values.length);
+  const buckets = new Map<number, Map<number, AggregateState[]>>();
+  const cache = new Map<number, Map<number, (number | null)[]>>();
+  for (const row of data) {
+    rowPrefixIds[0] = 0;
+    for (let depth = 0; depth < rowReads.length; depth++) {
+      const keyId = rows.keyId(depth, toKey(rowReads[depth](row)), true);
+      rowPrefixIds[depth + 1] = rows.child(rowPrefixIds[depth], keyId, true);
+    }
+    columnPrefixIds[0] = 0;
+    for (let depth = 0; depth < columnReads.length; depth++) {
+      const keyId = columns.keyId(depth, toKey(columnReads[depth](row)), true);
+      columnPrefixIds[depth + 1] = columns.child(columnPrefixIds[depth], keyId, true);
+    }
+    for (let valueIndex = 0; valueIndex < valueReads.length; valueIndex++) {
+      valueCache[valueIndex] = valueReads[valueIndex](row);
+    }
+    for (let r = 0; r <= rowFields.length; r++) {
+      const rowId = rowPrefixIds[r];
+      let rowBuckets = buckets.get(rowId);
+      if (!rowBuckets) {
+        rowBuckets = new Map<number, AggregateState[]>();
+        buckets.set(rowId, rowBuckets);
+      }
+      for (let c = 0; c <= columnFields.length; c++) {
+        const colId = columnPrefixIds[c];
+        let bucket = rowBuckets.get(colId);
+        if (!bucket) {
+          bucket = emptyState(values);
+          rowBuckets.set(colId, bucket);
+        }
+        for (let valueIndex = 0; valueIndex < values.length; valueIndex++) {
+          addToState(bucket[valueIndex], values[valueIndex].op, valueCache[valueIndex]);
+        }
+      }
+    }
+  }
+  return {
+    valueAt(rowPath, colPath, valueIndex) {
+      const valueDef = values[valueIndex];
+      if (!valueDef) return null;
+      const rowId = rows.pathId(rowPath, false);
+      const colId = columns.pathId(colPath, false);
+      if (rowId < 0 || colId < 0) return aggregateValues([], valueDef.op);
+      let rowCache = cache.get(rowId);
+      if (!rowCache) {
+        rowCache = new Map<number, (number | null)[]>();
+        cache.set(rowId, rowCache);
+      }
+      let cached = rowCache.get(colId);
+      if (!cached) {
+        cached = new Array<number | null>(values.length);
+        rowCache.set(colId, cached);
+      } else if (valueIndex in cached) {
+        return cached[valueIndex];
+      }
+      const bucket = buckets.get(rowId)?.get(colId);
+      const result = bucket ? stateValue(bucket[valueIndex], valueDef.op) : aggregateValues([], valueDef.op);
+      cached[valueIndex] = result;
+      return result;
+    },
+  };
+}
+
+function addToState(state: AggregateState, op: AggOp, value: unknown): void {
+  if (op === 'count') {
+    if (value !== null && value !== undefined) state.count = (state.count ?? 0) + 1;
+    return;
+  }
+  if (op === 'countDistinct') {
+    if (!isMissingAggregateValue(value)) {
+      (state.distinct ??= new Set()).add(toKey(value));
+    }
+    return;
+  }
+  if (op === 'first') {
+    if (!state.hasFirst && value !== null && value !== undefined) {
+      state.first = coerceFinite(value);
+      state.hasFirst = true;
+    }
+    return;
+  }
+  if (op === 'last') {
+    if (value !== null && value !== undefined) state.last = coerceFinite(value);
+    return;
+  }
+  const numberValue = coerceFinite(value);
+  if (numberValue === null) return;
+  if (op === 'min') {
+    state.min = state.min === undefined ? numberValue : Math.min(state.min, numberValue);
+  } else if (op === 'max') {
+    state.max = state.max === undefined ? numberValue : Math.max(state.max, numberValue);
+  } else if (op === 'median') {
+    (state.numbers ??= []).push(numberValue);
+  } else {
+    const previous = state.sum ?? 0;
+    state.sum = previous + numberValue;
+    state.numericCount = (state.numericCount ?? 0) + 1;
+    if (state.numbers || !Number.isFinite(state.sum) || Math.abs(numberValue) > 1e300) {
+      (state.numbers ??= [previous]).push(numberValue);
+    }
+  }
+}
+
+function stateValue(state: AggregateState, op: AggOp): number | null {
+  if (op === 'count') return state.count ?? 0;
+  if (op === 'countDistinct') return state.distinct?.size ? state.distinct.size : null;
+  if (op === 'first') return state.hasFirst ? (state.first ?? null) : null;
+  if (op === 'last') return state.last ?? null;
+  switch (op) {
+    case 'sum':
+      if (!state.numericCount) return null;
+      return state.numbers ? sumNumbers(state.numbers) : Number.isFinite(state.sum) ? state.sum! : null;
+    case 'mean':
+    case 'avg':
+      if (!state.numericCount) return null;
+      return state.numbers ? sumNumbers(state.numbers, state.numericCount) : Number.isFinite(state.sum) ? state.sum! / state.numericCount : null;
+    case 'min': {
+      return state.min ?? null;
+    }
+    case 'max': {
+      return state.max ?? null;
+    }
+    case 'median': {
+      const numbers = state.numbers ?? [];
+      if (numbers.length === 0) return null;
+      const sorted = [...numbers].sort((left, right) => left - right);
+      const middle = Math.floor(sorted.length / 2);
+      return sorted.length % 2 === 1
+        ? sorted[middle]
+        : lerp(sorted[middle - 1], sorted[middle], 0.5);
+    }
+  }
 }

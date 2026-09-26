@@ -38,7 +38,7 @@ describe('aggregateValues', () => {
 
   it('computes counts, distinct counts, first, last, and empty cases', () => {
     expect(aggregateValues([1, null, undefined, 'x', 0], 'count')).toBe(3);
-    expect(aggregateValues([1, 1, '1', null, null], 'countDistinct')).toBe(3);
+    expect(aggregateValues([1, 1, '1', null, null], 'countDistinct')).toBe(1);
     expect(aggregateValues([null, undefined, '5', 6], 'first')).toBe(5);
     expect(aggregateValues([5, null, undefined, '6'], 'last')).toBe(6);
     expect(aggregateValues([], 'sum')).toBeNull();
