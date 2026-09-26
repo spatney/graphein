@@ -466,12 +466,57 @@ interface AggregateState {
   numbers?: number[];
 }
 
-function prefixes(path: string[]): string[][] {
-  return Array.from({ length: path.length + 1 }, (_, length) => path.slice(0, length));
+class AxisPathInterner {
+  private readonly keyIds: Map<string, number>[];
+  private readonly children = new Map<number, Map<number, number>>();
+  private nextKeyId = 1;
+  private nextPathId = 1;
+
+  constructor(fields: readonly string[]) {
+    this.keyIds = fields.map(() => new Map<string, number>());
+  }
+
+  keyId(depth: number, key: string, create: boolean): number {
+    const ids = this.keyIds[depth];
+    let id = ids.get(key);
+    if (id === undefined && create) {
+      id = this.nextKeyId++;
+      ids.set(key, id);
+    }
+    return id ?? -1;
+  }
+
+  child(parentId: number, keyId: number, create: boolean): number {
+    let children = this.children.get(parentId);
+    if (!children) {
+      if (!create) return -1;
+      children = new Map<number, number>();
+      this.children.set(parentId, children);
+    }
+    let id = children.get(keyId);
+    if (id === undefined && create) {
+      id = this.nextPathId++;
+      children.set(keyId, id);
+    }
+    return id ?? -1;
+  }
+
+  pathId(path: readonly string[], create: boolean): number {
+    let id = 0;
+    for (let depth = 0; depth < path.length; depth++) {
+      const keyId = this.keyId(depth, path[depth], create);
+      if (keyId < 0) return -1;
+      id = this.child(id, keyId, create);
+      if (id < 0) return -1;
+    }
+    return id;
+  }
 }
 
-function cubeKey(rowPath: string[], colPath: string[]): string {
-  return `${JSON.stringify(rowPath)}\u0001${JSON.stringify(colPath)}`;
+function emptyState(values: readonly PivotValueDef[]): AggregateState[] {
+  const states: AggregateState[] = [];
+  for (let i = 0; i < values.length; i++) states.push({});
+  return states;
 }
 
 function buildPivotCube(
@@ -480,22 +525,47 @@ function buildPivotCube(
   columnFields: string[],
   values: PivotValueDef[],
 ): PivotCube {
-  const buckets = new Map<string, AggregateState[]>();
-  const cache = new Map<string, number | null>();
+  const rows = new AxisPathInterner(rowFields);
+  const columns = new AxisPathInterner(columnFields);
+  const rowReads = rowFields.map((field) => accessor(field));
+  const columnReads = columnFields.map((field) => accessor(field));
+  const valueReads = values.map((value) => accessor(value.field));
+  const rowPrefixIds = new Array<number>(rowFields.length + 1);
+  const columnPrefixIds = new Array<number>(columnFields.length + 1);
+  const valueCache = new Array<unknown>(values.length);
+  const buckets = new Map<number, Map<number, AggregateState[]>>();
+  const cache = new Map<number, Map<number, (number | null)[]>>();
   for (const row of data) {
-    const rowKeys = rowFields.map((field) => toKey(getField(row, field)));
-    const columnKeys = columnFields.map((field) => toKey(getField(row, field)));
-    for (const rowPath of prefixes(rowKeys)) {
-      for (const colPath of prefixes(columnKeys)) {
-        const key = cubeKey(rowPath, colPath);
-        let bucket = buckets.get(key);
+    rowPrefixIds[0] = 0;
+    for (let depth = 0; depth < rowReads.length; depth++) {
+      const keyId = rows.keyId(depth, toKey(rowReads[depth](row)), true);
+      rowPrefixIds[depth + 1] = rows.child(rowPrefixIds[depth], keyId, true);
+    }
+    columnPrefixIds[0] = 0;
+    for (let depth = 0; depth < columnReads.length; depth++) {
+      const keyId = columns.keyId(depth, toKey(columnReads[depth](row)), true);
+      columnPrefixIds[depth + 1] = columns.child(columnPrefixIds[depth], keyId, true);
+    }
+    for (let valueIndex = 0; valueIndex < valueReads.length; valueIndex++) {
+      valueCache[valueIndex] = valueReads[valueIndex](row);
+    }
+    for (let r = 0; r <= rowFields.length; r++) {
+      const rowId = rowPrefixIds[r];
+      let rowBuckets = buckets.get(rowId);
+      if (!rowBuckets) {
+        rowBuckets = new Map<number, AggregateState[]>();
+        buckets.set(rowId, rowBuckets);
+      }
+      for (let c = 0; c <= columnFields.length; c++) {
+        const colId = columnPrefixIds[c];
+        let bucket = rowBuckets.get(colId);
         if (!bucket) {
-          bucket = values.map(() => ({}));
-          buckets.set(key, bucket);
+          bucket = emptyState(values);
+          rowBuckets.set(colId, bucket);
         }
-        values.forEach((valueDef, valueIndex) => {
-          addToState(bucket[valueIndex], valueDef.op, getField(row, valueDef.field));
-        });
+        for (let valueIndex = 0; valueIndex < values.length; valueIndex++) {
+          addToState(bucket[valueIndex], values[valueIndex].op, valueCache[valueIndex]);
+        }
       }
     }
   }
@@ -503,11 +573,24 @@ function buildPivotCube(
     valueAt(rowPath, colPath, valueIndex) {
       const valueDef = values[valueIndex];
       if (!valueDef) return null;
-      const key = `${cubeKey(rowPath, colPath)}\u0001${valueIndex}`;
-      if (cache.has(key)) return cache.get(key)!;
-      const bucket = buckets.get(cubeKey(rowPath, colPath));
+      const rowId = rows.pathId(rowPath, false);
+      const colId = columns.pathId(colPath, false);
+      if (rowId < 0 || colId < 0) return aggregateValues([], valueDef.op);
+      let rowCache = cache.get(rowId);
+      if (!rowCache) {
+        rowCache = new Map<number, (number | null)[]>();
+        cache.set(rowId, rowCache);
+      }
+      let cached = rowCache.get(colId);
+      if (!cached) {
+        cached = new Array<number | null>(values.length);
+        rowCache.set(colId, cached);
+      } else if (valueIndex in cached) {
+        return cached[valueIndex];
+      }
+      const bucket = buckets.get(rowId)?.get(colId);
       const result = bucket ? stateValue(bucket[valueIndex], valueDef.op) : aggregateValues([], valueDef.op);
-      cache.set(key, result);
+      cached[valueIndex] = result;
       return result;
     },
   };
