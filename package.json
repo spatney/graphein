@@ -38,7 +38,7 @@
     "typecheck": "npm run typecheck --workspaces --if-present",
     "lint": "eslint .",
     "gen:schema": "node packages/core/scripts/gen-schema.mjs",
-    "gen:docs": "node packages/core/scripts/gen-docs.mjs",
+    "gen:docs": "vite-node packages/core/scripts/gen-docs.ts",
     "format": "prettier --write \"**/*.{ts,tsx,js,json,md}\"",
     "gallery": "npm run dev --workspace @graphein/gallery"
   },

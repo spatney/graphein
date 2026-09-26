@@ -1,9 +1,9 @@
 // @vitest-environment jsdom
-import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { describe, expect, it, beforeAll, afterAll } from 'vitest';
+import { checkGeneratedDocs } from '../../scripts/gen-docs';
 import { validateSpec } from '../spec/validate';
 import { DIAGNOSTIC_CATALOG } from './diagnostics';
 import { render } from './render';
@@ -120,8 +120,8 @@ describe('diagnostic catalog', () => {
 });
 
 describe('generated documentation', () => {
-  it('has no generated-section drift', () => {
-    execFileSync(process.execPath, ['packages/core/scripts/gen-docs.mjs', '--check'], { cwd: repoRoot, stdio: 'pipe' });
+  it('has no generated-section drift (run `npm run gen:docs` if this fails)', () => {
+    expect(checkGeneratedDocs()).toEqual([]);
   });
 });
 

@@ -289,6 +289,18 @@ and per-package guides — all from the sidebar.
   `npm run gen:schema`. After changing any spec type, run it and commit the result;
   a test (`schema-gen.test.ts`) fails CI if the committed schema drifts from the types.
   Edit the types' JSDoc, never the schema by hand.
+- **Doc tables are generated too.** The chart-type and diagnostic tables in
+  `docs/spec-reference.md` and the MCP tool table in `README.md` come from
+  `spec/chartDefinitions.ts` + `spec/templates.ts`, the diagnostics catalog
+  (`runtime/diagnostics.ts`) and `packages/mcp/src/toolMetadata.ts`. Every emitted
+  report `code` must be in the catalog (`diagnostics.test.ts` scans the source). After
+  changing any of them run `npm run gen:docs` (then `sync:resources`, below) and commit.
+- **Contracts are tested, not assumed.** `runtime/contract.validateRender.test.ts`
+  renders a corpus plus a seeded fuzzer (`GRAPHEIN_FUZZ_ITERATIONS` to run more):
+  a spec that validates must render in the DOM and headlessly without throwing.
+  `runtime/contract.parity.test.ts` compares DOM and headless reports per chart type.
+- **Canonical gallery stories must render clean.** `npm run check:reports --workspace
+  @graphein/gallery` renders every canonical story headlessly and fails on `!report.ok`.
 - **Visual fidelity is gated by the stress matrix, not by eyeballing.**
   `packages/core/src/runtime/stress.test.ts` renders every chart type across hostile
   data (60-char labels, CJK text, 44 categories, a single row, all-equal, negative,
