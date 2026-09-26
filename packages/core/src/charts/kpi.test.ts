@@ -3,6 +3,7 @@ import { beforeAll, describe, expect, it } from 'vitest';
 import { validateSpec } from '../spec/validate';
 import type { ChartSpec, KpiSpec, KpiComparison } from '../spec/types';
 import { render } from '../runtime/render';
+import { renderToContext } from '../runtime/headless';
 import type { Surface } from '../render/surface';
 import { resolveTheme } from '../theme';
 import { drawKpi, formatDelta, kpiSparklineSeries } from './kpi';
@@ -169,6 +170,23 @@ describe('render — kpi DOM', () => {
     expect(container.textContent).toContain('▲ +6.7%');
     expect(container.querySelector('svg path[stroke]')).not.toBeNull();
     expect(inst.report().ok).toBe(true);
+  });
+
+
+  it('keeps headless KPI value, label, and delta labels legible without collisions', () => {
+    const spec = kpiSpec({
+      value: 82395,
+      label: 'Annual recurring revenue',
+      delta: 0.124,
+      format: '$,.0f',
+      title: 'ARR momentum',
+    });
+
+    const report = renderToContext({ marks: fakeContext(), width: 820, height: 460 }, spec);
+
+    expect(report.ok).toBe(true);
+    expect(report.diagnostics.map((diagnostic) => diagnostic.code)).not.toContain('label-collision');
+    expect(report.diagnostics.map((diagnostic) => diagnostic.code)).not.toContain('low-contrast-text');
   });
 
   it('shows an em dash for non-finite aggregate results and supports implicit sparkline fields', () => {

@@ -56,6 +56,11 @@ function textAlignOf(align: KpiSpec['align']): CanvasTextAlign {
   return align === 'start' ? 'left' : align === 'end' ? 'right' : 'center';
 }
 
+function statusTextColor(positive: boolean, tokens: ThemeTokens): string {
+  if (tokens.dark) return positive ? tokens.color.positive : tokens.color.negative;
+  return positive ? '#15803d' : '#b91c1c';
+}
+
 function cardRectFor(surface: Surface, tokens: ThemeTokens, size: Size, spec: KpiSpec): Rect {
   if (spec.title) return drawTitleBlock(surface, tokens, size, spec.title);
   return {
@@ -209,8 +214,8 @@ function layoutKpi(rect: Rect, tokens: ThemeTokens, framed: boolean, f: LayoutFl
   const compSize = font.size.large;
   const compRowH = Math.round(compSize * 1.55);
 
-  const gapLabel = Math.round(labelSize * 0.25);
-  const gapDelta = f.hasDelta ? tokens.spacing.xs : 0;
+  const gapLabel = Math.round(labelSize * 1.1);
+  const gapDelta = f.hasDelta ? Math.max(tokens.spacing.xs, Math.round(f.valueSize * 0.22)) : 0;
   const gapSpark = tokens.spacing.sm;
   const dividerPad = tokens.spacing.sm;
 
@@ -730,7 +735,7 @@ export function drawKpi(
     const el = document.createElement('div');
     el.textContent = `${positive ? '▲' : '▼'} ${formatDelta(delta, kpi.format)}`;
     Object.assign(el.style, {
-      color: positive ? tokens.color.positive : tokens.color.negative,
+      color: statusTextColor(positive, tokens),
       fontFamily: tokens.font.family,
       fontSize: `${geom.deltaSize}px`,
       fontWeight: String(tokens.font.weight.medium),
@@ -780,7 +785,7 @@ export function drawKpi(
       val.textContent = c.text;
       val.title = c.text;
       Object.assign(val.style, {
-        color: c.positive ? tokens.color.positive : tokens.color.negative,
+        color: statusTextColor(c.positive, tokens),
         fontFamily: tokens.font.family,
         fontSize: `${geom.compSize}px`,
         fontWeight: String(tokens.font.weight.medium),
@@ -888,27 +893,27 @@ function drawKpiCanvas(surface: Surface, kpi: KpiSpec, tokens: ThemeTokens, p: K
       : p.align === 'end'
         ? geom.left + geom.contentWidth - totalW
         : geom.left + (geom.contentWidth - totalW) / 2;
-  const baselineY = geom.valueY + p.valueSize * 0.82;
+  const numberY = geom.valueY;
   paint({
     x: groupX,
-    y: baselineY,
+    y: numberY,
     text: displayText,
     font: numberFont,
     color: kpi.color ?? tokens.color.text,
     size: p.valueSize,
     align: 'left',
-    baseline: 'alphabetic',
+    baseline: 'top',
   }, p.numberBudget, p.displayText);
   if (kpi.unit) {
     paint({
       x: groupX + numberW + unitGap,
-      y: baselineY,
+      y: numberY + Math.max(0, (p.valueSize - unitSize) * 0.52),
       text: unitText,
       font: unitFont,
       color: tokens.color.textMuted,
       size: unitSize,
       align: 'left',
-      baseline: 'alphabetic',
+      baseline: 'top',
     }, p.unitBudget, kpi.unit);
   }
 
@@ -919,7 +924,7 @@ function drawKpiCanvas(surface: Surface, kpi: KpiSpec, tokens: ThemeTokens, p: K
       y: geom.deltaY,
       text: `${positive ? '▲' : '▼'} ${formatDelta(p.delta, kpi.format)}`,
       font: fontString(geom.deltaSize, tokens.font.family, tokens.font.weight.medium),
-      color: positive ? tokens.color.positive : tokens.color.negative,
+      color: statusTextColor(positive, tokens),
       size: geom.deltaSize,
       align: alignCanvas,
       baseline: 'top',
@@ -959,7 +964,7 @@ function drawKpiCanvas(surface: Surface, kpi: KpiSpec, tokens: ThemeTokens, p: K
         y: rowY,
         text: c.text,
         font: compFont,
-        color: c.positive ? tokens.color.positive : tokens.color.negative,
+        color: statusTextColor(c.positive, tokens),
         size: geom.compSize,
         align: 'left',
         baseline: 'middle',
