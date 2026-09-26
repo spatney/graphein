@@ -59,7 +59,8 @@ the workflow upgrades npm automatically.)
 
 4. Watch the **Release** workflow in the Actions tab. It will:
    - verify the tag matches every package version (fails fast on a mismatch),
-   - run `typecheck`, `lint`, `build`, `test`,
+   - run `typecheck`, `lint`, `build`, and `test` on Node 18, 20, and 22,
+   - run the visual regression suite in the pinned Playwright container,
    - publish each package **with provenance** (skipping any version already on npm),
    - create a GitHub Release with auto-generated notes.
 

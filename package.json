@@ -21,21 +21,6 @@
     "agent",
     "declarative"
   ],
-  "main": "./packages/core/dist/index.js",
-  "module": "./packages/core/dist/index.js",
-  "types": "./packages/core/dist/index.d.ts",
-  "exports": {
-    ".": {
-      "types": "./packages/core/dist/index.d.ts",
-      "import": "./packages/core/dist/index.js"
-    },
-    "./package.json": "./package.json"
-  },
-  "files": [
-    "packages/core/dist",
-    "README.md",
-    "LICENSE"
-  ],
   "engines": {
     "node": ">=18"
   },
@@ -54,8 +39,7 @@
     "lint": "eslint .",
     "gen:schema": "node packages/core/scripts/gen-schema.mjs",
     "format": "prettier --write \"**/*.{ts,tsx,js,json,md}\"",
-    "gallery": "npm run dev --workspace @graphein/gallery",
-    "prepare": "npm run build"
+    "gallery": "npm run dev --workspace @graphein/gallery"
   },
   "devDependencies": {
     "@eslint/js": "^9.0.0",

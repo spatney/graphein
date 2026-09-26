@@ -298,6 +298,23 @@ describe('handlers', () => {
       expect(p.marks).toBeGreaterThan(0);
     });
 
+    it('returns a tool error for invalid render size options without crashing', () => {
+      const out = renderChartHandler({ spec: lineSpec, dpr: 0 });
+      expect(out.isError).toBe(true);
+      expect(out.content.some((c) => c.type === 'image')).toBe(false);
+      const p = textPayload(out);
+      expect(p).toMatchObject({ ok: false, rendered: false, stage: 'options' });
+      expect(p.message).toMatch(/dpr.*between 0.25 and 4/);
+    });
+
+    it('returns a tool error for unsafe total pixel counts', () => {
+      const out = renderChartHandler({ spec: lineSpec, width: 8192, height: 8192, dpr: 2 });
+      expect(out.isError).toBe(true);
+      const p = textPayload(out);
+      expect(p.stage).toBe('options');
+      expect(p.message).toMatch(/pixel cap/);
+    });
+
     it('returns errors with fixes (no image) for an unrepairable spec', () => {
       const out = renderChartHandler({ spec: { type: 'line' }, repair: false });
       expect(out.isError).toBe(true);

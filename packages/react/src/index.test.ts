@@ -1,10 +1,11 @@
 import { describe, it, expect } from 'vitest';
 import * as api from './index';
+import pkg from '../package.json';
 
 describe('@graphein/react public surface', () => {
   it('re-exports the components, hooks, and store factory', () => {
-    expect(typeof api.Chart).toBe('function');
-    expect(typeof api.Dashboard).toBe('function');
+    expect(api.Chart).toBeTruthy();
+    expect(api.Dashboard).toBeTruthy();
     expect(typeof api.useChart).toBe('function');
     expect(typeof api.useDashboard).toBe('function');
     expect(typeof api.useSelection).toBe('function');
@@ -13,7 +14,7 @@ describe('@graphein/react public surface', () => {
   });
 
   it('exposes a VERSION string', () => {
-    expect(typeof api.VERSION).toBe('string');
+    expect(api.VERSION).toBe(pkg.version);
   });
 
   it('createSelectionStore yields a working selection bus', () => {

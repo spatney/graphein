@@ -58,38 +58,36 @@ export function useChart<T extends HTMLElement = HTMLDivElement>(
   storeRef.current = options.store;
   const inspectRef = useRef(options.inspect);
   inspectRef.current = options.inspect;
-  const skipNextUpdate = useRef(true);
+  const instanceSpecRef = useRef<ChartSpec | null>(null);
 
   useEffect(() => {
     const el = ref.current;
     if (!el) return;
-    const instance = render(el, specRef.current, {
+    const mountedSpec = specRef.current;
+    const instance = render(el, mountedSpec, {
       store: storeRef.current,
       inspect: inspectRef.current,
     });
     instanceRef.current = instance;
+    instanceSpecRef.current = mountedSpec;
     const offSelection = instance.on('selectionchange', (name, value) =>
       onSelectionChangeRef.current?.(name, value),
     );
-    // The update effect runs once right after this on mount; skip that pass so
-    // we don't redundantly re-render the freshly created chart.
-    skipNextUpdate.current = true;
     onReadyRef.current?.(instance);
     return () => {
       offSelection();
       instance.destroy();
       instanceRef.current = null;
+      instanceSpecRef.current = null;
     };
   }, [options.store]);
 
   useEffect(() => {
-    if (skipNextUpdate.current) {
-      skipNextUpdate.current = false;
-      return;
-    }
     const instance = instanceRef.current;
     if (!instance) return;
+    if (instanceSpecRef.current === spec) return;
     instance.update(spec);
+    instanceSpecRef.current = spec;
     onReadyRef.current?.(instance);
   }, [spec]);
 

@@ -96,6 +96,11 @@ Convenience wrapper that returns only the PNG bytes.
 | `fonts`  | —       | `{ path, family }[]` font files to register before rendering.         |
 | `quality` | `false` | `true` or `{maxPasses?:1\|2\|3}`. Initial/candidate/restoration share one budget. Budgets below 3 only evaluate the initial render because rollback capacity is reserved. |
 
+`width` and `height` must be finite numbers from 1 to 8192 CSS pixels. `dpr`
+must be finite from 0.25 to 4, and the final rasterized canvas
+(`round(width*dpr) × round(height*dpr)`) is capped at 67,108,864 pixels.
+Invalid or unsafe sizes throw a `RangeError` before any canvas is allocated.
+
 ### Fonts
 
 `@napi-rs/canvas` uses system fonts by default. For pixel-perfect parity with the browser

@@ -47,6 +47,9 @@ npm install -g graphein-mcp   # then: graphein-mcp
 `dpr`, `repair` (default `true`), `repairLevel` (`'safe'` default; `'data'` explicitly
 permits data-aware authoring inference), and `quality`. Every type rasterizes — kpi, table, matrix, slicers and dashboard render
 a static canvas snapshot, so the whole catalog returns an image + report.
+`width`/`height` are limited to 1–8192 CSS pixels, `dpr` to 0.25–4, and the
+rasterized canvas to 67,108,864 pixels; invalid sizes return a structured tool
+error instead of allocating an unsafe canvas.
 
 ### Opt-in presentation improvement
 

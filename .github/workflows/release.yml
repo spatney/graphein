@@ -22,9 +22,104 @@ permissions:
   id-token: write # OIDC token for npm Trusted Publishing + provenance
 
 jobs:
+  verify:
+    name: Typecheck · Lint · Build · Test (Node ${{ matrix.node-version }})
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        node-version: [18, 20, 22]
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: ${{ matrix.node-version }}
+          cache: npm
+
+      - name: Verify tag matches package versions
+        run: |
+          set -euo pipefail
+          TAG="${GITHUB_REF_NAME#v}"
+          echo "Tag version: $TAG"
+          fail=0
+          for f in \
+            package.json \
+            packages/core/package.json \
+            packages/node/package.json \
+            packages/react/package.json \
+            packages/mcp/package.json
+          do
+            v=$(node -p "require('./$f').version")
+            if [ "$v" != "$TAG" ]; then
+              echo "::error file=$f::version '$v' does not match tag '$TAG'"
+              fail=1
+            else
+              echo "ok: $f = $v"
+            fi
+          done
+          if [ "$fail" -ne 0 ]; then
+            echo "::error::Tag $GITHUB_REF_NAME does not match all package versions. Bump versions in lockstep before tagging."
+            exit 1
+          fi
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Typecheck
+        run: npm run typecheck
+
+      - name: Lint
+        run: npm run lint
+
+      - name: Build
+        run: npm run build
+
+      - name: Test
+        run: npm test
+
+  visual:
+    name: Visual regression
+    runs-on: ubuntu-latest
+    container:
+      image: mcr.microsoft.com/playwright:v1.61.1-noble
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Build packages
+        run: npm run build
+
+      - name: Build gallery
+        run: npm run build --workspace @graphein/gallery
+
+      - name: Run geometry · a11y · motion · gallery contracts and canonical screenshots
+        run: npm test --workspace @graphein/visual
+
+      - name: Upload Playwright artifacts
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: release-visual-playwright-artifacts
+          path: |
+            tests/visual/playwright-report
+            tests/visual/test-results
+
   release:
     name: Publish to npm + GitHub Release
     runs-on: ubuntu-latest
+    needs: [verify, visual]
     steps:
       - name: Checkout
         uses: actions/checkout@v4
@@ -67,17 +162,8 @@ jobs:
       - name: Install dependencies
         run: npm ci
 
-      - name: Typecheck
-        run: npm run typecheck
-
-      - name: Lint
-        run: npm run lint
-
       - name: Build
         run: npm run build
-
-      - name: Test
-        run: npm test
 
       - name: Publish to npm (idempotent, with provenance)
         run: |

@@ -86,6 +86,33 @@ describe('@graphein/react useSelection', () => {
     act(() => root.unmount());
   });
 
+  it('synchronously reflects store and name changes during render', () => {
+    const storeA = fakeStore();
+    const storeB = fakeStore();
+    const west: SelectionValue = { kind: 'set', field: 'region', values: ['West'] };
+    const query: SelectionValue = { kind: 'text', field: 'q', query: 'hi' };
+    storeA.set('region', west);
+    storeB.set('q', query);
+
+    function Host({ store, name }: { store: SelectionStore; name: string }) {
+      const [v] = useSelection(store, name);
+      return createElement('div', null, JSON.stringify(v));
+    }
+
+    const container = document.createElement('div');
+    const root = createRoot(container);
+    act(() => root.render(createElement(Host, { store: storeA, name: 'region' })));
+    expect(JSON.parse(container.textContent || '{}')).toEqual(west);
+
+    act(() => root.render(createElement(Host, { store: storeB, name: 'q' })));
+    expect(JSON.parse(container.textContent || '{}')).toEqual(query);
+
+    act(() => root.render(createElement(Host, { store: storeB, name: 'missing' })));
+    expect(container.textContent).toBe('null');
+
+    act(() => root.unmount());
+  });
+
   it('is inert when given no source', () => {
     let setter: ((v: SelectionValue | null) => void) | undefined;
     function Host() {

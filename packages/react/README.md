@@ -34,8 +34,9 @@ export function Dashboard() {
 ```
 
 `<Chart spec={…} />` renders into a fill-by-default container; pass a new `spec`
-to update in place, and it tears down on unmount. For headless control over your
-own element, use the `useChart(spec)` hook (returns a ref to attach).
+to update in place, and it tears down on unmount. `<Chart>` and `<Dashboard>`
+forward ordinary `<div>` props and refs. For headless control over your own
+element, use the `useChart(spec)` hook (returns a ref to attach).
 
 ## Documentation
 

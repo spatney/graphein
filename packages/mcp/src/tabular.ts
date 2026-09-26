@@ -39,13 +39,26 @@ function detectDelimiter(text: string): ',' | '\t' {
   return tab > comma ? '\t' : ',';
 }
 
-function coerce(value: string): number | string {
+function coerceLosslessNumber(value: string): number | string {
   const trimmed = value.trim();
-  if (/^[+-]?(?:\d+\.?\d*|\.\d+)(?:[eE][+-]?\d+)?$/.test(trimmed)) {
+  if (/^-?(?:0|[1-9]\d*)(?:\.\d+)?$/.test(trimmed)) {
     const n = Number(trimmed);
     if (Number.isFinite(n)) return n;
   }
   return value;
+}
+
+function coerceColumns(records: Cell[][], headers: string[]): TabularRow[] {
+  const columnsAsNumbers = headers.map((_, i) =>
+    records.every((record) => typeof coerceLosslessNumber(record[i].value) === 'number'),
+  );
+  return records.map((record) => {
+    const row: TabularRow = {};
+    for (let i = 0; i < headers.length; i++) {
+      row[headers[i]] = columnsAsNumbers[i] ? coerceLosslessNumber(record[i].value) : record[i].value;
+    }
+    return row;
+  });
 }
 
 function parseRecords(text: string, delimiter: ',' | '\t'): Cell[][] {
@@ -127,16 +140,15 @@ export function parseTabularText(text: string): TabularRow[] {
     throw new TabularParseError('CSV/TSV header row must not contain duplicate column names.');
   }
 
-  return records.slice(1).map((record, rowIndex) => {
+  const dataRecords = records.slice(1);
+  for (const [rowIndex, record] of dataRecords.entries()) {
     if (record.length !== headers.length) {
       throw new TabularParseError(
         `Row ${rowIndex + 2} has ${record.length} cells, expected ${headers.length}.`,
       );
     }
-    const row: TabularRow = {};
-    for (let i = 0; i < headers.length; i++) row[headers[i]] = coerce(record[i].value);
-    return row;
-  });
+  }
+  return coerceColumns(dataRecords, headers);
 }
 
 /**

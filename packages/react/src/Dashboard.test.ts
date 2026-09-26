@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import { describe, it, expect, vi, beforeEach } from 'vitest';
-import { act, createElement } from 'react';
+import { StrictMode, act, createElement, createRef } from 'react';
 import { createRoot } from 'react-dom/client';
 
 // Mock the core runtime so we exercise the wrapper's lifecycle without a real
@@ -67,6 +67,32 @@ describe('@graphein/react <Dashboard>', () => {
     act(() => root.unmount());
   });
 
+  it('forwards div props and refs', () => {
+    const container = document.createElement('div');
+    document.body.appendChild(container);
+    const root = createRoot(container);
+    const ref = createRef<HTMLDivElement>();
+
+    act(() =>
+      root.render(createElement(Dashboard, {
+        spec: dashOf('A'),
+        ref,
+        id: 'dashboard-host',
+        role: 'region',
+        'aria-label': 'Dashboard',
+        style: { minHeight: 360 },
+      })),
+    );
+
+    expect(ref.current).toBe(container.querySelector('#dashboard-host'));
+    expect(ref.current?.getAttribute('role')).toBe('region');
+    expect(ref.current?.getAttribute('aria-label')).toBe('Dashboard');
+    expect(ref.current?.style.width).toBe('100%');
+    expect(ref.current?.style.minHeight).toBe('360px');
+
+    act(() => root.unmount());
+  });
+
   it('updates in place when the spec changes, and destroys on unmount', () => {
     const container = document.createElement('div');
     document.body.appendChild(container);
@@ -108,5 +134,48 @@ describe('@graphein/react <Dashboard>', () => {
     expect(onSelectionChange).toHaveBeenCalledWith('region', value);
 
     act(() => root.unmount());
+  });
+
+  it('does not skip a real spec update after remounting for a new store', () => {
+    const container = document.createElement('div');
+    document.body.appendChild(container);
+    const root = createRoot(container);
+    const storeA = { id: 'a' } as unknown as SelectionStore;
+    const storeB = { id: 'b' } as unknown as SelectionStore;
+    const specA = dashOf('A');
+
+    act(() => root.render(createElement(Dashboard, { spec: specA, store: storeA })));
+    const first = lastInstance();
+    act(() => root.render(createElement(Dashboard, { spec: specA, store: storeB })));
+    expect(first.destroy).toHaveBeenCalledTimes(1);
+    expect(mockRender).toHaveBeenCalledTimes(2);
+    const second = lastInstance();
+
+    const specB = dashOf('B');
+    act(() => root.render(createElement(Dashboard, { spec: specB, store: storeB })));
+    expect(second.update).toHaveBeenCalledTimes(1);
+    expect(second.update).toHaveBeenCalledWith(specB);
+
+    act(() => root.unmount());
+  });
+
+  it('is StrictMode-safe without leaking duplicate live instances', () => {
+    const container = document.createElement('div');
+    document.body.appendChild(container);
+    const root = createRoot(container);
+
+    act(() => root.render(createElement(StrictMode, null, createElement(Dashboard, { spec: dashOf('A') }))));
+    expect(mockRender).toHaveBeenCalledTimes(2);
+    const first = mockRender.mock.results[0].value as { destroy: ReturnType<typeof vi.fn>; update: ReturnType<typeof vi.fn> };
+    const second = mockRender.mock.results[1].value as { destroy: ReturnType<typeof vi.fn>; update: ReturnType<typeof vi.fn> };
+    expect(first.destroy).toHaveBeenCalledTimes(1);
+    expect(second.destroy).not.toHaveBeenCalled();
+
+    act(() => root.render(createElement(StrictMode, null, createElement(Dashboard, { spec: dashOf('B') }))));
+    expect(first.update).not.toHaveBeenCalled();
+    expect(second.update).toHaveBeenCalledTimes(1);
+
+    act(() => root.unmount());
+    expect(second.destroy).toHaveBeenCalledTimes(1);
   });
 });

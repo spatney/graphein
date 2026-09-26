@@ -1,10 +1,11 @@
 import { describe, it, expect } from 'vitest';
 import * as api from './index.js';
+import pkg from '../package.json';
 
 describe('graphein-mcp public surface', () => {
   it('re-exports the server factory and version', () => {
     expect(typeof api.createServer).toBe('function');
-    expect(typeof api.VERSION).toBe('string');
+    expect(api.VERSION).toBe(pkg.version);
   });
 
   it('re-exports the loop handlers', () => {
@@ -33,5 +34,9 @@ describe('graphein-mcp public surface', () => {
       expect(typeof r.uri).toBe('string');
       expect(api.resourceByUri(r.uri)).toBeTruthy();
     }
+  });
+
+  it('rejects unadvertised resource file names', () => {
+    expect(() => api.readResourceFile('../package.json')).toThrow(/Unknown Graphein MCP resource/);
   });
 });
