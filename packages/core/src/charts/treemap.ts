@@ -353,41 +353,43 @@ function addTileLabels(surface: Surface, tokens: ThemeTokens, tile: Tile, valueF
   }
 }
 
-export function drawTreemap(
+interface GroupRect {
+  group: GroupItem;
+  rect: Rect;
+  headerH: number;
+}
+
+function drawNoPositiveTreemap(
   surface: Surface,
-  spec: ChartSpec,
   tokens: ThemeTokens,
-  size: Size,
+  content: Rect,
+): void {
+  addOverlayText(surface, tokens, {
+    left: content.x,
+    top: content.y + Math.max(CHROME_PAD.top, content.height / 2 - tokens.font.size.small / 2),
+    width: content.width,
+    text: 'No positive values',
+    color: tokens.color.textMuted,
+    size: tokens.font.size.small,
+    align: 'center',
+  });
+}
+
+function drawTreemapTiles(
+  surface: Surface,
+  treemap: TreemapSpec,
+  tokens: ThemeTokens,
+  content: Rect,
+  leaves: Leaf[],
   context?: RenderContext,
-): InteractionModel | void {
-  surface.evidence?.begin('aggregate');
-  surface.evidence?.data(0, 'aggregate');
-  const treemap = spec as TreemapSpec;
+): { tiles: Tile[]; groupRects: GroupRect[]; represented: number; pen: RoughPen | null; sketch: ReturnType<typeof resolveSketch> } {
   const ctx = surface.marks.ctx;
   const emphasis = context?.emphasis ?? null;
-  const content = drawTitleBlock(surface, tokens, size, treemap.title);
-  const leaves = buildLeaves(treemap);
-  colorLeaves(leaves, treemap, tokens);
-  const total = leaves.reduce((sum, leaf) => sum + leaf.value, 0);
-
-  if (leaves.length === 0 || total <= 0 || content.width <= 0 || content.height <= 0) {
-    addOverlayText(surface, tokens, {
-      left: content.x,
-      top: content.y + Math.max(CHROME_PAD.top, content.height / 2 - tokens.font.size.small / 2),
-      width: content.width,
-      text: 'No positive values',
-      color: tokens.color.textMuted,
-      size: tokens.font.size.small,
-      align: 'center',
-    });
-    return;
-  }
-
-  const sketch = resolveSketch(spec);
+  const sketch = resolveSketch(treemap);
   const pen = sketch ? new RoughPen(ctx, sketch) : null;
   const tiles: Tile[] = [];
+  const groupRects: GroupRect[] = [];
   const stroke = tokens.color.background;
-  const groupRects: { group: GroupItem; rect: Rect; headerH: number }[] = [];
   let represented = 0;
   const drawTile = (tile: Tile) => {
     const alpha = emphasis ? (emphasis.match(tileProbe(treemap, tile)) ? 1 : emphasis.dim) : 1;
@@ -425,39 +427,52 @@ export function drawTreemap(
     }
   }
   ctx.restore();
-  surface.evidence?.data(represented, 'aggregate');
 
-  if (treemap.encoding.group) {
-    for (const { group, rect, headerH } of groupRects) {
-      if (pen) pen.rect(rect.x, rect.y, rect.width, rect.height, { stroke, roughness: sketch!.roughness * 0.6 });
-      else {
-        ctx.strokeStyle = stroke;
-        ctx.lineWidth = 1;
-        ctx.strokeRect(rect.x + 0.5, rect.y + 0.5, Math.max(0, rect.width - 1), Math.max(0, rect.height - 1));
-      }
-      if (headerH > 0) {
-        const headerW = Math.max(0, rect.width - 10);
-        addOverlayText(surface, tokens, {
-          left: rect.x + 5,
-          top: rect.y + 4,
-          width: headerW,
-          text: group.label,
-          maxWidth: headerW,
-          color: tokens.color.text,
-          size: tokens.font.size.tiny,
-          weight: tokens.font.weight.bold,
-          opacity: 0.78,
-        });
-      } else if (treemap.labels !== false) {
-        surface.labels?.omit({ role: 'data-label', reason: 'space', required: true, example: group.label, path: '/encoding/group' });
-      }
+  return { tiles, groupRects, represented, pen, sketch };
+}
+
+function drawGroupFrames(
+  surface: Surface,
+  tokens: ThemeTokens,
+  treemap: TreemapSpec,
+  groups: readonly GroupRect[],
+  pen: RoughPen | null,
+  sketch: ReturnType<typeof resolveSketch>,
+): void {
+  const ctx = surface.marks.ctx;
+  const stroke = tokens.color.background;
+  for (const { group, rect, headerH } of groups) {
+    if (pen) pen.rect(rect.x, rect.y, rect.width, rect.height, { stroke, roughness: sketch!.roughness * 0.6 });
+    else {
+      ctx.strokeStyle = stroke;
+      ctx.lineWidth = 1;
+      ctx.strokeRect(rect.x + 0.5, rect.y + 0.5, Math.max(0, rect.width - 1), Math.max(0, rect.height - 1));
+    }
+    if (headerH > 0) {
+      const headerW = Math.max(0, rect.width - 10);
+      addOverlayText(surface, tokens, {
+        left: rect.x + 5,
+        top: rect.y + 4,
+        width: headerW,
+        text: group.label,
+        maxWidth: headerW,
+        color: tokens.color.text,
+        size: tokens.font.size.tiny,
+        weight: tokens.font.weight.bold,
+        opacity: 0.78,
+      });
+    } else if (treemap.labels !== false) {
+      surface.labels?.omit({ role: 'data-label', reason: 'space', required: true, example: group.label, path: '/encoding/group' });
     }
   }
+}
 
-  if (treemap.labels !== false) {
-    for (const tile of tiles) addTileLabels(surface, tokens, tile, treemap.encoding.value.format);
-  }
-
+function buildTreemapInteraction(
+  treemap: TreemapSpec,
+  content: Rect,
+  tiles: readonly Tile[],
+  total: number,
+): InteractionModel {
   const valueLabel = treemap.encoding.value.title ?? treemap.encoding.value.field;
   const colorLabel = treemap.encoding.color?.title ?? treemap.encoding.color?.field;
   const categoryField = treemap.encoding.category.field;
@@ -503,4 +518,38 @@ export function drawTreemap(
         : { kind: 'point', fields: [categoryField], tuples: [[tile.category]] };
     },
   };
+}
+
+export function drawTreemap(
+  surface: Surface,
+  spec: ChartSpec,
+  tokens: ThemeTokens,
+  size: Size,
+  context?: RenderContext,
+): InteractionModel | void {
+  surface.evidence?.begin('aggregate');
+  surface.evidence?.data(0, 'aggregate');
+  const treemap = spec as TreemapSpec;
+  const content = drawTitleBlock(surface, tokens, size, treemap.title);
+  const leaves = buildLeaves(treemap);
+  colorLeaves(leaves, treemap, tokens);
+  const total = leaves.reduce((sum, leaf) => sum + leaf.value, 0);
+
+  if (leaves.length === 0 || total <= 0 || content.width <= 0 || content.height <= 0) {
+    drawNoPositiveTreemap(surface, tokens, content);
+    return;
+  }
+
+  const { tiles, groupRects, represented, pen, sketch } = drawTreemapTiles(surface, treemap, tokens, content, leaves, context);
+  surface.evidence?.data(represented, 'aggregate');
+
+  if (treemap.encoding.group) {
+    drawGroupFrames(surface, tokens, treemap, groupRects, pen, sketch);
+  }
+
+  if (treemap.labels !== false) {
+    for (const tile of tiles) addTileLabels(surface, tokens, tile, treemap.encoding.value.format);
+  }
+
+  return buildTreemapInteraction(treemap, content, tiles, total);
 }

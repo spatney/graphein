@@ -176,21 +176,30 @@ function relaxColumn(idealYs: number[], lineHeight: number, top: number, bottom:
   return out;
 }
 
-export function planPieLabels(options: PlanPieLabelsOptions): PieLabelPlan {
-  const { slices, area, placement, minShare, lineHeight, measure } = options;
-  const origOuterR = options.outerR;
-  const origInnerR = options.innerR;
+type InsideCandidate = { slice: PieLabelInput; mid: number; text: string };
+type OutsideCandidate = { slice: PieLabelInput; mid: number; text: string; side: 'left' | 'right' };
 
-  // 1. Resolve inside vs. outside per slice using the original geometry.
-  const insideSlices: Array<{ slice: PieLabelInput; mid: number; text: string }> = [];
-  const outsideSlices: Array<{ slice: PieLabelInput; mid: number; text: string; side: 'left' | 'right' }> = [];
-  const percents = new Map<number, number>();
-  reconcilePercents(slices.map((slice) => slice.value)).forEach((percent, i) => {
-    percents.set(slices[i].index, percent);
-  });
+interface LabelCandidates {
+  inside: InsideCandidate[];
+  outside: OutsideCandidate[];
+}
 
-  const insideLabelR = origInnerR > 0 ? (origInnerR + origOuterR) / 2 : origOuterR * 0.62;
-  const radialBand = origInnerR > 0 ? origOuterR - origInnerR : origOuterR;
+interface PieGeometry {
+  cx: number;
+  cy: number;
+  outerR: number;
+  innerR: number;
+}
+
+function resolveLabelCandidates(
+  options: PlanPieLabelsOptions,
+  percents: Map<number, number>,
+): LabelCandidates {
+  const { slices, placement, minShare, lineHeight, measure } = options;
+  const inside: InsideCandidate[] = [];
+  const outside: OutsideCandidate[] = [];
+  const insideLabelR = options.innerR > 0 ? (options.innerR + options.outerR) / 2 : options.outerR * 0.62;
+  const radialBand = options.innerR > 0 ? options.outerR - options.innerR : options.outerR;
 
   for (const slice of slices) {
     if (slice.share < minShare) continue;
@@ -208,10 +217,10 @@ export function planPieLabels(options: PlanPieLabelsOptions): PieLabelPlan {
     }
 
     if (goesInside) {
-      insideSlices.push({ slice, mid, text: labelText(slice, 'inside', options, percents) });
+      inside.push({ slice, mid, text: labelText(slice, 'inside', options, percents) });
     } else {
       const dir = direction(mid);
-      outsideSlices.push({
+      outside.push({
         slice,
         mid,
         text: labelText(slice, 'outside', options, percents),
@@ -220,31 +229,36 @@ export function planPieLabels(options: PlanPieLabelsOptions): PieLabelPlan {
     }
   }
 
+  return { inside, outside };
+}
+
+function limitOutsideCapacity(outside: OutsideCandidate[], area: Rect, lineHeight: number): void {
   const columnTop = area.y + lineHeight * 1.25;
   const columnBottom = area.y + area.height - lineHeight * 1.25;
   const capacity = Math.max(1, Math.floor((columnBottom - columnTop + lineHeight) / lineHeight));
   for (const side of ['left', 'right'] as const) {
-    const group = outsideSlices.filter((label) => label.side === side);
+    const group = outside.filter((label) => label.side === side);
     if (group.length <= capacity) continue;
     const keep = new Set([...group]
       .sort((a, b) => b.slice.value - a.slice.value || a.slice.index - b.slice.index)
       .slice(0, capacity).map((label) => label.slice.index));
-    for (let i = outsideSlices.length - 1; i >= 0; i--) {
-      if (outsideSlices[i].side === side && !keep.has(outsideSlices[i].slice.index)) outsideSlices.splice(i, 1);
+    for (let i = outside.length - 1; i >= 0; i--) {
+      if (outside[i].side === side && !keep.has(outside[i].slice.index)) outside.splice(i, 1);
     }
   }
+}
 
-  // 2. Reserve horizontal room for outside labels by fitting the circle between
-  //    two label columns; shrink + recentre as needed.
+function fitPieGeometry(options: PlanPieLabelsOptions, outside: readonly OutsideCandidate[]): PieGeometry {
   let cx = options.cx;
   const cy = options.cy;
-  let outerR = origOuterR;
-  let innerR = origInnerR;
+  let outerR = options.outerR;
+  let innerR = options.innerR;
+  const { area, measure } = options;
 
-  if (outsideSlices.length > 0) {
+  if (outside.length > 0) {
     let maxLeftW = 0;
     let maxRightW = 0;
-    for (const o of outsideSlices) {
+    for (const o of outside) {
       const w = measure(o.text);
       if (o.side === 'right') maxRightW = Math.max(maxRightW, w);
       else maxLeftW = Math.max(maxLeftW, w);
@@ -256,36 +270,55 @@ export function planPieLabels(options: PlanPieLabelsOptions): PieLabelPlan {
     const rightBound = area.x + area.width - rightReserve;
     const horizR = (rightBound - leftBound) / 2;
     const vertR = area.height * 0.46;
-    outerR = clamp(Math.min(origOuterR, horizR, vertR), 16, origOuterR);
-    const scale = origOuterR > 0 ? outerR / origOuterR : 1;
-    innerR = origInnerR * scale;
+    outerR = clamp(Math.min(options.outerR, horizR, vertR), 16, options.outerR);
+    const scale = options.outerR > 0 ? outerR / options.outerR : 1;
+    innerR = options.innerR * scale;
     cx = (leftBound + rightBound) / 2;
   }
 
-  // 3. Inside labels at the (possibly shrunk) mid-radius.
-  const insideR = innerR > 0 ? (innerR + outerR) / 2 : outerR * 0.62;
-  const inside: PlannedInsideLabel[] = insideSlices.map(({ slice, mid, text }) => {
+  return { cx, cy, outerR, innerR };
+}
+
+function layoutInsideLabels(
+  candidates: readonly InsideCandidate[],
+  geometry: PieGeometry,
+  measure: (text: string) => number,
+): PlannedInsideLabel[] {
+  const insideR = geometry.innerR > 0 ? (geometry.innerR + geometry.outerR) / 2 : geometry.outerR * 0.62;
+  return candidates.map(({ slice, mid, text }) => {
     const dir = direction(mid);
     const arcWidth = Math.max(8, (slice.endAngle - slice.startAngle) * insideR - INSIDE_PAD);
-    return { index: slice.index, text, maxWidth: arcWidth, x: cx + insideR * dir.x, y: cy + insideR * dir.y };
+    return {
+      index: slice.index,
+      text,
+      maxWidth: arcWidth,
+      x: geometry.cx + insideR * dir.x,
+      y: geometry.cy + insideR * dir.y,
+    };
   }).filter((label) => measure(label.text) <= label.maxWidth);
+}
 
-  // 4. Outside callouts: anchor + radial elbow, then collision-resolve per side.
-  const elbowR = outerR + ELBOW;
+function layoutOutsideLabels(
+  candidates: readonly OutsideCandidate[],
+  geometry: PieGeometry,
+  options: PlanPieLabelsOptions,
+): PlannedOutsideLabel[] {
+  const { area, lineHeight, measure } = options;
+  const elbowR = geometry.outerR + ELBOW;
   const top = area.y + lineHeight * 1.25;
   const bottom = area.y + area.height - lineHeight * 1.25;
   const outside: PlannedOutsideLabel[] = [];
 
   for (const side of ['left', 'right'] as const) {
-    const group = outsideSlices.filter((o) => o.side === side);
+    const group = candidates.filter((o) => o.side === side);
     if (group.length === 0) continue;
-    const idealYs = group.map((o) => cy + elbowR * direction(o.mid).y);
+    const idealYs = group.map((o) => geometry.cy + elbowR * direction(o.mid).y);
     const ys = relaxColumn(idealYs, lineHeight, top, bottom);
 
     group.forEach((o, i) => {
       const dir = direction(o.mid);
-      const anchor = { x: cx + outerR * dir.x, y: cy + outerR * dir.y };
-      const elbow = { x: cx + elbowR * dir.x, y: cy + elbowR * dir.y };
+      const anchor = { x: geometry.cx + geometry.outerR * dir.x, y: geometry.cy + geometry.outerR * dir.y };
+      const elbow = { x: geometry.cx + elbowR * dir.x, y: geometry.cy + elbowR * dir.y };
       const labelY = ys[i];
       const textX = side === 'right' ? elbow.x + GAP : elbow.x - GAP;
       const maxWidth =
@@ -306,5 +339,29 @@ export function planPieLabels(options: PlanPieLabelsOptions): PieLabelPlan {
     });
   }
 
-  return { cx, cy, outerR, innerR, inside, outside };
+  return outside;
+}
+
+export function planPieLabels(options: PlanPieLabelsOptions): PieLabelPlan {
+  const { slices } = options;
+  const percents = new Map<number, number>();
+  reconcilePercents(slices.map((slice) => slice.value)).forEach((percent, i) => {
+    percents.set(slices[i].index, percent);
+  });
+
+  // 1. Resolve inside vs. outside per slice using the original geometry.
+  const candidates = resolveLabelCandidates(options, percents);
+  limitOutsideCapacity(candidates.outside, options.area, options.lineHeight);
+
+  // 2. Reserve horizontal room for outside labels by fitting the circle between
+  //    two label columns; shrink + recentre as needed.
+  const geometry = fitPieGeometry(options, candidates.outside);
+
+  // 3. Inside labels at the (possibly shrunk) mid-radius.
+  const inside = layoutInsideLabels(candidates.inside, geometry, options.measure);
+
+  // 4. Outside callouts: anchor + radial elbow, then collision-resolve per side.
+  const outside = layoutOutsideLabels(candidates.outside, geometry, options);
+
+  return { ...geometry, inside, outside };
 }

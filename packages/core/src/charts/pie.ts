@@ -139,6 +139,22 @@ interface ResolvedPieLabels {
   connector: 'slice' | 'muted';
 }
 
+interface PieFrame {
+  area: { x: number; y: number; width: number; height: number };
+  slices: PieSlice[];
+  labelCfg: ResolvedPieLabels | null;
+  labelFont: string;
+  legendPosition: LegendPosition | null;
+}
+
+interface PieGeometry {
+  cx: number;
+  cy: number;
+  outerRadius: number;
+  innerRadius: number;
+  total: number;
+}
+
 /** Normalise `spec.labels` (boolean | PieLabels) into a config, or null to hide. */
 function resolvePieLabels(spec: PieSpec): ResolvedPieLabels | null {
   const l = spec.labels;
@@ -155,25 +171,7 @@ function resolvePieLabels(spec: PieSpec): ResolvedPieLabels | null {
   return { placement: 'auto', minShare: 0.01, connector: 'slice' };
 }
 
-export function drawPie(
-  surface: Surface,
-  spec: ChartSpec,
-  tokens: ThemeTokens,
-  size: Size,
-  context?: RenderContext,
-): InteractionModel | void {
-  surface.evidence?.begin('aggregate');
-  surface.evidence?.data(0, 'aggregate');
-  const pie = spec as PieSpec;
-  const ctx = surface.marks.ctx;
-  const colorField = pie.encoding.color.field;
-  const emphasis = context?.emphasis ?? null;
-  const sliceAlpha = (slice: PieSlice): number =>
-    emphasis ? (emphasis.match({ [colorField]: slice.category }) ? 1 : emphasis.dim) : 1;
-  // Entrance: wedges sweep clockwise as `sweepProgress` climbs 0→1. Labels and the
-  // donut total appear only on the final frame so they don't jitter mid-sweep.
-  const sweepT = context?.sweepProgress ?? 1;
-  const sweepEnd = TAU * sweepT;
+function preparePieFrame(surface: Surface, pie: PieSpec, tokens: ThemeTokens, size: Size): PieFrame {
   const content = drawTitleBlock(surface, tokens, size, pie.title);
   const slices = buildSlices(pie, tokens.color.palette);
   const labelCfg = resolvePieLabels(pie);
@@ -187,68 +185,97 @@ export function drawPie(
   if (suppressAutoLegend) surface.labels?.omit({
     role: 'legend', reason: 'space', required: false, count: legendEntries.length, path: '/legend',
   });
-  const area = legendPosition
-    ? drawCategoricalLegend(surface, tokens, content, legendEntries, legendPosition)
-    : content;
+  return {
+    area: legendPosition
+      ? drawCategoricalLegend(surface, tokens, content, legendEntries, legendPosition)
+      : content,
+    slices,
+    labelCfg,
+    labelFont,
+    legendPosition,
+  };
+}
 
-  const initialCx = area.x + area.width / 2;
-  const initialCy = area.y + area.height / 2;
+function initialPieGeometry(pie: PieSpec, area: PieFrame['area'], slices: PieSlice[]): PieGeometry {
   const initialOuterR = Math.max(0, (Math.min(area.width, area.height) / 2) * 0.92);
   const donutRatio =
     pie.donut === true ? 0.6 : typeof pie.donut === 'number' ? clamp(pie.donut, 0, 0.95) : 0;
-  const initialInnerR = initialOuterR * donutRatio;
-  const total = totalOf(slices);
-  const separator = parseColor(tokens.color.background) ? tokens.color.background : tokens.color.border;
+  return {
+    cx: area.x + area.width / 2,
+    cy: area.y + area.height / 2,
+    outerRadius: initialOuterR,
+    innerRadius: initialOuterR * donutRatio,
+    total: totalOf(slices),
+  };
+}
 
-  if (slices.length === 0 || total <= 0 || initialOuterR <= 0) {
-    addOverlayText(surface, tokens, {
-      left: area.x,
-      top: area.y + Math.max(CHROME_PAD.top, area.height / 2 - tokens.font.size.small / 2),
-      width: area.width,
-      text: 'No positive values',
-      color: tokens.color.textMuted,
-      size: tokens.font.size.small,
-      align: 'center',
-    });
-    return;
-  }
+function drawEmptyPie(surface: Surface, tokens: ThemeTokens, area: PieFrame['area']): void {
+  addOverlayText(surface, tokens, {
+    left: area.x,
+    top: area.y + Math.max(CHROME_PAD.top, area.height / 2 - tokens.font.size.small / 2),
+    width: area.width,
+    text: 'No positive values',
+    color: tokens.color.textMuted,
+    size: tokens.font.size.small,
+    align: 'center',
+  });
+}
 
-  const labelPlan =
-    labelCfg &&
-    planPieLabels({
-      slices: slices.map((s, i) => ({
-        index: i,
-        label: s.label,
-        value: s.value,
-        share: s.value / total,
-        startAngle: s.startAngle,
-        endAngle: s.endAngle,
-      })),
-      cx: initialCx,
-      cy: initialCy,
-      outerR: initialOuterR,
-      innerR: initialInnerR,
-      area: { x: area.x, y: area.y, width: area.width, height: area.height },
-      placement: labelCfg.placement,
-      content: labelCfg.content,
-      minShare: labelCfg.minShare,
-      lineHeight: Math.round(tokens.font.size.small * 1.5),
-      measure: (t) => measureText(t, labelFont).width,
-      formatValue: (v) => formatValue(v, pie.encoding.theta.format),
-    });
+function planLabelsForPie(
+  pie: PieSpec,
+  frame: PieFrame,
+  geometry: PieGeometry,
+  tokens: ThemeTokens,
+): ReturnType<typeof planPieLabels> | null {
+  const { labelCfg, labelFont, area, slices } = frame;
+  if (!labelCfg) return null;
+  return planPieLabels({
+    slices: slices.map((s, i) => ({
+      index: i,
+      label: s.label,
+      value: s.value,
+      share: s.value / geometry.total,
+      startAngle: s.startAngle,
+      endAngle: s.endAngle,
+    })),
+    cx: geometry.cx,
+    cy: geometry.cy,
+    outerR: geometry.outerRadius,
+    innerR: geometry.innerRadius,
+    area: { x: area.x, y: area.y, width: area.width, height: area.height },
+    placement: labelCfg.placement,
+    content: labelCfg.content,
+    minShare: labelCfg.minShare,
+    lineHeight: Math.round(tokens.font.size.small * 1.5),
+    measure: (t) => measureText(t, labelFont).width,
+    formatValue: (v) => formatValue(v, pie.encoding.theta.format),
+  });
+}
 
-  const cx = labelPlan ? labelPlan.cx : initialCx;
-  const cy = labelPlan ? labelPlan.cy : initialCy;
-  const outerRadius = labelPlan ? labelPlan.outerR : initialOuterR;
-  const innerRadius = labelPlan ? labelPlan.innerR : initialInnerR;
-  surface.evidence?.data(slices.reduce((n, s) => n + s.sourceRows, 0), 'aggregate');
-  if (labelPlan && labelCfg && sweepT >= 1) {
-    const eligible = slices.filter((s) => s.value / total >= labelCfg.minShare).length;
-    const identifiesCategories = labelCfg.content !== 'percent' && labelCfg.content !== 'value';
-    surface.labels?.omit({ role: 'data-label', reason: 'space', required: legendPosition == null && identifiesCategories,
-      count: Math.max(0, eligible - labelPlan.inside.length - labelPlan.outside.length), path: '/labels' });
-  }
+function recordPieLabels(
+  surface: Surface,
+  frame: PieFrame,
+  geometry: PieGeometry,
+  labelPlan: ReturnType<typeof planPieLabels> | null,
+): void {
+  if (!labelPlan || !frame.labelCfg) return;
+  const eligible = frame.slices.filter((s) => s.value / geometry.total >= frame.labelCfg!.minShare).length;
+  const identifiesCategories = frame.labelCfg.content !== 'percent' && frame.labelCfg.content !== 'value';
+  surface.labels?.omit({ role: 'data-label', reason: 'space', required: frame.legendPosition == null && identifiesCategories,
+    count: Math.max(0, eligible - labelPlan.inside.length - labelPlan.outside.length), path: '/labels' });
+}
 
+function drawPieSlices(
+  surface: Surface,
+  spec: ChartSpec,
+  tokens: ThemeTokens,
+  frame: PieFrame,
+  geometry: PieGeometry,
+  sweepEnd: number,
+  separator: string,
+  sliceAlpha: (slice: PieSlice) => number,
+): void {
+  const ctx = surface.marks.ctx;
   ctx.save();
   ctx.lineWidth = 1.5;
   ctx.strokeStyle = separator;
@@ -256,131 +283,146 @@ export function drawPie(
   const sketch = resolveSketch(spec);
   if (sketch) {
     const pen = new RoughPen(ctx, sketch);
-    for (const slice of slices) {
+    for (const slice of frame.slices) {
       const end = Math.min(slice.endAngle, sweepEnd);
       if (end <= slice.startAngle) continue;
       const alpha = sliceAlpha(slice);
       if (alpha !== 1) ctx.globalAlpha = alpha;
-      pen.wedge(cx, cy, innerRadius, outerRadius, slice.startAngle, end, {
+      pen.wedge(geometry.cx, geometry.cy, geometry.innerRadius, geometry.outerRadius, slice.startAngle, end, {
         fill: slice.color,
         stroke: separator,
       });
-      surface.evidence?.mark('slice', cx - outerRadius, cy - outerRadius, outerRadius * 2, outerRadius * 2, slice.color, alpha, undefined, 1, undefined, alpha < 1);
+      surface.evidence?.mark('slice', geometry.cx - geometry.outerRadius, geometry.cy - geometry.outerRadius,
+        geometry.outerRadius * 2, geometry.outerRadius * 2, slice.color, alpha, undefined, 1, undefined, alpha < 1);
       if (alpha !== 1) ctx.globalAlpha = 1;
     }
     ctx.restore();
-  } else {
-    for (const slice of slices) {
-      const end = Math.min(slice.endAngle, sweepEnd);
-      if (end <= slice.startAngle) continue;
-      const wedge = arc({
-        innerRadius,
-        outerRadius,
-        startAngle: slice.startAngle,
-        endAngle: end,
-      });
-      ctx.beginPath();
-      wedge(ctx, cx, cy);
-      ctx.globalAlpha = sliceAlpha(slice);
-      ctx.fillStyle = slice.color;
-      ctx.fill();
-      ctx.stroke();
-      surface.evidence?.mark('slice', cx - outerRadius, cy - outerRadius, outerRadius * 2, outerRadius * 2,
-        slice.color, sliceAlpha(slice), undefined, 1, undefined, sliceAlpha(slice) < 1);
-      ctx.globalAlpha = 1;
-    }
-
-    ctx.restore();
+    return;
   }
 
-  if (sweepT >= 1 && labelPlan && labelCfg) {
-    ctx.save();
-    ctx.lineWidth = 1;
-    ctx.lineJoin = 'round';
-    ctx.lineCap = 'round';
-    for (const o of labelPlan.outside) {
-      const slice = slices[o.index];
-      ctx.globalAlpha = sliceAlpha(slice);
-      ctx.strokeStyle = labelCfg.connector === 'muted' ? tokens.color.border : slice.color;
-      ctx.beginPath();
-      o.points.forEach((p, i) => (i === 0 ? ctx.moveTo(p.x, p.y) : ctx.lineTo(p.x, p.y)));
-      ctx.stroke();
-    }
-    ctx.globalAlpha = 1;
-    ctx.restore();
-
-    for (const o of labelPlan.outside) {
-      const alpha = sliceAlpha(slices[o.index]);
-      addOverlayText(surface, tokens, {
-        left: o.x,
-        top: o.y,
-        text: o.text,
-        color: tokens.color.text,
-        size: tokens.font.size.small,
-        transform: o.align === 'right' ? 'translate(-100%,-50%)' : 'translateY(-50%)',
-        opacity: alpha === 1 ? undefined : alpha,
-        pill: { background: tokens.color.surface, border: tokens.color.border, padX: 6 },
-        maxWidth: o.maxWidth,
-      });
-    }
-
-    for (const l of labelPlan.inside) {
-      const slice = slices[l.index];
-      const alpha = sliceAlpha(slice);
-      addOverlayText(surface, tokens, {
-        left: l.x,
-        top: l.y,
-        text: l.text,
-        color: tokens.color.text,
-        size: tokens.font.size.small,
-        weight: tokens.font.weight.bold,
-        transform: 'translate(-50%,-50%)',
-        opacity: alpha === 1 ? undefined : alpha,
-        pill: { background: tokens.color.surface, border: tokens.color.border, padX: 6 },
-        maxWidth: l.maxWidth,
-      });
-    }
-  }
-
-  if (sweepT >= 1 && innerRadius >= 34) {
-    const centerBudget = innerRadius * 1.7;
-    addOverlayText(surface, tokens, {
-      left: cx,
-      top: cy - tokens.font.size.small - 2,
-      text: pie.encoding.theta.title ?? 'Total',
-      color: tokens.color.textMuted,
-      size: tokens.font.size.tiny,
-      transform: 'translate(-50%,-50%)',
-      maxWidth: centerBudget,
+  for (const slice of frame.slices) {
+    const end = Math.min(slice.endAngle, sweepEnd);
+    if (end <= slice.startAngle) continue;
+    const wedge = arc({
+      innerRadius: geometry.innerRadius,
+      outerRadius: geometry.outerRadius,
+      startAngle: slice.startAngle,
+      endAngle: end,
     });
+    ctx.beginPath();
+    wedge(ctx, geometry.cx, geometry.cy);
+    const alpha = sliceAlpha(slice);
+    ctx.globalAlpha = alpha;
+    ctx.fillStyle = slice.color;
+    ctx.fill();
+    ctx.stroke();
+    surface.evidence?.mark('slice', geometry.cx - geometry.outerRadius, geometry.cy - geometry.outerRadius,
+      geometry.outerRadius * 2, geometry.outerRadius * 2, slice.color, alpha, undefined, 1, undefined, alpha < 1);
+    ctx.globalAlpha = 1;
+  }
+  ctx.restore();
+}
+
+function drawPieLabelPlan(
+  surface: Surface,
+  tokens: ThemeTokens,
+  frame: PieFrame,
+  labelPlan: ReturnType<typeof planPieLabels>,
+  sliceAlpha: (slice: PieSlice) => number,
+): void {
+  const ctx = surface.marks.ctx;
+  ctx.save();
+  ctx.lineWidth = 1;
+  ctx.lineJoin = 'round';
+  ctx.lineCap = 'round';
+  for (const o of labelPlan.outside) {
+    const slice = frame.slices[o.index];
+    ctx.globalAlpha = sliceAlpha(slice);
+    ctx.strokeStyle = frame.labelCfg?.connector === 'muted' ? tokens.color.border : slice.color;
+    ctx.beginPath();
+    o.points.forEach((p, i) => (i === 0 ? ctx.moveTo(p.x, p.y) : ctx.lineTo(p.x, p.y)));
+    ctx.stroke();
+  }
+  ctx.globalAlpha = 1;
+  ctx.restore();
+
+  for (const o of labelPlan.outside) {
+    const alpha = sliceAlpha(frame.slices[o.index]);
     addOverlayText(surface, tokens, {
-      left: cx,
-      top: cy + tokens.font.size.base / 2,
-      text: formatValue(total, pie.encoding.theta.format),
+      left: o.x,
+      top: o.y,
+      text: o.text,
       color: tokens.color.text,
-      size: tokens.font.size.large,
+      size: tokens.font.size.small,
+      transform: o.align === 'right' ? 'translate(-100%,-50%)' : 'translateY(-50%)',
+      opacity: alpha === 1 ? undefined : alpha,
+      pill: { background: tokens.color.surface, border: tokens.color.border, padX: 6 },
+      maxWidth: o.maxWidth,
+    });
+  }
+
+  for (const l of labelPlan.inside) {
+    const alpha = sliceAlpha(frame.slices[l.index]);
+    addOverlayText(surface, tokens, {
+      left: l.x,
+      top: l.y,
+      text: l.text,
+      color: tokens.color.text,
+      size: tokens.font.size.small,
       weight: tokens.font.weight.bold,
       transform: 'translate(-50%,-50%)',
-      maxWidth: centerBudget,
+      opacity: alpha === 1 ? undefined : alpha,
+      pill: { background: tokens.color.surface, border: tokens.color.border, padX: 6 },
+      maxWidth: l.maxWidth,
     });
   }
+}
 
-  if (!pieTooltipEnabled(pie)) return;
+function drawDonutCenter(surface: Surface, pie: PieSpec, tokens: ThemeTokens, geometry: PieGeometry): void {
+  if (geometry.innerRadius < 34) return;
+  const centerBudget = geometry.innerRadius * 1.7;
+  addOverlayText(surface, tokens, {
+    left: geometry.cx,
+    top: geometry.cy - tokens.font.size.small - 2,
+    text: pie.encoding.theta.title ?? 'Total',
+    color: tokens.color.textMuted,
+    size: tokens.font.size.tiny,
+    transform: 'translate(-50%,-50%)',
+    maxWidth: centerBudget,
+  });
+  addOverlayText(surface, tokens, {
+    left: geometry.cx,
+    top: geometry.cy + tokens.font.size.base / 2,
+    text: formatValue(geometry.total, pie.encoding.theta.format),
+    color: tokens.color.text,
+    size: tokens.font.size.large,
+    weight: tokens.font.weight.bold,
+    transform: 'translate(-50%,-50%)',
+    maxWidth: centerBudget,
+  });
+}
 
+function buildPieInteraction(
+  pie: PieSpec,
+  frame: PieFrame,
+  geometry: PieGeometry,
+  colorField: string,
+  separator: string,
+): InteractionModel {
   const measureLabel = pie.encoding.theta.title ?? pie.encoding.theta.field;
-  const region = { x: area.x, y: area.y, width: area.width, height: area.height };
+  const region = { x: frame.area.x, y: frame.area.y, width: frame.area.width, height: frame.area.height };
   const sliceAt = (px: number, py: number): PieSlice | null => {
-    const dx = px - cx;
-    const dy = py - cy;
+    const dx = px - geometry.cx;
+    const dy = py - geometry.cy;
     const r = Math.hypot(dx, dy);
-    if (r < innerRadius || r > outerRadius) return null;
+    if (r < geometry.innerRadius || r > geometry.outerRadius) return null;
     let theta = Math.atan2(dx, -dy);
     if (theta < 0) theta += TAU;
     let lo = 0;
-    let hi = slices.length - 1;
+    let hi = frame.slices.length - 1;
     while (lo <= hi) {
       const mid = (lo + hi) >> 1;
-      const slice = slices[mid];
+      const slice = frame.slices[mid];
       if (theta < slice.startAngle) hi = mid - 1;
       else if (theta >= slice.endAngle) lo = mid + 1;
       else return slice;
@@ -393,7 +435,7 @@ export function drawPie(
     hitTest: (px, py) => {
       const slice = sliceAt(px, py);
       if (!slice) return null;
-      const share = slice.value / total;
+      const share = slice.value / geometry.total;
       return {
         key: slice.key,
         anchorX: px,
@@ -407,14 +449,14 @@ export function drawPie(
         },
         draw: (ictx) => {
           const wedge = arc({
-            innerRadius,
-            outerRadius: outerRadius + 5,
+            innerRadius: geometry.innerRadius,
+            outerRadius: geometry.outerRadius + 5,
             startAngle: slice.startAngle,
             endAngle: slice.endAngle,
           });
           ictx.save();
           ictx.beginPath();
-          wedge(ictx, cx, cy);
+          wedge(ictx, geometry.cx, geometry.cy);
           ictx.fillStyle = slice.color;
           ictx.fill();
           ictx.lineWidth = 1.5;
@@ -430,4 +472,55 @@ export function drawPie(
       return { kind: 'point', fields: [colorField], tuples: [[slice.category]] };
     },
   };
+}
+
+export function drawPie(
+  surface: Surface,
+  spec: ChartSpec,
+  tokens: ThemeTokens,
+  size: Size,
+  context?: RenderContext,
+): InteractionModel | void {
+  surface.evidence?.begin('aggregate');
+  surface.evidence?.data(0, 'aggregate');
+  const pie = spec as PieSpec;
+  const colorField = pie.encoding.color.field;
+  const emphasis = context?.emphasis ?? null;
+  const sliceAlpha = (slice: PieSlice): number =>
+    emphasis ? (emphasis.match({ [colorField]: slice.category }) ? 1 : emphasis.dim) : 1;
+  // Entrance: wedges sweep clockwise as `sweepProgress` climbs 0→1. Labels and the
+  // donut total appear only on the final frame so they don't jitter mid-sweep.
+  const sweepT = context?.sweepProgress ?? 1;
+  const sweepEnd = TAU * sweepT;
+  const frame = preparePieFrame(surface, pie, tokens, size);
+  let geometry = initialPieGeometry(pie, frame.area, frame.slices);
+  const separator = parseColor(tokens.color.background) ? tokens.color.background : tokens.color.border;
+
+  if (frame.slices.length === 0 || geometry.total <= 0 || geometry.outerRadius <= 0) {
+    drawEmptyPie(surface, tokens, frame.area);
+    return;
+  }
+
+  const labelPlan = planLabelsForPie(pie, frame, geometry, tokens);
+  if (labelPlan) {
+    geometry = {
+      ...geometry,
+      cx: labelPlan.cx,
+      cy: labelPlan.cy,
+      outerRadius: labelPlan.outerR,
+      innerRadius: labelPlan.innerR,
+    };
+  }
+  surface.evidence?.data(frame.slices.reduce((n, s) => n + s.sourceRows, 0), 'aggregate');
+  if (sweepT >= 1) recordPieLabels(surface, frame, geometry, labelPlan);
+
+  drawPieSlices(surface, spec, tokens, frame, geometry, sweepEnd, separator, sliceAlpha);
+
+  if (sweepT >= 1) {
+    if (labelPlan) drawPieLabelPlan(surface, tokens, frame, labelPlan, sliceAlpha);
+    drawDonutCenter(surface, pie, tokens, geometry);
+  }
+
+  if (!pieTooltipEnabled(pie)) return;
+  return buildPieInteraction(pie, frame, geometry, colorField, separator);
 }

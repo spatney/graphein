@@ -7,7 +7,7 @@ import { formatValue } from '../format';
 import { roundedRect } from '../shape';
 import { RoughPen } from '../rough';
 import { accessor, toKey, toNumber } from '../util/data';
-import { lerp } from '../util/math';
+import { quantileSorted } from '../util/math';
 import type { InteractionModel, TooltipRow } from '../interaction/types';
 
 export interface BoxStats {
@@ -41,18 +41,6 @@ export interface BoxGeom {
 export interface BoxLayout {
   geoms: BoxGeom[];
   showOutliers: boolean;
-}
-
-/** Type-7 (linear interpolation) quantile of a pre-sorted ascending array. */
-function quantileSorted(sorted: readonly number[], p: number): number {
-  const n = sorted.length;
-  if (n === 0) return NaN;
-  if (n === 1) return sorted[0];
-  const idx = (n - 1) * p;
-  const lo = Math.floor(idx);
-  const frac = idx - lo;
-  if (lo + 1 >= n) return sorted[n - 1];
-  return lerp(sorted[lo], sorted[lo + 1], frac);
 }
 
 export function computeStats(values: number[], whisker: 'tukey' | 'minMax'): BoxStats | null {
@@ -147,6 +135,69 @@ export function computeBoxes(model: CartesianModel): BoxLayout | null {
   return geoms.length ? { geoms, showOutliers } : null;
 }
 
+function drawBoxWhiskers(ctx: CanvasRenderingContext2D, geom: BoxGeom, yLo: number, yHi: number, top: number, bottom: number, capHalf: number): void {
+  ctx.beginPath();
+  ctx.moveTo(geom.cx, yHi);
+  ctx.lineTo(geom.cx, top);
+  ctx.moveTo(geom.cx, bottom);
+  ctx.lineTo(geom.cx, yLo);
+  ctx.moveTo(geom.cx - capHalf, yHi);
+  ctx.lineTo(geom.cx + capHalf, yHi);
+  ctx.moveTo(geom.cx - capHalf, yLo);
+  ctx.lineTo(geom.cx + capHalf, yLo);
+  ctx.stroke();
+}
+
+function drawBoxBody(ctx: CanvasRenderingContext2D, geom: BoxGeom, top: number, height: number, yMed: number): void {
+  ctx.beginPath();
+  roundedRect(ctx, geom.left, top, geom.boxW, height, Math.min(3, geom.boxW / 4));
+  ctx.fillStyle = withAlpha(geom.color, 0.16);
+  ctx.fill();
+  ctx.stroke();
+
+  ctx.beginPath();
+  ctx.moveTo(geom.left, yMed);
+  ctx.lineTo(geom.right, yMed);
+  ctx.lineWidth = 2;
+  ctx.stroke();
+}
+
+function drawBoxOutliers(ctx: CanvasRenderingContext2D, model: CartesianModel, geom: BoxGeom): void {
+  ctx.fillStyle = withAlpha(geom.color, 0.6);
+  for (const o of geom.stats.outliers) {
+    ctx.beginPath();
+    ctx.arc(geom.cx, model.y.pixel(o), 1.9, 0, Math.PI * 2);
+    ctx.fill();
+  }
+}
+
+function drawOneBoxSketch(
+  pen: RoughPen,
+  model: CartesianModel,
+  geom: BoxGeom,
+  showOutliers: boolean,
+  y: { q1: number; q3: number; med: number; lo: number; hi: number; top: number; bottom: number; h: number },
+  capHalf: number,
+): void {
+  const { cx, left, right, boxW, stats, color } = geom;
+  pen.polyline([{ x: cx, y: y.hi }, { x: cx, y: y.top }], { stroke: color });
+  pen.polyline([{ x: cx, y: y.bottom }, { x: cx, y: y.lo }], { stroke: color });
+  pen.polyline([{ x: cx - capHalf, y: y.hi }, { x: cx + capHalf, y: y.hi }], { stroke: color });
+  pen.polyline([{ x: cx - capHalf, y: y.lo }, { x: cx + capHalf, y: y.lo }], { stroke: color });
+  pen.rect(left, y.top, boxW, y.h, {
+    stroke: color,
+    fill: color,
+    fillStyle: 'solid',
+    fillAlpha: 0.16,
+  });
+  pen.polyline([{ x: left, y: y.med }, { x: right, y: y.med }], { stroke: color, strokeWidth: 2 });
+  if (showOutliers && stats.outliers.length) {
+    for (const o of stats.outliers) {
+      pen.circle(cx, model.y.pixel(o), 1.9, { fill: withAlpha(color, 0.6) });
+    }
+  }
+}
+
 function drawOneBox(
   ctx: CanvasRenderingContext2D,
   model: CartesianModel,
@@ -155,7 +206,7 @@ function drawOneBox(
   pen: RoughPen | null,
 ): void {
   const yPix = (v: number): number => model.y.pixel(v);
-  const { cx, left, right, boxW, stats, color } = geom;
+  const { boxW, stats, color } = geom;
   const capHalf = boxW * 0.28;
   const yQ1 = yPix(stats.q1);
   const yQ3 = yPix(stats.q3);
@@ -165,54 +216,10 @@ function drawOneBox(
   const top = Math.min(yQ1, yQ3);
   const bottom = Math.max(yQ1, yQ3);
   const h = Math.max(1, bottom - top);
+  const y = { q1: yQ1, q3: yQ3, med: yMed, lo: yLo, hi: yHi, top, bottom, h };
 
   if (pen) {
-    pen.polyline(
-      [
-        { x: cx, y: yHi },
-        { x: cx, y: top },
-      ],
-      { stroke: color },
-    );
-    pen.polyline(
-      [
-        { x: cx, y: bottom },
-        { x: cx, y: yLo },
-      ],
-      { stroke: color },
-    );
-    pen.polyline(
-      [
-        { x: cx - capHalf, y: yHi },
-        { x: cx + capHalf, y: yHi },
-      ],
-      { stroke: color },
-    );
-    pen.polyline(
-      [
-        { x: cx - capHalf, y: yLo },
-        { x: cx + capHalf, y: yLo },
-      ],
-      { stroke: color },
-    );
-    pen.rect(left, top, boxW, h, {
-      stroke: color,
-      fill: color,
-      fillStyle: 'solid',
-      fillAlpha: 0.16,
-    });
-    pen.polyline(
-      [
-        { x: left, y: yMed },
-        { x: right, y: yMed },
-      ],
-      { stroke: color, strokeWidth: 2 },
-    );
-    if (showOutliers && stats.outliers.length) {
-      for (const o of stats.outliers) {
-        pen.circle(cx, yPix(o), 1.9, { fill: withAlpha(color, 0.6) });
-      }
-    }
+    drawOneBoxSketch(pen, model, geom, showOutliers, y, capHalf);
     return;
   }
 
@@ -221,36 +228,11 @@ function drawOneBox(
   ctx.lineWidth = 1.5;
   ctx.lineCap = 'round';
 
-  ctx.beginPath();
-  ctx.moveTo(cx, yHi);
-  ctx.lineTo(cx, top);
-  ctx.moveTo(cx, bottom);
-  ctx.lineTo(cx, yLo);
-  ctx.moveTo(cx - capHalf, yHi);
-  ctx.lineTo(cx + capHalf, yHi);
-  ctx.moveTo(cx - capHalf, yLo);
-  ctx.lineTo(cx + capHalf, yLo);
-  ctx.stroke();
-
-  ctx.beginPath();
-  roundedRect(ctx, left, top, boxW, h, Math.min(3, boxW / 4));
-  ctx.fillStyle = withAlpha(color, 0.16);
-  ctx.fill();
-  ctx.stroke();
-
-  ctx.beginPath();
-  ctx.moveTo(left, yMed);
-  ctx.lineTo(right, yMed);
-  ctx.lineWidth = 2;
-  ctx.stroke();
+  drawBoxWhiskers(ctx, geom, yLo, yHi, top, bottom, capHalf);
+  drawBoxBody(ctx, geom, top, h, yMed);
 
   if (showOutliers && stats.outliers.length) {
-    ctx.fillStyle = withAlpha(color, 0.6);
-    for (const o of stats.outliers) {
-      ctx.beginPath();
-      ctx.arc(cx, yPix(o), 1.9, 0, Math.PI * 2);
-      ctx.fill();
-    }
+    drawBoxOutliers(ctx, model, geom);
   }
 
   ctx.restore();
