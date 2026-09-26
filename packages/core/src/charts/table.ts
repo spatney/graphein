@@ -87,33 +87,8 @@ function renderTable(surface: Surface, spec: TableSpec, tokens: ThemeTokens, siz
   const columns = resolveColumns(data, spec);
   const read = columns.map((column) => accessor(column.key));
   const sketch = resolveSketch(spec);
-  const specSortSignature = sortSignature(spec);
-  const columnSignature = columnsSignature(columns);
-  const state = tableStates.get(surface) ?? {
-    sortState: initialSortState(spec, columns),
-    specSortSignature,
-    columnSignature,
-    scrollTop: 0,
-    scrollLeft: 0,
-  };
-  tableStates.set(surface, state);
-  if (state.specSortSignature !== specSortSignature) {
-    state.sortState = initialSortState(spec, columns);
-    state.specSortSignature = specSortSignature;
-  }
-  if (state.columnSignature !== columnSignature) {
-    state.columnSignature = columnSignature;
-    state.scrollTop = 0;
-    state.scrollLeft = 0;
-  }
+  const state = tableStateFor(surface, spec, columns);
   let sortState = state.sortState;
-  if (sortState) {
-    const sortedKey = sortState.key;
-    if (!columns.some((column) => column.key === sortedKey)) {
-      sortState = initialSortState(spec, columns);
-      state.sortState = sortState;
-    }
-  }
   let sortedRows = sortRows(data, columns, read, sortState);
   let footerRow = buildTotalsRow(sortedRows, columns, read, spec);
   const domains = columns.map((column, colIndex) =>
@@ -205,6 +180,7 @@ function renderTable(surface: Surface, spec: TableSpec, tokens: ThemeTokens, siz
         scrollTop,
       });
     }
+
   };
 
   host.addEventListener('scroll', () => {
@@ -221,6 +197,33 @@ function renderTable(surface: Surface, spec: TableSpec, tokens: ThemeTokens, siz
   if (state.scrollTop) host.scrollTop = state.scrollTop;
   if (state.scrollLeft) host.scrollLeft = state.scrollLeft;
 }
+
+function tableStateFor(surface: Surface, spec: TableSpec, columns: readonly ViewColumn[]): TableDomState {
+      const specSortSignature = sortSignature(spec);
+      const columnSignature = columnsSignature(columns);
+      const state = tableStates.get(surface) ?? {
+        sortState: initialSortState(spec, columns),
+        specSortSignature,
+        columnSignature,
+        scrollTop: 0,
+        scrollLeft: 0,
+      };
+      tableStates.set(surface, state);
+      if (state.specSortSignature !== specSortSignature) {
+        state.sortState = initialSortState(spec, columns);
+        state.specSortSignature = specSortSignature;
+      }
+      if (state.columnSignature !== columnSignature) {
+        state.columnSignature = columnSignature;
+        state.scrollTop = 0;
+        state.scrollLeft = 0;
+      }
+      const sortedKey = state.sortState?.key;
+      if (sortedKey && !columns.some((column) => column.key === sortedKey)) {
+        state.sortState = initialSortState(spec, columns);
+      }
+      return state;
+}
 
 function resolveColumns(data: readonly Datum[], spec: TableSpec): ViewColumn[] {
   const declared = spec.columns;
@@ -374,3 +377,4 @@ function densityRowHeight(density: TableSpec['density']): number {
 function requestFrame(callback: () => void): number {
   return typeof requestAnimationFrame === 'function' ? requestAnimationFrame(callback) : window.setTimeout(callback, 16);
 }
+

@@ -311,6 +311,20 @@ export interface DualSlider {
   set(low: number, high: number): void;
 }
 
+interface DualSliderOptions {
+  min: number;
+  max: number;
+  step?: number;
+  low: number;
+  high: number;
+  format?: (v: number) => string;
+  snap?: (v: number) => number;
+  stepValue?: (v: number, steps: number) => number;
+  signal?: AbortSignal;
+  onInput?: (low: number, high: number) => void;
+  onChange: (low: number, high: number) => void;
+}
+
 /**
  * A hand-rolled dual-thumb range slider over `[min, max]`. Thumbs are focusable
  * (`role=slider`, arrow-key steppable) and drag with a pointer; `onInput` fires
@@ -319,110 +333,16 @@ export interface DualSlider {
  */
 export function makeDualSlider(
   tokens: ThemeTokens,
-  opts: {
-    min: number;
-    max: number;
-    step?: number;
-    low: number;
-    high: number;
-    format?: (v: number) => string;
-    snap?: (v: number) => number;
-    stepValue?: (v: number, steps: number) => number;
-    signal?: AbortSignal;
-    onInput?: (low: number, high: number) => void;
-    onChange: (low: number, high: number) => void;
-  },
+  opts: DualSliderOptions,
 ): DualSlider {
-  const c = tokens.color;
   const span = Math.max(1e-9, opts.max - opts.min);
   const step = opts.step && opts.step > 0 ? opts.step : span / 100;
   const fmt = opts.format ?? ((v: number) => String(Math.round(v)));
   let low = clamp(opts.low, opts.min, opts.max);
   let high = clamp(opts.high, low, opts.max);
 
-  const wrap = document.createElement('div');
-  Object.assign(wrap.style, {
-    position: 'relative',
-    width: '100%',
-    paddingTop: `${tokens.font.size.small + 6}px`,
-    height: `${tokens.font.size.small + 6 + 18}px`,
-    boxSizing: 'border-box',
-  } as Partial<CSSStyleDeclaration>);
-
-  const track = document.createElement('div');
-  Object.assign(track.style, {
-    position: 'absolute',
-    left: '8px',
-    right: '8px',
-    top: `${tokens.font.size.small + 6 + 7}px`,
-    height: '4px',
-    borderRadius: '2px',
-    background: c.border,
-  } as Partial<CSSStyleDeclaration>);
-
-  const fill = document.createElement('div');
-  Object.assign(fill.style, {
-    position: 'absolute',
-    top: '0',
-    height: '4px',
-    borderRadius: '2px',
-    background: c.accent,
-  } as Partial<CSSStyleDeclaration>);
-  track.appendChild(fill);
-
-  const labels = document.createElement('div');
-  Object.assign(labels.style, {
-    position: 'absolute',
-    left: '0',
-    right: '0',
-    top: '0',
-    display: 'flex',
-    justifyContent: 'space-between',
-    font: fontString(tokens.font.size.small, tokens.font.family, tokens.font.weight.medium),
-    color: c.textMuted,
-  } as Partial<CSSStyleDeclaration>);
-  const lowLabel = document.createElement('span');
-  const highLabel = document.createElement('span');
-  labels.appendChild(lowLabel);
-  labels.appendChild(highLabel);
-
-  const makeThumb = (label: string): HTMLDivElement => {
-    const t = document.createElement('div');
-    t.tabIndex = 0;
-    t.setAttribute('role', 'slider');
-    t.setAttribute('aria-label', label);
-    t.setAttribute('aria-valuemin', String(opts.min));
-    t.setAttribute('aria-valuemax', String(opts.max));
-    Object.assign(t.style, {
-      position: 'absolute',
-      top: `${tokens.font.size.small + 6 + 1}px`,
-      width: '16px',
-      height: '16px',
-      marginLeft: '-8px',
-      borderRadius: '50%',
-      background: c.background,
-      border: `2px solid ${c.accent}`,
-      boxShadow: tokens.dark ? '0 1px 3px rgba(0,0,0,0.6)' : '0 1px 3px rgba(15,23,42,0.25)',
-      cursor: 'pointer',
-      touchAction: 'none',
-      outline: 'none',
-    } as Partial<CSSStyleDeclaration>);
-    t.addEventListener('focus', () => {
-      t.style.boxShadow = `0 0 0 3px ${withAlpha(c.accent, 0.3)}`;
-    });
-    t.addEventListener('blur', () => {
-      t.style.boxShadow = tokens.dark ? '0 1px 3px rgba(0,0,0,0.6)' : '0 1px 3px rgba(15,23,42,0.25)';
-    });
-    return t;
-  };
-
-  const thumbLow = makeThumb('Minimum');
-  const thumbHigh = makeThumb('Maximum');
-
-  wrap.appendChild(track);
-  wrap.appendChild(labels);
-  wrap.appendChild(thumbLow);
-  wrap.appendChild(thumbHigh);
+  const parts = makeDualSliderElements(tokens, opts.min, opts.max);
+  const { wrap, track, fill, lowLabel, highLabel, thumbLow, thumbHigh } = parts;
 
   const pct = (v: number): number => ((v - opts.min) / span) * 100;
   const paint = (): void => {
@@ -456,6 +376,7 @@ export function makeDualSlider(
     } catch {
       // Not all DOM implementations support pointer capture.
     }
+
     const rect = track.getBoundingClientRect();
     const move = (e: PointerEvent): void => {
       const ratio = rect.width <= 0 ? 0 : (e.clientX - rect.left) / rect.width;
@@ -487,16 +408,7 @@ export function makeDualSlider(
   thumbHigh.addEventListener('pointerdown', (e) => dragThumb('high', e));
 
   const key = (which: 'low' | 'high') => (e: KeyboardEvent): void => {
-    const dir =
-      e.key === 'ArrowRight' || e.key === 'ArrowUp'
-        ? 1
-        : e.key === 'ArrowLeft' || e.key === 'ArrowDown'
-          ? -1
-          : e.key === 'PageUp'
-            ? 10
-            : e.key === 'PageDown'
-              ? -10
-              : 0;
+    const dir = sliderKeyDelta(e.key);
     const endpoint = e.key === 'Home' ? 'min' : e.key === 'End' ? 'max' : null;
     if (dir === 0 && endpoint == null) return;
     e.preventDefault();
@@ -507,6 +419,14 @@ export function makeDualSlider(
     } else {
       const next = endpoint === 'min' ? low : endpoint === 'max' ? opts.max : quantize(stepValue(high, dir));
       high = clamp(next, low, opts.max);
+    }
+
+    function sliderKeyDelta(key: string): number {
+      if (key === 'ArrowRight' || key === 'ArrowUp') return 1;
+      if (key === 'ArrowLeft' || key === 'ArrowDown') return -1;
+      if (key === 'PageUp') return 10;
+      if (key === 'PageDown') return -10;
+      return 0;
     }
     paint();
     opts.onInput?.(low, high);
@@ -524,6 +444,105 @@ export function makeDualSlider(
     },
   };
 }
+
+interface DualSliderElements {
+      wrap: HTMLDivElement;
+      track: HTMLDivElement;
+      fill: HTMLDivElement;
+      lowLabel: HTMLSpanElement;
+      highLabel: HTMLSpanElement;
+      thumbLow: HTMLDivElement;
+      thumbHigh: HTMLDivElement;
+}
+
+function makeDualSliderElements(tokens: ThemeTokens, min: number, max: number): DualSliderElements {
+      const c = tokens.color;
+      const wrap = document.createElement('div');
+      Object.assign(wrap.style, {
+        position: 'relative',
+        width: '100%',
+        paddingTop: `${tokens.font.size.small + 6}px`,
+        height: `${tokens.font.size.small + 6 + 18}px`,
+        boxSizing: 'border-box',
+      } as Partial<CSSStyleDeclaration>);
+      const track = document.createElement('div');
+      Object.assign(track.style, {
+        position: 'absolute',
+        left: '8px',
+        right: '8px',
+        top: `${tokens.font.size.small + 6 + 7}px`,
+        height: '4px',
+        borderRadius: '2px',
+        background: c.border,
+      } as Partial<CSSStyleDeclaration>);
+      const fill = document.createElement('div');
+      Object.assign(fill.style, {
+        position: 'absolute',
+        top: '0',
+        height: '4px',
+        borderRadius: '2px',
+        background: c.accent,
+      } as Partial<CSSStyleDeclaration>);
+      track.appendChild(fill);
+      const labels = makeDualSliderLabels(tokens);
+      const lowLabel = document.createElement('span');
+      const highLabel = document.createElement('span');
+      labels.appendChild(lowLabel);
+      labels.appendChild(highLabel);
+      const thumbLow = makeDualSliderThumb(tokens, 'Minimum', min, max);
+      const thumbHigh = makeDualSliderThumb(tokens, 'Maximum', min, max);
+      wrap.appendChild(track);
+      wrap.appendChild(labels);
+      wrap.appendChild(thumbLow);
+      wrap.appendChild(thumbHigh);
+      return { wrap, track, fill, lowLabel, highLabel, thumbLow, thumbHigh };
+}
+
+function makeDualSliderLabels(tokens: ThemeTokens): HTMLDivElement {
+      const labels = document.createElement('div');
+      Object.assign(labels.style, {
+        position: 'absolute',
+        left: '0',
+        right: '0',
+        top: '0',
+        display: 'flex',
+        justifyContent: 'space-between',
+        font: fontString(tokens.font.size.small, tokens.font.family, tokens.font.weight.medium),
+        color: tokens.color.textMuted,
+      } as Partial<CSSStyleDeclaration>);
+      return labels;
+}
+
+function makeDualSliderThumb(tokens: ThemeTokens, label: string, min: number, max: number): HTMLDivElement {
+      const c = tokens.color;
+      const t = document.createElement('div');
+      t.tabIndex = 0;
+      t.setAttribute('role', 'slider');
+      t.setAttribute('aria-label', label);
+      t.setAttribute('aria-valuemin', String(min));
+      t.setAttribute('aria-valuemax', String(max));
+      Object.assign(t.style, {
+        position: 'absolute',
+        top: `${tokens.font.size.small + 6 + 1}px`,
+        width: '16px',
+        height: '16px',
+        marginLeft: '-8px',
+        borderRadius: '50%',
+        background: c.background,
+        border: `2px solid ${c.accent}`,
+        boxShadow: tokens.dark ? '0 1px 3px rgba(0,0,0,0.6)' : '0 1px 3px rgba(15,23,42,0.25)',
+        cursor: 'pointer',
+        touchAction: 'none',
+        outline: 'none',
+      } as Partial<CSSStyleDeclaration>);
+      t.addEventListener('focus', () => {
+        t.style.boxShadow = `0 0 0 3px ${withAlpha(c.accent, 0.3)}`;
+      });
+      t.addEventListener('blur', () => {
+        t.style.boxShadow = tokens.dark ? '0 1px 3px rgba(0,0,0,0.6)' : '0 1px 3px rgba(15,23,42,0.25)';
+      });
+      return t;
+}
 
 /**
  * Position a `fixed` popover under `anchor` in viewport coordinates.
