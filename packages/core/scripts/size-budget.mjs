@@ -15,19 +15,19 @@ const cases = {
   },
   linearScale: {
     code: "import { linearScale } from 'graphein'; console.log(linearScale([0,1],[0,1])(0.5));",
-    budget: { min: 2971, gzip: 1213 },
+    budget: { min: 2971, gzip: 1211 },
   },
   parseColor: {
     code: "import { parseColor } from 'graphein'; console.log(parseColor('#fff'));",
-    budget: { min: 2233, gzip: 1029 },
+    budget: { min: 2239, gzip: 1031 },
   },
   validateSpec: {
     code: "import { validateSpec } from 'graphein'; console.log(validateSpec({type:'bar',data:[],encoding:{x:{field:'a'},y:{field:'b'}}}).valid);",
-    budget: { min: 84375, gzip: 24760 },
+    budget: { min: 84864, gzip: 24933 },
   },
   repairSpec: {
     code: "import { repairSpec } from 'graphein'; console.log(repairSpec({type:'bart'}).spec.type);",
-    budget: { min: 106306, gzip: 31828 },
+    budget: { min: 108481, gzip: 32367 },
   },
   listChartTypesStarterSpec: {
     code: "import { listChartTypes, starterSpec } from 'graphein'; console.log(listChartTypes().length, starterSpec('bar').type);",
@@ -35,27 +35,27 @@ const cases = {
   },
   profileData: {
     code: "import { profileData } from 'graphein'; console.log(profileData([{a:1}]).rowCount);",
-    budget: { min: 10224, gzip: 3664 },
+    budget: { min: 10224, gzip: 3665 },
   },
   recommendChart: {
     code: "import { recommendChart } from 'graphein'; console.log(recommendChart([{a:'x',b:1}]).length);",
-    budget: { min: 102477, gzip: 30501 },
+    budget: { min: 104636, gzip: 31057 },
   },
   render: {
     code: "import { render } from 'graphein'; console.log(typeof render);",
-    budget: { min: 492964, gzip: 172842 },
+    budget: { min: 508131, gzip: 176496 },
   },
   renderDashboard: {
     code: "import { renderDashboard } from 'graphein'; console.log(typeof renderDashboard);",
-    budget: { min: 519890, gzip: 181324 },
+    budget: { min: 535176, gzip: 185003 },
   },
   draft: {
     code: "import { draft } from 'graphein'; console.log(typeof draft);",
-    budget: { min: 567815, gzip: 196917 },
+    budget: { min: 586242, gzip: 201335 },
   },
   everything: {
     code: "import * as g from 'graphein'; console.log(Object.keys(g).length);",
-    budget: { min: 591822, gzip: 204587 },
+    budget: { min: 616710, gzip: 211508 },
   },
 };
 

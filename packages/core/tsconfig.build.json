@@ -1,0 +1,12 @@
+{
+  "extends": "./tsconfig.json",
+  "exclude": [
+    "dist",
+    "node_modules",
+    "src/**/*.test.ts",
+    "src/test/**",
+    "src/runtime/contract/**",
+    "src/runtime/stress.*",
+    "src/runtime/dashboardStress.*"
+  ]
+}

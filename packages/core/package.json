@@ -56,7 +56,7 @@
   "scripts": {
     "sync:version": "node scripts/sync-version.mjs .",
     "build": "npm run sync:version && node scripts/build.mjs",
-    "dev": "tsup --watch",
+    "dev": "node scripts/build.mjs --watch",
     "test": "vitest run",
     "test:watch": "vitest",
     "test:coverage": "vitest run --coverage",
