@@ -46,7 +46,8 @@ interface BandPoints {
 function buildBands(model: CartesianModel, stacked: boolean): BandPoints[] {
   const readX = accessor(model.x.field);
   const readY = accessor(model.y.field ?? '');
-  const cumulative = new Map<string, number>();
+  const positiveTotals = new Map<string, number>();
+  const negativeTotals = new Map<string, number>();
   // Stacked bands must share x samples to stay aligned, so only the
   // independent (overlapping) mode is downsampled.
   const threshold = stacked ? Infinity : Math.max(2, Math.round(model.plot.width));
@@ -65,9 +66,10 @@ function buildBands(model: CartesianModel, stacked: boolean): BandPoints[] {
 
       if (stacked) {
         const key = toKey(xv);
-        const base = cumulative.get(key) ?? 0;
+        const totals = value >= 0 || missing ? positiveTotals : negativeTotals;
+        const base = totals.get(key) ?? 0;
         const top = base + (missing ? 0 : value);
-        cumulative.set(key, top);
+        totals.set(key, top);
         const y1 = missing ? NaN : model.y.pixel(top);
         points.push({
           x: px == null ? NaN : px,

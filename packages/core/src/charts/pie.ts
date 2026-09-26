@@ -369,17 +369,29 @@ export function drawPie(
 
   const measureLabel = pie.encoding.theta.title ?? pie.encoding.theta.field;
   const region = { x: area.x, y: area.y, width: area.width, height: area.height };
+  const sliceAt = (px: number, py: number): PieSlice | null => {
+    const dx = px - cx;
+    const dy = py - cy;
+    const r = Math.hypot(dx, dy);
+    if (r < innerRadius || r > outerRadius) return null;
+    let theta = Math.atan2(dx, -dy);
+    if (theta < 0) theta += TAU;
+    let lo = 0;
+    let hi = slices.length - 1;
+    while (lo <= hi) {
+      const mid = (lo + hi) >> 1;
+      const slice = slices[mid];
+      if (theta < slice.startAngle) hi = mid - 1;
+      else if (theta >= slice.endAngle) lo = mid + 1;
+      else return slice;
+    }
+    return null;
+  };
 
   return {
     region,
     hitTest: (px, py) => {
-      const dx = px - cx;
-      const dy = py - cy;
-      const r = Math.hypot(dx, dy);
-      if (r < innerRadius || r > outerRadius) return null;
-      let theta = Math.atan2(dx, -dy);
-      if (theta < 0) theta += TAU;
-      const slice = slices.find((s) => theta >= s.startAngle && theta < s.endAngle);
+      const slice = sliceAt(px, py);
       if (!slice) return null;
       const share = slice.value / total;
       return {
@@ -413,13 +425,7 @@ export function drawPie(
       };
     },
     pick: (px, py) => {
-      const dx = px - cx;
-      const dy = py - cy;
-      const r = Math.hypot(dx, dy);
-      if (r < innerRadius || r > outerRadius) return null;
-      let theta = Math.atan2(dx, -dy);
-      if (theta < 0) theta += TAU;
-      const slice = slices.find((s) => theta >= s.startAngle && theta < s.endAngle);
+      const slice = sliceAt(px, py);
       if (!slice) return null;
       return { kind: 'point', fields: [colorField], tuples: [[slice.category]] };
     },

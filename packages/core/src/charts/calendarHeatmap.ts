@@ -11,9 +11,10 @@ import type { Datum, Rect, Size } from '../types';
 import { accessor, extentOf, sumField, toDate, toNumber } from '../util/data';
 import type { InteractionModel } from '../interaction/types';
 import type { RenderContext } from './index';
-import { addOverlayText, CHROME_PAD, drawTitleBlock } from './chrome';
+import { addOverlayText, drawTitleBlock } from './chrome';
 import { rowAlpha } from './emphasis';
 import { drawCellBoundary } from './boundary';
+import { drawNoData } from './noData';
 
 const DAY_MS = 86_400_000;
 const GAP = 2;
@@ -38,6 +39,7 @@ export interface CalendarDayValue {
   date: Date;
   value: number;
   row?: Datum;
+  rawDate?: unknown;
   sourceRows?: number;
 }
 
@@ -48,6 +50,7 @@ export interface CalendarGridCell {
   weekday: number;
   value?: number;
   row?: Datum;
+  rawDate?: unknown;
   present: boolean;
 }
 
@@ -108,18 +111,6 @@ function drawRoundedCell(
   ctx.fill();
 }
 
-function noData(surface: Surface, tokens: ThemeTokens, content: Rect): void {
-  addOverlayText(surface, tokens, {
-    left: content.x,
-    top: content.y + Math.max(CHROME_PAD.top, content.height / 2 - tokens.font.size.small / 2),
-    width: content.width,
-    text: 'No data',
-    color: tokens.color.textMuted,
-    size: tokens.font.size.small,
-    align: 'center',
-  });
-}
-
 function normalizeDays(
   days: ReadonlyMap<string, number> | readonly CalendarDayValue[],
 ): CalendarDayValue[] {
@@ -131,6 +122,7 @@ function normalizeDays(
         date: startOfLocalDay(d.date),
         value: d.value,
         row: d.row,
+        rawDate: d.rawDate,
       }));
   }
   const out: CalendarDayValue[] = [];
@@ -165,7 +157,7 @@ export function buildCalendarGrid(
   const start = addDays(minDay, -minDay.getDay());
   const end = addDays(maxDay, 6 - maxDay.getDay());
   const weeks = Math.floor(diffDays(end, start) / 7) + 1;
-  const byValue = new Map(values.map((d) => [d.isoDate, { value: d.value, row: d.row }]));
+  const byValue = new Map(values.map((d) => [d.isoDate, { value: d.value, row: d.row, rawDate: d.rawDate }]));
   const cells: CalendarGridCell[] = [];
   const byIsoDate = new Map<string, CalendarGridCell>();
 
@@ -179,6 +171,7 @@ export function buildCalendarGrid(
       weekday: d.getDay(),
       value: dayValue?.value,
       row: dayValue?.row,
+      rawDate: dayValue?.rawDate,
       present: dayValue !== undefined,
     };
     cells.push(cell);
@@ -194,7 +187,8 @@ function collectDays(spec: CalendarHeatmapSpec): CalendarDayValue[] {
   const totals = new Map<string, { date: Date; rows: Datum[] }>();
 
   for (const row of spec.data ?? []) {
-    const date = toDate(readDate(row as Datum));
+    const rawDate = readDate(row as Datum);
+    const date = toDate(rawDate);
     const value = toNumber(readColor(row as Datum));
     if (!date || !Number.isFinite(value)) continue;
     const day = startOfLocalDay(date);
@@ -208,7 +202,7 @@ function collectDays(spec: CalendarHeatmapSpec): CalendarDayValue[] {
   for (const [isoDate, { date, rows }] of totals) {
     const value = sumField(rows, spec.encoding.color.field);
     if (Number.isFinite(value))
-      days.push({ isoDate, date, value, row: rows[0], sourceRows: rows.length });
+      days.push({ isoDate, date, value, row: rows[0], rawDate: readDate(rows[0] as Datum), sourceRows: rows.length });
   }
   return days;
 }
@@ -252,7 +246,7 @@ export function drawCalendarHeatmap(
   const grid = buildCalendarGrid(days);
 
   if (days.length === 0 || content.width <= 0 || content.height <= 0) {
-    noData(surface, tokens, content);
+    drawNoData(surface, tokens, content, 'No data', 'aggregate');
     return;
   }
 
@@ -286,7 +280,7 @@ export function drawCalendarHeatmap(
   const cellH = Math.floor(Math.max(1, Math.min(rawH, Math.max(weekdayMinH, rawW * MAX_ASPECT))));
 
   if (!Number.isFinite(cellW) || !Number.isFinite(cellH) || cellW <= 0 || cellH <= 0) {
-    noData(surface, tokens, content);
+    drawNoData(surface, tokens, content, 'No data', 'aggregate');
     return;
   }
 
@@ -310,7 +304,7 @@ export function drawCalendarHeatmap(
   const sketch = resolveSketch(spec);
   const pen = sketch ? new RoughPen(ctx, sketch) : null;
   const radius = Math.min(3, tokens.radius.sm, Math.min(cellW, cellH) / 3);
-  const laidOut = new Map<string, LaidOutCell>();
+  const byPosition = new Map<string, LaidOutCell>();
   surface.evidence?.data(
     days.reduce((n, d) => n + (d.sourceRows ?? 0), 0),
     'aggregate',
@@ -322,9 +316,10 @@ export function drawCalendarHeatmap(
     const y = gridRect.y + c.weekday * stepY;
     const fill =
       c.present && c.value !== undefined ? rgbaToCss(cscale.map(c.value)) : tokens.color.surface;
-    laidOut.set(c.isoDate, { ...c, x, y, w: cellW, h: cellH, fill });
+    const laidCell = { ...c, x, y, w: cellW, h: cellH, fill };
+    byPosition.set(`${c.week},${c.weekday}`, laidCell);
 
-    const alpha = c.present ? rowAlpha(emphasis, c.row ?? { [dateField]: c.isoDate }) : 1;
+    const alpha = c.present ? rowAlpha(emphasis, c.row ?? { [dateField]: c.rawDate ?? c.isoDate }) : 1;
     ctx.globalAlpha = alpha;
     if (pen) {
       pen.rect(x, y, cellW, cellH, {
@@ -423,9 +418,8 @@ export function drawCalendarHeatmap(
       py > y + cellH
     )
       return null;
-    const match = grid.cells.find((c) => c.week === week && c.weekday === weekday);
-    if (!match || !match.present) return null;
-    return laidOut.get(match.isoDate) ?? null;
+    const match = byPosition.get(`${week},${weekday}`);
+    return match?.present ? match : null;
   };
 
   return {
@@ -452,7 +446,7 @@ export function drawCalendarHeatmap(
     pick: (px, py) => {
       const c = hitCell(px, py);
       if (!c) return null;
-      return { kind: 'point', fields: [cal.encoding.date.field], tuples: [[c.isoDate]] };
+      return { kind: 'point', fields: [cal.encoding.date.field], tuples: [[c.rawDate ?? c.isoDate]] };
     },
   };
 }

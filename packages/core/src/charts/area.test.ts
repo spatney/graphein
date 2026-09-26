@@ -136,6 +136,25 @@ describe('drawArea', () => {
     expect(methodCalls('fill')).toBeGreaterThanOrEqual(2);
   });
 
+  it('stacks positive and negative area values from separate baselines', () => {
+    const { surface, arcs } = makeSurface();
+    const s = spec({
+      data: [
+        { month: 'A', value: -5, region: 'Neg' },
+        { month: 'A', value: 10, region: 'Pos' },
+      ],
+      encoding: { x: { field: 'month' }, y: { field: 'value' }, series: { field: 'region' } },
+      stack: true,
+    });
+    const model = modelFor(s);
+    const expectedY = model.y.pixel(10);
+    model.emphasis = { dim: 0.25, match: (row) => row.region === 'Pos' };
+
+    drawArea(surface, model);
+
+    expect(arcs().some((arc) => arc.alpha === 1 && Math.abs(arc.y - expectedY) < 0.001)).toBe(true);
+  });
+
   it('honors series emphasis alpha', () => {
     const { surface, alphas } = makeSurface();
     const model = modelFor(spec());

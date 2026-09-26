@@ -164,4 +164,43 @@ describe('drawTreemap — smoke', () => {
     expect(alphas()).toContain(0.25);
     expect(alphas().filter((a) => a === 1).length).toBeGreaterThan(0);
   });
+
+  it('marks missing quantitative color values as no data in tooltips', () => {
+    const { ctx } = fakeContext();
+    const surface = {
+      marks: { ctx },
+      overlay: document.createElement('div'),
+      width: 600,
+      height: 400,
+    } as unknown as Surface;
+    const model = drawTreemap(
+      surface,
+      treemapSpec({
+        data: [
+          { category: 'Known', value: 10, score: 5 },
+          { category: 'Missing', value: 10, score: null },
+        ],
+        encoding: {
+          category: { field: 'category' },
+          value: { field: 'value' },
+          color: { field: 'score', type: 'quantitative' },
+        },
+        labels: false,
+      }),
+      resolveTheme('light'),
+      { width: 600, height: 400 },
+    )!;
+
+    let missing;
+    for (let x = model.region.x; x <= model.region.x + model.region.width && !missing; x += 10) {
+      for (let y = model.region.y; y <= model.region.y + model.region.height; y += 10) {
+        const hover = model.hitTest(x, y);
+        if (hover?.content.title === 'Missing') {
+          missing = hover;
+          break;
+        }
+      }
+    }
+    expect(missing?.content.rows).toContainEqual(expect.objectContaining({ label: 'score', value: 'no data' }));
+  });
 });

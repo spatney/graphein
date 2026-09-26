@@ -261,6 +261,22 @@ describe('drawCombo — smoke', () => {
     expect(text).toContain('units'); // right legend
   });
 
+  it('combines hover rows from every layer', () => {
+    const { ctx } = fakeContext();
+    const surface = {
+      marks: { ctx },
+      overlay: document.createElement('div'),
+      width: 600,
+      height: 400,
+    } as unknown as Surface;
+    const result = drawCombo(surface, comboSpec(), resolveTheme('light'), { width: 600, height: 400 })!;
+    const hover = result.hitTest(result.region.x + result.region.width / 2, result.region.y + result.region.height / 2);
+    const labels = hover?.content.rows.map((row) => row.label) ?? [];
+
+    expect(labels).toContain('revenue');
+    expect(labels).toContain('units');
+  });
+
   it('budgets crowded x and dual-axis labels in compact charts', () => {
     const { ctx } = fakeContext();
     const report = renderToContext({

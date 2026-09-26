@@ -36,6 +36,11 @@ describe('matchesValue', () => {
     expect(matchesValue(rows[1], value)).toBe(false);
   });
 
+  it('matches Date rows against ISO date point selections', () => {
+    const value: SelectionValue = { kind: 'point', fields: ['date'], tuples: [['2024-06-03']] };
+    expect(matchesValue({ date: new Date(2024, 5, 3) }, value)).toBe(true);
+  });
+
   it('matches set selections by membership', () => {
     const value: SelectionValue = { kind: 'set', field: 'region', values: ['West'] };
     expect(matchesValue(rows[2], value)).toBe(true);

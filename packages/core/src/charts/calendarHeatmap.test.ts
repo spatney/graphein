@@ -139,6 +139,25 @@ describe('drawCalendarHeatmap — smoke', () => {
     expect(model!.pick?.(x, y)).toEqual({ kind: 'point', fields: ['date'], tuples: [['2024-06-03']] });
   });
 
+  it('publishes raw Date objects for Date-backed day cells', () => {
+    const { ctx } = fakeContext();
+    const surface = {
+      marks: { ctx },
+      overlay: document.createElement('div'),
+      width: 600,
+      height: 400,
+    } as unknown as Surface;
+    const rawDate = new Date(2024, 5, 3);
+    const spec = calSpec({ data: [{ date: rawDate, value: 1 }] });
+    const model = drawCalendarHeatmap(surface, spec, resolveTheme('light'), { width: 600, height: 400 })!;
+    const gap = 2;
+    const cell = (model.region.height - 6 * gap) / 7;
+    const x = model.region.x + cell / 2;
+    const y = model.region.y + rawDate.getDay() * (cell + gap) + cell / 2;
+
+    expect(model.pick?.(x, y)).toEqual({ kind: 'point', fields: ['date'], tuples: [[rawDate]] });
+  });
+
   it('dims non-matching day cells under emphasis', () => {
     const { ctx, alphas } = fakeContext();
     const surface = {

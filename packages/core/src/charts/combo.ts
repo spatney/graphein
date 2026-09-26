@@ -179,8 +179,36 @@ export function drawCombo(
   }
   drawRightAxisLabels(surface, model);
 
-  // Hover/selection from the primary layer (shared-x crosshair).
-  return buildCartesianInteraction(model.layers[0]?.model ?? model.base) ?? undefined;
+  const interactions = model.layers
+    .map((layer) => buildCartesianInteraction(layer.model))
+    .filter((interaction): interaction is InteractionModel => interaction != null);
+  if (interactions.length === 0) return undefined;
+  return {
+    region: model.plot,
+    hitTest: (px, py) => {
+      const hits = interactions.map((interaction) => interaction.hitTest(px, py)).filter((hit) => hit != null);
+      if (hits.length === 0) return null;
+      const first = hits[0]!;
+      return {
+        ...first,
+        content: {
+          title: first.content.title,
+          rows: hits.flatMap((hit) => hit!.content.rows),
+        },
+        draw: (ctx) => {
+          for (const hit of hits) hit!.draw?.(ctx);
+        },
+      };
+    },
+    pick: (px, py) => {
+      for (const interaction of interactions) {
+        const pick = interaction.pick?.(px, py);
+        if (pick) return pick;
+      }
+      return null;
+    },
+    legendHits: interactions.flatMap((interaction) => interaction.legendHits ?? []),
+  };
 }
 
 function renderLayer(surface: Surface, lm: ComboLayerModel): void {

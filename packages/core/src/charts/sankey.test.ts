@@ -6,6 +6,7 @@ import { resolveTheme } from '../theme';
 import type { Rect } from '../types';
 import type { Surface } from '../render/surface';
 import { boxesOverlap, LabelLedger } from '../render/labelLedger';
+import { renderToContext } from '../runtime/headless';
 import { buildSankeyLayout, drawSankey } from './sankey';
 
 beforeAll(() => {
@@ -148,6 +149,21 @@ describe('drawSankey — smoke', () => {
     expect(surface.overlay.textContent ?? '').toContain('A');
     expect(model).toBeTruthy();
     expect(model!.hitTest(26, 200)?.content.title).toBe('A');
+    expect(model!.pick?.(26, 200)).toEqual({ kind: 'point', fields: ['source'], tuples: [['A']] });
+  });
+
+  it('reports feedback cycle links as omitted rows', () => {
+    const { ctx } = fakeContext();
+    const report = renderToContext(
+      { marks: ctx, width: 640, height: 400 },
+      sankeySpec([
+        { source: 'A', target: 'B', value: 10 },
+        { source: 'B', target: 'C', value: 5 },
+        { source: 'C', target: 'B', value: 1 },
+      ]),
+    );
+
+    expect(report.evidence.data.omittedRows).toBeGreaterThan(0);
   });
 
   it('places outer-column labels outward into asymmetric gutters', () => {

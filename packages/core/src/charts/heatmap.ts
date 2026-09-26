@@ -9,12 +9,13 @@ import { resolveSketch } from '../spec/sketch';
 import type { ChartSpec, HeatmapSpec } from '../spec/types';
 import type { Datum, Rect, Size } from '../types';
 import type { ThemeTokens } from '../theme';
-import { accessor, toKey, toNumber, uniqueStrings } from '../util/data';
+import { accessor, toKey, toNumber, uniqueValues } from '../util/data';
 import type { InteractionModel } from '../interaction/types';
 import type { RenderContext } from './index';
 import { rowAlpha } from './emphasis';
 import { addOverlayText, CHROME_PAD, drawTitleBlock } from './chrome';
 import { drawCellBoundary } from './boundary';
+import { drawNoData } from './noData';
 
 const MIN_GRID_SIZE = 8;
 /** Above this cell count, sketch mode keeps clean cells (rough fills get too dense/slow). */
@@ -28,8 +29,18 @@ function finite(value: number): boolean {
   return Number.isFinite(value);
 }
 
-function categoryKey(value: unknown): string {
-  return value instanceof Date ? String(value) : toKey(value);
+interface CategoryValue {
+  key: string;
+  label: string;
+  raw: unknown;
+}
+
+function categoryValues(rows: readonly Datum[], field: string, format?: string): CategoryValue[] {
+  return uniqueValues(rows, field).map((raw) => ({
+    key: toKey(raw),
+    label: raw == null ? '' : formatValue(raw, format),
+    raw,
+  }));
 }
 
 function measureMax(labels: readonly string[], font: string): number {
@@ -166,8 +177,8 @@ export function drawHeatmap(
   const content = drawTitleBlock(surface, tokens, size, heatmap.title);
   const rows = heatmap.data ?? [];
   const { x, y, color } = heatmap.encoding;
-  const xCats = uniqueStrings(rows, x.field);
-  const yCats = uniqueStrings(rows, y.field);
+  const xCats = categoryValues(rows, x.field, x.format);
+  const yCats = categoryValues(rows, y.field, y.format);
   const colorDomain = heatmapColorDomain(rows, color.field);
 
   if (
@@ -176,12 +187,14 @@ export function drawHeatmap(
     !colorDomain ||
     content.width <= 0 ||
     content.height <= 0
-  )
+  ) {
+    drawNoData(surface, tokens, content);
     return;
+  }
 
   const labelSize = tokens.font.size.small;
   const labelFont = fontString(labelSize, tokens.font.family, tokens.font.weight.normal);
-  const yLabelWidth = measureMax(yCats, labelFont);
+  const yLabelWidth = measureMax(yCats.map((cat) => cat.label), labelFont);
   const leftGutter = Math.ceil(
     clamp(yLabelWidth + tokens.spacing.sm, 28, Math.min(110, content.width * 0.32)),
   );
@@ -201,13 +214,13 @@ export function drawHeatmap(
   if (grid.width < MIN_GRID_SIZE || grid.height < MIN_GRID_SIZE) return;
 
   const xScale = bandScale({
-    domain: xCats,
+    domain: xCats.map((cat) => cat.key),
     range: [grid.x, grid.x + grid.width],
     paddingInner: 0.06,
     paddingOuter: 0.02,
   });
   const yScale = bandScale({
-    domain: yCats,
+    domain: yCats.map((cat) => cat.key),
     range: [grid.y, grid.y + grid.height],
     paddingInner: 0.06,
     paddingOuter: 0.02,
@@ -219,7 +232,7 @@ export function drawHeatmap(
   const readColor = accessor(color.field);
   const ctx = surface.marks.ctx;
   const cellRadius = Math.min(2, tokens.radius.sm);
-  const cellValue = new Map<string, number>();
+  const cellValue = new Map<string, { value: number; xRaw: unknown; yRaw: unknown; fill: string }>();
   const sketch = resolveSketch(spec);
   const pen =
     sketch && xCats.length * yCats.length <= MAX_ROUGH_CELLS ? new RoughPen(ctx, sketch) : null;
@@ -234,14 +247,16 @@ export function drawHeatmap(
     const value = toNumber(readColor(row));
     if (!finite(value)) continue;
 
-    const xk = categoryKey(readX(row));
-    const yk = categoryKey(readY(row));
+    const rawX = readX(row);
+    const rawY = readY(row);
+    const xk = toKey(rawX);
+    const yk = toKey(rawY);
     const sx = xScale.map(xk);
     const sy = yScale.map(yk);
     if (sx === undefined || sy === undefined) continue;
 
-    cellValue.set(`${xk}\u0000${yk}`, value);
     const fill = rgbaToCss(cscale.map(value));
+    cellValue.set(`${xk}\u0000${yk}`, { value, xRaw: rawX, yRaw: rawY, fill });
     const alpha = rowAlpha(emphasis, row);
     represented++;
     ctx.globalAlpha = alpha;
@@ -302,7 +317,7 @@ export function drawHeatmap(
   const yLabelMinGap = labelSize * 1.35;
   let lastYLabelMid = -Infinity;
   for (const cat of yCats) {
-    const sy = yScale.map(cat);
+    const sy = yScale.map(cat.key);
     if (sy === undefined) continue;
     const mid = sy + yScale.bandwidth / 2;
     if (mid - lastYLabelMid < yLabelMinGap) {
@@ -310,18 +325,18 @@ export function drawHeatmap(
         role: 'axis-label',
         reason: 'collision',
         required: true,
-        example: cat,
+        example: cat.label,
         axis: 'y',
         path: '/encoding/y',
       });
       continue;
     }
-    if (!readableWithin(cat, yLabelBudget, labelFont)) {
+    if (!readableWithin(cat.label, yLabelBudget, labelFont)) {
       surface.labels?.omit({
         role: 'axis-label',
         reason: 'unreadable',
         required: true,
-        example: cat,
+        example: cat.label,
         axis: 'y',
         path: '/encoding/y',
       });
@@ -331,7 +346,7 @@ export function drawHeatmap(
       left: content.x,
       top: mid,
       width: yLabelBudget,
-      text: cat,
+      text: cat.label,
       color: tokens.color.textMuted,
       size: labelSize,
       align: 'right',
@@ -344,7 +359,7 @@ export function drawHeatmap(
     lastYLabelMid = mid;
   }
 
-  const widestX = measureMax(xCats, labelFont);
+  const widestX = measureMax(xCats.map((cat) => cat.label), labelFont);
   const every = Math.max(1, Math.ceil((widestX + tokens.spacing.md) / Math.max(1, xScale.step)));
   const xLabelTop = grid.y + grid.height + 6;
   xCats.forEach((cat, index) => {
@@ -353,21 +368,21 @@ export function drawHeatmap(
         role: 'axis-label',
         reason: 'collision',
         required: true,
-        example: cat,
+        example: cat.label,
         axis: 'x',
         path: '/encoding/x',
       });
       return;
     }
-    const sx = xScale.map(cat);
+    const sx = xScale.map(cat.key);
     if (sx === undefined) return;
     const maxWidth = Math.max(0, Math.min(xScale.step - tokens.spacing.xs, size.width - 4));
-    if (!readableWithin(cat, maxWidth, labelFont)) {
+    if (!readableWithin(cat.label, maxWidth, labelFont)) {
       surface.labels?.omit({
         role: 'axis-label',
         reason: 'unreadable',
         required: true,
-        example: cat,
+        example: cat.label,
         axis: 'x',
         path: '/encoding/x',
       });
@@ -376,7 +391,7 @@ export function drawHeatmap(
     addOverlayText(surface, tokens, {
       left: sx + xScale.bandwidth / 2,
       top: xLabelTop,
-      text: cat,
+      text: cat.label,
       color: tokens.color.textMuted,
       size: labelSize,
       transform: 'translateX(-50%)',
@@ -406,45 +421,51 @@ export function drawHeatmap(
 
   const bw = xScale.bandwidth;
   const bh = yScale.bandwidth;
-  const xPos = xCats
-    .map((cat) => ({ cat, s: xScale.map(cat) }))
-    .filter((p) => p.s !== undefined) as { cat: string; s: number }[];
-  const yPos = yCats
-    .map((cat) => ({ cat, s: yScale.map(cat) }))
-    .filter((p) => p.s !== undefined) as { cat: string; s: number }[];
   const colorLabel = color.title ?? color.field;
+  const hitCell = (px: number, py: number) => {
+    if (px < grid.x || px > grid.x + grid.width || py < grid.y || py > grid.y + grid.height)
+      return null;
+    const xi = Math.floor((px - grid.x) / xScale.step);
+    const yi = Math.floor((py - grid.y) / yScale.step);
+    const xc = xCats[xi];
+    const yc = yCats[yi];
+    if (!xc || !yc) return null;
+    const sx = xScale.map(xc.key);
+    const sy = yScale.map(yc.key);
+    if (sx === undefined || sy === undefined || px > sx + bw || py > sy + bh) return null;
+    const cell = cellValue.get(`${xc.key}\u0000${yc.key}`);
+    return cell ? { xc, yc, sx, sy, cell } : null;
+  };
 
   return {
     region: grid,
     hitTest: (px, py) => {
-      const xc = xPos.find((p) => px >= p.s && px <= p.s + bw);
-      const yc = yPos.find((p) => py >= p.s && py <= p.s + bh);
-      if (!xc || !yc) return null;
-      const value = cellValue.get(`${xc.cat}\u0000${yc.cat}`);
-      if (value === undefined) return null;
+      const hit = hitCell(px, py);
+      if (!hit) return null;
+      const { xc, yc, sx, sy, cell } = hit;
       return {
-        key: `${xc.cat}\u0000${yc.cat}`,
-        anchorX: xc.s + bw / 2,
-        anchorY: yc.s + bh / 2,
+        key: `${xc.key}\u0000${yc.key}`,
+        anchorX: sx + bw / 2,
+        anchorY: sy + bh / 2,
         content: {
-          title: `${xc.cat} · ${yc.cat}`,
+          title: `${xc.label} · ${yc.label}`,
           rows: [
             {
-              swatch: rgbaToCss(cscale.map(value)),
+              swatch: cell.fill,
               label: colorLabel,
-              value: formatValue(value, color.format),
+              value: formatValue(cell.value, color.format),
             },
           ],
         },
         draw: (ictx) => {
           ictx.save();
           ictx.beginPath();
-          roundedRect(ictx, xc.s, yc.s, bw, bh, cellRadius);
+          roundedRect(ictx, sx, sy, bw, bh, cellRadius);
           ictx.lineWidth = 3;
           ictx.strokeStyle = tokens.color.background;
           ictx.stroke();
           ictx.beginPath();
-          roundedRect(ictx, xc.s, yc.s, bw, bh, cellRadius);
+          roundedRect(ictx, sx, sy, bw, bh, cellRadius);
           ictx.lineWidth = 1.5;
           ictx.strokeStyle = tokens.color.text;
           ictx.stroke();
@@ -453,11 +474,9 @@ export function drawHeatmap(
       };
     },
     pick: (px, py) => {
-      const xc = xPos.find((p) => px >= p.s && px <= p.s + bw);
-      const yc = yPos.find((p) => py >= p.s && py <= p.s + bh);
-      if (!xc || !yc) return null;
-      if (cellValue.get(`${xc.cat}\u0000${yc.cat}`) === undefined) return null;
-      return { kind: 'point', fields: [x.field, y.field], tuples: [[xc.cat, yc.cat]] };
+      const hit = hitCell(px, py);
+      if (!hit) return null;
+      return { kind: 'point', fields: [x.field, y.field], tuples: [[hit.cell.xRaw, hit.cell.yRaw]] };
     },
   };
 }

@@ -110,6 +110,20 @@ describe('drawHeatmap — smoke', () => {
     expect(missingHit).toBeNull();
   });
 
+  it('publishes raw Date category values from picks', () => {
+    const { ctx } = fakeContext();
+    const surface = makeSurface(ctx);
+    const rawDate = new Date(2024, 0, 1);
+    const model = drawHeatmap(
+      surface,
+      heatmapSpec({ data: [{ x: rawDate, y: 'A', v: 2 }] }),
+      resolveTheme('light'),
+      { width: 640, height: 400 },
+    )!;
+    const pick = model.pick?.(model.region.x + model.region.width / 2, model.region.y + model.region.height / 2);
+    expect(pick).toEqual({ kind: 'point', fields: ['x', 'y'], tuples: [[rawDate, 'A']] });
+  });
+
   it('omits unreadable row and column labels in dense heatmaps', () => {
     const crowded = Array.from({ length: 44 }, (_, i) => ({
       x: `Enterprise Customer Success Operations — Western Region Division ${i}`,

@@ -11,7 +11,8 @@ import type { Datum, Rect, Size } from '../types';
 import { accessor } from '../util/data';
 import type { InteractionModel, TooltipRow } from '../interaction/types';
 import type { RenderContext } from './index';
-import { addOverlayText, CHROME_PAD, drawTitleBlock } from './chrome';
+import { addOverlayText, drawTitleBlock } from './chrome';
+import { drawNoData } from './noData';
 
 function clamp(value: number, min: number, max: number): number {
   return Math.max(min, Math.min(max, value));
@@ -88,18 +89,14 @@ export function drawBullet(
   const finiteRanges = (bullet.ranges ?? []).filter((r) => Number.isFinite(r)).sort((a, b) => a - b);
   const min = bullet.min ?? 0;
   const derivedMax = Math.max(value ?? Number.NEGATIVE_INFINITY, target ?? Number.NEGATIVE_INFINITY, ...finiteRanges);
-  const max = bullet.max ?? derivedMax;
+  let max = bullet.max ?? derivedMax;
+  if (value != null && Number.isFinite(min) && Number.isFinite(max) && max <= min) {
+    const span = Math.max(1, Math.abs(value - min));
+    max = min + span;
+  }
 
   if (value == null || !Number.isFinite(min) || !Number.isFinite(max) || max <= min || content.width <= 0 || content.height <= 0) {
-    addOverlayText(surface, tokens, {
-      left: content.x,
-      top: content.y + Math.max(CHROME_PAD.top, content.height / 2 - tokens.font.size.small / 2),
-      width: content.width,
-      text: 'No value',
-      color: tokens.color.textMuted,
-      size: tokens.font.size.small,
-      align: 'center',
-    });
+    drawNoData(surface, tokens, content, 'No value', typeof bullet.value === 'number' ? 'literal' : 'aggregate');
     return;
   }
 
