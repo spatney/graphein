@@ -111,6 +111,13 @@ describe('debug view (DOM)', () => {
     chart.destroy();
   });
 
+  it('reports the underlying chart even when preview is not shown', () => {
+    const el = mount();
+    const chart = render(el, barSpec({ debug: { sections: ['spec'] } }));
+    expect(chart.report().markCount).toBeGreaterThan(0);
+    chart.destroy();
+  });
+
   it('caps the data table with the rows option', () => {
     const el = mount();
     const chart = render(el, barSpec({ debug: { sections: ['data'], rows: 2 } }));
@@ -171,13 +178,12 @@ describe('debug view (headless)', () => {
 
   it('does not throw for a value chart in debug mode', () => {
     const ctx = fakeContext();
-    expect(() =>
-      renderToContext({ marks: ctx, width: 300, height: 200 }, {
+    const report = renderToContext({ marks: ctx, width: 300, height: 200 }, {
         type: 'kpi',
         value: { field: 'value', aggregate: 'sum' },
         data: [{ value: 42 }],
         debug: true,
-      } as never),
-    ).not.toThrow();
+      } as never);
+    expect(report.markCount).toBeGreaterThan(0);
   });
 });

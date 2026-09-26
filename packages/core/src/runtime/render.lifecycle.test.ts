@@ -334,4 +334,99 @@ describe('render lifecycle', () => {
     expect(listener).toHaveBeenCalledTimes(1);
     expect(c.children).toHaveLength(0);
   });
+
+  it('makes public mutators no-ops after destroy while keeping the last report', () => {
+    const c = mount();
+    const chart = render(c, barSpec({ highlight: { param: 'region' } }));
+    const before = chart.report();
+    chart.destroy();
+
+    chart.update(barSpec({ data: [{ category: 'Zombie', value: 10 }] }));
+    chart.resize();
+    chart.setSelection('region', { kind: 'set', field: 'region', values: ['East'] });
+    chart.clearSelection('region');
+    chart.destroy();
+
+    expect(chart.report()).toEqual(before);
+    expect(chart.spec).toEqual(barSpec({ highlight: { param: 'region' } }));
+    expect(c.children).toHaveLength(0);
+  });
+
+  it('invalidates transformed data on explicit update even when references are reused', () => {
+    const data = [
+      { category: 'A', value: 1 },
+      { category: 'B', value: 2 },
+    ];
+    const spec = barSpec({
+      data,
+      transform: [{ filter: { field: 'value', gt: 1 } }],
+    });
+    const chart = render(mount(), spec);
+    expect(chart.report().markCount).toBe(1);
+
+    data[0].value = 3;
+    chart.update(spec);
+
+    expect(chart.report().markCount).toBe(2);
+    chart.destroy();
+  });
+
+  it('redraws when devicePixelRatio changes without a CSS resize', () => {
+    const previousDpr = globalThis.devicePixelRatio;
+    const previousMatchMedia = globalThis.matchMedia;
+    let listener: (() => void) | undefined;
+    const remove = vi.fn();
+    globalThis.devicePixelRatio = 1;
+    globalThis.matchMedia = vi.fn(() => ({
+      matches: true,
+      media: '(resolution: 1dppx)',
+      onchange: null,
+      addEventListener: (_event: string, cb: () => void) => { listener = cb; },
+      removeEventListener: remove,
+      addListener: (cb: () => void) => { listener = cb; },
+      removeListener: remove,
+      dispatchEvent: () => false,
+    } as MediaQueryList));
+
+    try {
+      const chart = render(mount(400, 240), { ...barSpec(), dimensions: undefined });
+      expect(chart.surface.dpr).toBe(1);
+      globalThis.devicePixelRatio = 2;
+      listener?.();
+      expect(chart.surface.dpr).toBe(2);
+      chart.destroy();
+      expect(remove).toHaveBeenCalled();
+    } finally {
+      if (previousDpr === undefined) delete globalThis.devicePixelRatio;
+      else globalThis.devicePixelRatio = previousDpr;
+      globalThis.matchMedia = previousMatchMedia;
+    }
+  });
+
+  it('coalesces async selection redraws and flushes pending work on report reads', async () => {
+    const renderer = cartesianRenderers.bar;
+    const calls = vi.fn(renderer);
+    cartesianRenderers.bar = calls;
+    const chart = render(mount(), barSpec({
+      data: [
+        { category: 'A', value: 1, region: 'West' },
+        { category: 'B', value: 2, region: 'East' },
+      ],
+      filter: [{ param: 'region' }],
+    }));
+    try {
+      calls.mockClear();
+      chart.setSelection('region', { kind: 'set', field: 'region', values: ['West'] });
+      chart.setSelection('region', { kind: 'set', field: 'region', values: ['East'] });
+      await Promise.resolve();
+      expect(calls).toHaveBeenCalledTimes(1);
+
+      chart.setSelection('region', { kind: 'set', field: 'region', values: ['West'] });
+      expect(chart.report().markCount).toBe(1);
+      expect(calls).toHaveBeenCalledTimes(2);
+    } finally {
+      cartesianRenderers.bar = renderer;
+      chart.destroy();
+    }
+  });
 });

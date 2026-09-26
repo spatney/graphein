@@ -67,6 +67,16 @@ describe('spec serialization', () => {
     expect(stripped).toMatchObject({ type: 'bar', title: 'T', encoding: { x: { field: 'category' } } });
   });
 
+  it('strips nested data from dashboard child specs', () => {
+    const stripped = stripData({
+      type: 'dashboard',
+      data: [{ secret: 'top-level' }],
+      views: [{ id: 'v', spec: { ...barSpec(), data: [{ secret: 'view-row' }] } }],
+    });
+    expect(JSON.stringify(stripped)).not.toContain('top-level');
+    expect(JSON.stringify(stripped)).not.toContain('view-row');
+  });
+
   it('serializes config without data', () => {
     const json = JSON.parse(serializeSpec(barSpec()));
     expect(json.data).toBeUndefined();
@@ -192,6 +202,7 @@ describe('inspect: dashboards', () => {
     const published = JSON.parse(droot.getAttribute(SPEC_ATTR)!);
     expect(published.type).toBe('dashboard');
     expect('data' in published).toBe(false);
+    expect(JSON.stringify(published)).not.toContain('West');
 
     // Every mounted view chart publishes its own data-less spec.
     const viewRoots = c.querySelectorAll(`.graphein-root[${SPEC_ATTR}]`);
@@ -221,6 +232,34 @@ describe('inspect: dashboards', () => {
     // Data merged back in, so the views still render their marks.
     const bar = d.views.find((v) => v.report().type === 'bar')!;
     expect(bar.report().markCount).toBeGreaterThan(0);
+    d.destroy();
+  });
+
+  it('preserves child view data across root inspector edits', async () => {
+    const c = mountDash();
+    const d = renderDashboard(c, dashboard({
+      data: [],
+      views: [
+        {
+          id: 'private',
+          spec: {
+            type: 'bar',
+            data: [{ month: 'Private', sales: 99 }],
+            encoding: { x: { field: 'month' }, y: { field: 'sales' } },
+          },
+        },
+      ],
+    }));
+    const droot = c.querySelector('.graphein-dashboard')!;
+    expect(droot.getAttribute(SPEC_ATTR)).not.toContain('Private');
+
+    const edited = JSON.parse(droot.getAttribute(SPEC_ATTR)!);
+    edited.title = 'Edited';
+    droot.setAttribute(SPEC_ATTR, JSON.stringify(edited));
+    await flush();
+
+    expect(d.spec.title).toBe('Edited');
+    expect(d.views[0].report().markCount).toBe(1);
     d.destroy();
   });
 });

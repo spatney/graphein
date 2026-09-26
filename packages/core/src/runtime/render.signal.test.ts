@@ -81,6 +81,7 @@ describe('RenderContext.signal', () => {
       expect(signals.filter((signal) => !signal.aborted)).toHaveLength(1);
 
       chart.setSelection('g', { kind: 'set', field: 'group', values: ['A'] });
+      chart.report();
       expect(signals).toHaveLength(4);
       expect(signals[2]).toMatchObject({ aborted: true, reason: 'redraw' });
       expect(signals[3].aborted).toBe(false);
