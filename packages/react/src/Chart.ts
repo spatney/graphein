@@ -1,12 +1,18 @@
-import { createElement, type CSSProperties, type ReactElement } from 'react';
+import {
+  createElement,
+  forwardRef,
+  useCallback,
+  type CSSProperties,
+  type HTMLAttributes,
+  type MutableRefObject,
+  type ReactElement,
+} from 'react';
 import type { ChartSpec } from 'graphein';
 import { useChart, type UseChartOptions } from './useChart';
 
-export interface ChartProps extends UseChartOptions {
+export interface ChartProps extends UseChartOptions, Omit<HTMLAttributes<HTMLDivElement>, 'children'> {
   /** The Graphein chart spec to render. */
   spec: ChartSpec;
-  className?: string;
-  style?: CSSProperties;
 }
 
 const FILL: CSSProperties = { width: '100%', height: '100%' };
@@ -24,11 +30,24 @@ const FILL: CSSProperties = { width: '100%', height: '100%' };
  * </div>
  * ```
  */
-export function Chart({ spec, className, style, ...options }: ChartProps): ReactElement {
-  const ref = useChart<HTMLDivElement>(spec, options);
+export const Chart = forwardRef<HTMLDivElement, ChartProps>(function Chart({
+  spec,
+  onReady,
+  store,
+  onSelectionChange,
+  inspect,
+  style,
+  ...divProps
+}, forwardedRef): ReactElement {
+  const ref = useChart<HTMLDivElement>(spec, { onReady, store, onSelectionChange, inspect });
+  const attachRef = useCallback((node: HTMLDivElement | null) => {
+    ref.current = node;
+    if (typeof forwardedRef === 'function') forwardedRef(node);
+    else if (forwardedRef) (forwardedRef as MutableRefObject<HTMLDivElement | null>).current = node;
+  }, [forwardedRef, ref]);
   return createElement('div', {
-    ref,
-    className,
+    ...divProps,
+    ref: attachRef,
     style: style ? { ...FILL, ...style } : FILL,
   });
-}
+});

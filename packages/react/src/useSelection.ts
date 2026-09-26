@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useSyncExternalStore } from 'react';
 import type { SelectionStore, SelectionValue } from 'graphein';
 
 /** Anything that exposes a selection bus: a store, or a chart/dashboard instance. */
@@ -36,19 +36,16 @@ export function useSelection(
   name: string,
 ): [SelectionValue | null, (value: SelectionValue | null) => void] {
   const store = resolveStore(source);
-  const [value, setValue] = useState<SelectionValue | null>(() => store?.get(name) ?? null);
 
-  useEffect(() => {
-    if (!store) {
-      setValue(null);
-      return;
-    }
-    setValue(store.get(name) ?? null);
-    const unsubscribe = store.subscribe((changed, next) => {
-      if (changed === name) setValue(next);
+  const subscribe = useCallback((notify: () => void) => {
+    if (!store) return () => {};
+    return store.subscribe((changed) => {
+      if (changed === name) notify();
     });
-    return unsubscribe;
   }, [store, name]);
+
+  const getSnapshot = useCallback(() => store?.get(name) ?? null, [store, name]);
+  const value = useSyncExternalStore(subscribe, getSnapshot, getSnapshot);
 
   const set = useCallback(
     (next: SelectionValue | null) => {
