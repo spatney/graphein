@@ -14,7 +14,14 @@ import { validateAnnotations, validateFacet, validateInsights, validateTrendline
 import { validateSpecChrome } from './chrome';
 import { fieldRepair, isObject, REQUIRED_CHANNELS, type Reporter, type ValidationError, type ValidationResult } from './common';
 
-/** Validate a chart spec, returning friendly, path-pointed errors and warnings. */
+/**
+ * Validate a chart spec, returning friendly, path-pointed errors and warnings.
+ * Designed so an agent can read the messages and fix its spec without guessing.
+ *
+ * Validation is defensive: malformed JSON-like input reports a validation error
+ * instead of throwing, and advisory lint/data-quality findings never block
+ * rendering.
+ */
 function validateSpecInner(spec: unknown): ValidationResult {
   const errors: ValidationError[] = [];
   const warnings: ValidationError[] = [];
@@ -31,6 +38,9 @@ function validateSpecInner(spec: unknown): ValidationResult {
   validateThemePalette(spec.theme, warn);
   validateData(type, spec.data, err, warn);
 
+  // Validate declarative transforms, then treat the columns they produce as
+  // available downstream so an encoding referencing a transform output (e.g. an
+  // aggregate's `as`) doesn't warn "field not found in data".
   const knownFields = validateTransformsAndFields(spec, err, warn);
   const checkField = makeFieldChecker(knownFields, err, warn);
   const checkValueRef = (path: string, ref: unknown, label: string, required: boolean) => validateValueRef(path, ref, label, required, checkField, err);
@@ -96,6 +106,7 @@ function makeFieldChecker(knownFields: Set<string> | null, err: Reporter, warn: 
   };
 }
 
+/** Validate every present encoding channel, then ensure required channels exist. */
 function validateEncoding(type: ChartType, encoding: unknown, checkField: (path: string, field: unknown) => void, err: Reporter, warn: Reporter): void {
   if (isObject(encoding)) {
     for (const [ch, channel] of Object.entries(encoding)) validateFieldDef(`encoding.${ch}`, channel, checkField, err, warn);
@@ -117,6 +128,7 @@ function validateOverlays(type: ChartType, spec: Record<string, unknown>, err: R
   if (spec.facet !== undefined) validateFacet(spec.facet, type, err, warn);
 }
 
+/** Best-practice lint pass (advisory). Never blocks rendering. */
 function runLintPass(spec: Record<string, unknown>, errors: ValidationError[], warnings: ValidationError[]): void {
   try {
     for (const finding of lintSpec(spec as unknown as ChartSpec)) warnings.push(finding);
@@ -128,6 +140,12 @@ function runLintPass(spec: Record<string, unknown>, errors: ValidationError[], w
   }
 }
 
+/**
+ * Validate a chart or dashboard spec, returning path-pointed structural errors
+ * and advisory warnings. This function is pure and defensive: any unexpected
+ * validator failure is converted into a root validation error rather than being
+ * thrown to callers.
+ */
 export function validateSpec(spec: unknown): ValidationResult {
   try {
     return validateSpecInner(spec);
@@ -137,6 +155,15 @@ export function validateSpec(spec: unknown): ValidationResult {
   }
 }
 
+/**
+ * Validate a {@link DashboardSpec}: view-id uniqueness, grid placement, each
+ * view's nested spec (recursively, inheriting the dashboard's data so a view
+ * doesn't error on "missing data"), the cross-interaction surface, and explicit
+ * link references. Messages are path-pointed (e.g. `views[2].spec.encoding.x`).
+ *
+ * Like {@link validateSpec}, this function is defensive and reports unexpected
+ * validator failures as root validation errors.
+ */
 export function validateDashboard(spec: Record<string, unknown>): ValidationResult {
   try {
     return validateDashboardCore(spec, validateSpec);
@@ -146,6 +173,10 @@ export function validateDashboard(spec: Record<string, unknown>): ValidationResu
   }
 }
 
+/**
+ * Validate a spec and return it typed as a {@link ChartSpec}. Throws a readable
+ * error listing every structural validation problem when the spec is invalid.
+ */
 export function assertValidSpec(spec: unknown): ChartSpec {
   const { valid, errors } = validateSpec(spec);
   if (!valid) {

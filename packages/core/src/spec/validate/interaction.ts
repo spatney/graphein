@@ -2,7 +2,13 @@ import { enumRepair, isObject, type Reporter } from './common';
 
 const SELECTION_KINDS = ['point', 'set', 'range', 'text'];
 
-/** Validate params/highlight/filter shape shared by specs and dashboards. */
+/**
+ * Validate the cross-visual interaction surface shared by every spec: the
+ * `params` a visual publishes, and the `highlight` / `filter` it consumes. Shape
+ * checks only — `highlight`/`filter` often reference params defined on *other*
+ * visuals (cross-highlight/cross-filter), so an unknown param name is not an
+ * error here.
+ */
 export function validateInteraction(spec: Record<string, unknown>, err: Reporter, warn: Reporter): void {
   validateParams(spec.params, err);
   validateHighlight(spec.highlight, err, warn);

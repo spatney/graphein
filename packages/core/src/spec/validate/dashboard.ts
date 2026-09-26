@@ -4,6 +4,11 @@ import { validateInteraction } from './interaction';
 
 export type ChildValidator = (spec: unknown) => ValidationResult;
 
+/**
+ * Validate a DashboardSpec: view-id uniqueness, grid placement, child specs,
+ * cross-interaction links, and layout sections. The public wrapper supplies the
+ * recursive child validator so this module stays independent of the facade.
+ */
 export function validateDashboardCore(spec: Record<string, unknown>, validateChild: ChildValidator): ValidationResult {
   const errors: ValidationError[] = [];
   const warnings: ValidationError[] = [];
@@ -19,6 +24,7 @@ export function validateDashboardCore(spec: Record<string, unknown>, validateChi
   return { valid: errors.length === 0, errors, warnings };
 }
 
+/** Validate dashboard cards and collect the valid ids used by later references. */
 function validateViews(spec: Record<string, unknown>, validateChild: ChildValidator, err: Reporter, warn: Reporter): Set<string> {
   const ids = new Set<string>();
   const views = spec.views;
@@ -45,6 +51,8 @@ function validateView(path: string, v: unknown, index: number, root: Record<stri
   const childSpec = v.spec.data === undefined && Array.isArray(root.data) ? { ...v.spec, data: root.data } : v.spec;
   const res = validateChild(childSpec);
   const prefix = (p: string) => (p ? `views[${index}].spec.${p}` : `views[${index}].spec`);
+  // Keep descriptive evidence without applying child-relative patches at the
+  // dashboard root.
   for (const { path: childPath, message, fix: _fix, ...detail } of res.errors) err(prefix(childPath), message, detail);
   for (const { path: childPath, message, fix: _fix, ...detail } of res.warnings) warn(prefix(childPath), message, detail);
 }
@@ -120,6 +128,7 @@ function validateLinkTarget(path: string, target: unknown, ids: Set<string>, err
   }
 }
 
+/** Validate page-level layout chrome and references to previously collected ids. */
 function validateLayout(layout: unknown, ids: Set<string>, err: Reporter): void {
   if (layout === undefined) return;
   if (!isObject(layout)) {

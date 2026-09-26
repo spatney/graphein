@@ -1,5 +1,6 @@
 import { AGG_OPS, enumRepair, isObject, type Reporter } from './common';
 
+/** Validate table/matrix conditional formatting options recursively. */
 export function validateConditionalFormat(path: string, cf: unknown, err: Reporter): void {
   if (!isObject(cf)) {
     err(path, '"conditionalFormat" must be an object with a "type".');
@@ -20,6 +21,7 @@ export function validateConditionalFormat(path: string, cf: unknown, err: Report
   }
 }
 
+/** Validate a numeric [min, max] domain used by table/matrix formats. */
 export function validateDomain(path: string, domain: unknown, err: Reporter): void {
   if (domain === undefined) return;
   if (!Array.isArray(domain) || domain.length !== 2 || domain.some((value) => typeof value !== 'number' || !Number.isFinite(value))) {
@@ -27,6 +29,7 @@ export function validateDomain(path: string, domain: unknown, err: Reporter): vo
   }
 }
 
+/** Validate an aggregate op or `false` in table totals. */
 export function validateTotalOp(path: string, value: unknown, err: Reporter): void {
   if (value !== undefined && value !== false && (typeof value !== 'string' || !AGG_OPS.includes(value))) {
     err(path, `Expected false or one of: ${AGG_OPS.join(', ')}.`);

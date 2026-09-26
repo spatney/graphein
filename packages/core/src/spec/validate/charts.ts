@@ -14,12 +14,14 @@ export interface ChartValidationContext {
   warn: Reporter;
 }
 
+/** Dispatch validation for chart-specific options after shared encoding checks. */
 export function validateChartSpecific(type: ChartType, spec: Record<string, unknown>, ctx: ChartValidationContext): void {
   const validator = CHART_VALIDATORS[type];
   if (validator) validator(spec, ctx);
   if (SLICER_TYPES.includes(type as SlicerType)) validateSlicer(type as SlicerType, spec, ctx);
 }
 
+/** Chart-only validators keyed by type; slicers share a separate branch below. */
 const CHART_VALIDATORS: Partial<Record<ChartType, (spec: Record<string, unknown>, ctx: ChartValidationContext) => void>> = {
   kpi: validateKpi,
   gauge: validateGauge,

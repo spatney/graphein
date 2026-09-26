@@ -2,6 +2,7 @@ import { isObject, type Reporter } from './common';
 
 const DEBUG_SECTIONS = ['preview', 'spec', 'data', 'validation', 'report', 'summary'];
 
+/** Validate shared visual chrome that every chart type may carry. */
 export function validateSpecChrome(spec: Record<string, unknown>, err: Reporter): void {
   validateSketch(spec.sketch, err);
   validateDebug(spec.debug, err);
