@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { describe, it, expect, beforeAll } from 'vitest';
+import { describe, it, expect, beforeAll, afterAll } from 'vitest';
 import { resolveTheme } from '../theme';
 import type { LineSpec } from '../spec/types';
 import type { Surface } from './surface';
@@ -8,11 +8,14 @@ import { drawOverlay } from '../axes';
 import { addOverlayText, drawCategoricalLegend } from '../charts/chrome';
 import { fontString } from './text';
 import { overlayTextToCanvasCmd, paintCanvasText, legendSwatchWidth } from './overlayText';
+import { installCanvasStub, restoreCanvasStub } from '../test/canvasStub';
 
 // Stub canvas so layout's measureText uses its deterministic heuristic.
 beforeAll(() => {
-  HTMLCanvasElement.prototype.getContext = (() =>
-    null) as typeof HTMLCanvasElement.prototype.getContext;
+  installCanvasStub({ nullContext: true });
+});
+afterAll(() => {
+  restoreCanvasStub();
 });
 
 interface RecordedText {

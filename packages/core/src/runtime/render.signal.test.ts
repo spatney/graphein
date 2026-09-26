@@ -3,26 +3,7 @@ import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import { render } from './render';
 import { customRenderers, type CustomRenderer } from '../charts';
 import type { KpiSpec } from '../spec/types';
-
-function fakeContext(): CanvasRenderingContext2D {
-  const grad = { addColorStop() {} };
-  const data: Record<string, unknown> = {
-    canvas: { width: 640, height: 400 },
-    createLinearGradient: () => grad,
-    createRadialGradient: () => grad,
-    measureText: (t: string) => ({ width: String(t).length * 6 }),
-    setLineDash() {},
-  };
-  return new Proxy(data, {
-    get(t, prop: string) {
-      if (prop in t) return t[prop];
-      return () => undefined;
-    },
-    set() {
-      return true;
-    },
-  }) as unknown as CanvasRenderingContext2D;
-}
+import { installCanvasStub, restoreCanvasStub } from '../test/canvasStub';
 
 function mount(): HTMLElement {
   const c = document.createElement('div');
@@ -43,13 +24,14 @@ const spec = (over: Partial<KpiSpec> = {}): KpiSpec => ({
 let prevAnim: boolean | undefined;
 let prevResizeObserver: typeof ResizeObserver | undefined;
 beforeAll(() => {
-  HTMLCanvasElement.prototype.getContext = (() => fakeContext()) as typeof HTMLCanvasElement.prototype.getContext;
+  installCanvasStub({ measure: (text) => String(text).length * 6 });
   prevAnim = globalThis.__GRAPHEIN_DISABLE_ANIM;
   prevResizeObserver = globalThis.ResizeObserver;
   globalThis.__GRAPHEIN_DISABLE_ANIM = true;
   globalThis.ResizeObserver = undefined as typeof ResizeObserver | undefined;
 });
 afterAll(() => {
+  restoreCanvasStub();
   globalThis.__GRAPHEIN_DISABLE_ANIM = prevAnim;
   globalThis.ResizeObserver = prevResizeObserver;
 });

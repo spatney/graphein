@@ -5,20 +5,10 @@ import type { BarSpec } from '../spec/types';
 import { createSelectionStore } from '../interaction/store';
 import { draft } from './draft';
 import * as rendering from './render';
+import { createCanvasStub } from '../test/canvasStub';
 
 function context(): CanvasRenderingContext2D {
-  const gradient = { addColorStop() {} };
-  const values: Record<string, unknown> = {
-    canvas: { width: 640, height: 400 },
-    createLinearGradient: () => gradient,
-    createRadialGradient: () => gradient,
-    measureText: (text: string) => ({ width: text.length * 6 }),
-    setLineDash() {},
-  };
-  return new Proxy(values, {
-    get(target, key: string) { return target[key] ?? (() => undefined); },
-    set() { return true; },
-  }) as unknown as CanvasRenderingContext2D;
+  return createCanvasStub({ measure: (text) => String(text).length * 6 }).ctx;
 }
 
 let previousAnimation: boolean | undefined;

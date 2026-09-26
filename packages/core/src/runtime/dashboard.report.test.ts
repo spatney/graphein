@@ -5,18 +5,10 @@ import type { DashboardSpec } from '../spec/dashboard';
 import { renderDashboard, type RenderDashboardOptions } from './dashboard';
 import { renderToContext } from './headless';
 import { scopeViewDiagnostic, type DashboardRenderReport, type RenderReport } from './report';
+import { createCanvasStub } from '../test/canvasStub';
 
 function context(): CanvasRenderingContext2D {
-  const data: Record<string, unknown> = {
-    globalAlpha: 1,
-    measureText: (text: string) => ({ width: String(text).length * 6 }),
-    createLinearGradient: () => ({ addColorStop() {} }),
-    createRadialGradient: () => ({ addColorStop() {} }),
-  };
-  return new Proxy(data, {
-    get(target, key: string) { return key in target ? target[key] : () => {}; },
-    set(target, key: string, value) { target[key] = value; return true; },
-  }) as unknown as CanvasRenderingContext2D;
+  return createCanvasStub({ measure: (text) => String(text).length * 6 }).ctx;
 }
 
 let oldAnimation: boolean | undefined;

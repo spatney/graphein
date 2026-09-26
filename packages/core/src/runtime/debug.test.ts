@@ -3,25 +3,10 @@ import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { render } from './render';
 import { renderToContext } from './headless';
 import type { BarSpec } from '../spec/types';
+import { createCanvasStub, installCanvasStub, restoreCanvasStub } from '../test/canvasStub';
 
 function fakeContext(): CanvasRenderingContext2D {
-  const grad = { addColorStop() {} };
-  const data: Record<string, unknown> = {
-    canvas: { width: 640, height: 400 },
-    createLinearGradient: () => grad,
-    createRadialGradient: () => grad,
-    measureText: (t: string) => ({ width: String(t).length * 6 }),
-    setLineDash() {},
-  };
-  return new Proxy(data, {
-    get(t, prop: string) {
-      if (prop in t) return t[prop];
-      return () => undefined;
-    },
-    set() {
-      return true;
-    },
-  }) as unknown as CanvasRenderingContext2D;
+  return createCanvasStub({ measure: (text) => String(text).length * 6 }).ctx;
 }
 
 const barSpec = (over: Partial<BarSpec> = {}): BarSpec => ({
@@ -49,12 +34,12 @@ const panelText = (el: HTMLElement): string => debugHost(el)?.textContent ?? '';
 
 let prevAnim: boolean | undefined;
 beforeAll(() => {
-  HTMLCanvasElement.prototype.getContext = (() =>
-    fakeContext()) as typeof HTMLCanvasElement.prototype.getContext;
+  installCanvasStub({ measure: (text) => String(text).length * 6 });
   prevAnim = globalThis.__GRAPHEIN_DISABLE_ANIM;
   globalThis.__GRAPHEIN_DISABLE_ANIM = true;
 });
 afterAll(() => {
+  restoreCanvasStub();
   globalThis.__GRAPHEIN_DISABLE_ANIM = prevAnim;
 });
 

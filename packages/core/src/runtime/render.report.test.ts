@@ -3,36 +3,17 @@ import { describe, it, expect, beforeAll, afterAll } from 'vitest';
 import { render } from './render';
 import { repairReport, type RenderReport } from './report';
 import type { BarSpec, ChartSpec, LineSpec } from '../spec/types';
+import { installCanvasStub, restoreCanvasStub } from '../test/canvasStub';
 
 // A permissive Canvas2D stub so render() can mount a real Surface in jsdom.
-function fakeContext(): CanvasRenderingContext2D {
-  const grad = { addColorStop() {} };
-  const data: Record<string, unknown> = {
-    canvas: { width: 640, height: 400 },
-    createLinearGradient: () => grad,
-    createRadialGradient: () => grad,
-    measureText: (t: string) => ({ width: String(t).length * 6 }),
-    setLineDash() {},
-  };
-  return new Proxy(data, {
-    get(t, prop: string) {
-      if (prop in t) return t[prop];
-      return () => undefined;
-    },
-    set() {
-      return true;
-    },
-  }) as unknown as CanvasRenderingContext2D;
-}
-
 let prevAnim: boolean | undefined;
 beforeAll(() => {
-  HTMLCanvasElement.prototype.getContext = (() =>
-    fakeContext()) as typeof HTMLCanvasElement.prototype.getContext;
+  installCanvasStub({ measure: (text) => String(text).length * 6 });
   prevAnim = globalThis.__GRAPHEIN_DISABLE_ANIM;
   globalThis.__GRAPHEIN_DISABLE_ANIM = true; // report computed synchronously
 });
 afterAll(() => {
+  restoreCanvasStub();
   globalThis.__GRAPHEIN_DISABLE_ANIM = prevAnim;
 });
 

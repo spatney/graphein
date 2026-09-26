@@ -4,23 +4,12 @@ import type { ChartSpec, PieSpec } from '../spec/types';
 import { listChartTypes, starterSpec } from '../spec/templates';
 import { validateSpec } from '../spec/validate';
 import { renderToContext } from './headless';
+import { createCanvasStub } from '../test/canvasStub';
 
 function recordingContext() {
-  const texts: string[] = [];
   let fills = 0;
-  const state: Record<string, unknown> = {
-    globalAlpha: 1, fillStyle: '#000', strokeStyle: '#000', lineWidth: 1,
-    measureText: (text: string) => ({ width: String(text).length * 6 }),
-    createLinearGradient: () => ({ addColorStop() {} }),
-    createRadialGradient: () => ({ addColorStop() {} }),
-    fill: () => { fills++; },
-    fillText: (text: string) => { texts.push(String(text)); },
-  };
-  const ctx = new Proxy(state, {
-    get(target, key: string) { return key in target ? target[key] : () => {}; },
-    set(target, key: string, value) { target[key] = value; return true; },
-  }) as unknown as CanvasRenderingContext2D;
-  return { ctx, texts, fills: () => fills };
+  const stub = createCanvasStub({ measure: (text) => String(text).length * 6, onCall(name) { if (name === 'fill') fills += 1; } });
+  return { ctx: stub.ctx, texts: stub.texts, fills: () => fills };
 }
 
 function draw(spec: ChartSpec, width = 820, height = 460) {

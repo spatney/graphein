@@ -1,36 +1,16 @@
 // @vitest-environment jsdom
-import { beforeAll, describe, expect, it } from 'vitest';
+import { beforeAll, afterAll, describe, expect, it } from 'vitest';
 import { render } from '../runtime/render';
 import { validateSpec } from '../spec/validate';
 import type { TableSpec } from '../spec/types';
+import { installCanvasStub, restoreCanvasStub } from '../test/canvasStub';
 
 beforeAll(() => {
-  HTMLCanvasElement.prototype.getContext = (() =>
-    fakeContext()) as typeof HTMLCanvasElement.prototype.getContext;
+  installCanvasStub({ measure: (text) => String(text).length * 6 });
 });
-
-function fakeContext(): CanvasRenderingContext2D {
-  const grad = { addColorStop() {} };
-  const data: Record<string, unknown> = {
-    canvas: { width: 640, height: 400 },
-    createLinearGradient: () => grad,
-    createRadialGradient: () => grad,
-    measureText: (t: string) => ({ width: String(t).length * 6 }),
-    setLineDash() {},
-  };
-  return new Proxy(data, {
-    get(t, prop: string) {
-      if (prop in t) return t[prop];
-      return (...args: unknown[]) => {
-        void args;
-        return undefined;
-      };
-    },
-    set() {
-      return true;
-    },
-  }) as unknown as CanvasRenderingContext2D;
-}
+afterAll(() => {
+  restoreCanvasStub();
+});
 
 const data = [
   { team: 'Alpha', owner: 'Ava', date: '2026-01-02', revenue: 1200, margin: 0.32, status: 'good', change: 0.18 },

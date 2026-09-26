@@ -1,15 +1,18 @@
 // @vitest-environment jsdom
-import { describe, it, expect, beforeAll } from 'vitest';
+import { describe, it, expect, beforeAll, afterAll } from 'vitest';
 import { validateSpec } from '../spec/validate';
 import type { ChartSpec, TreemapSpec } from '../spec/types';
 import { resolveTheme } from '../theme';
 import type { Surface } from '../render/surface';
 import type { RenderContext } from './index';
 import { drawTreemap, layoutTreemap } from './treemap';
+import { createCanvasStub, installCanvasStub, restoreCanvasStub } from '../test/canvasStub';
 
 beforeAll(() => {
-  HTMLCanvasElement.prototype.getContext = (() =>
-    null) as typeof HTMLCanvasElement.prototype.getContext;
+  installCanvasStub({ nullContext: true });
+});
+afterAll(() => {
+  restoreCanvasStub();
 });
 
 const data = [
@@ -93,32 +96,12 @@ describe('layoutTreemap', () => {
 // --- End-to-end draw smoke ------------------------------------------------
 
 function fakeContext(): { ctx: CanvasRenderingContext2D; calls: () => number; alphas: () => number[] } {
-  let count = 0;
-  const alphaSets: number[] = [];
-  const grad = { addColorStop() {} };
-  const store: Record<string, unknown> = {
-    canvas: { width: 600, height: 400 },
-    createLinearGradient: () => grad,
-    createRadialGradient: () => grad,
-    measureText: (t: string) => ({ width: String(t).length * 6 }),
-    setLineDash() {},
+  const stub = createCanvasStub({ width: 600, height: 400, measure: (text) => String(text).length * 6 });
+  return {
+    ctx: stub.ctx,
+    calls: () => stub.calls.length,
+    alphas: stub.alphas
   };
-  const ctx = new Proxy(store, {
-    get(t, prop: string) {
-      if (prop in t) return t[prop];
-      return (...args: unknown[]) => {
-        void args;
-        count++;
-        return undefined;
-      };
-    },
-    set(t, prop: string, value: unknown) {
-      if (prop === 'globalAlpha' && typeof value === 'number') alphaSets.push(value);
-      t[prop] = value;
-      return true;
-    },
-  }) as unknown as CanvasRenderingContext2D;
-  return { ctx, calls: () => count, alphas: () => alphaSets };
 }
 
 describe('drawTreemap — smoke', () => {

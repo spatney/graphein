@@ -5,32 +5,12 @@ import { describe, it, expect } from 'vitest';
 import { VERSION } from '../index';
 import type { ChartSpec, LineSpec } from '../spec/types';
 import { draft } from './draft';
+import { createCanvasStub } from '../test/canvasStub';
 
 /** A 2D-context stand-in that tallies draw ops (node env, no DOM). */
 function recordingCtx() {
-  let ops = 0;
-  const grad = { addColorStop() {} };
-  const data: Record<string, unknown> = {
-    canvas: { width: 800, height: 500 },
-    createLinearGradient: () => grad,
-    createRadialGradient: () => grad,
-    measureText: (t: string) => ({ width: String(t).length * 6 }),
-    setLineDash() {},
-  };
-  const ctx = new Proxy(data, {
-    get(t, p: string) {
-      if (p in t) return t[p];
-      return (...args: unknown[]) => {
-        void args;
-        ops++;
-        return undefined;
-      };
-    },
-    set() {
-      return true;
-    },
-  }) as unknown as CanvasRenderingContext2D;
-  return { ctx, ops: () => ops };
+  const stub = createCanvasStub({ width: 800, height: 500, measure: (text) => String(text).length * 6 });
+  return { ctx: stub.ctx, texts: stub.texts, ops: () => stub.calls.length };
 }
 
 const validLine: LineSpec = {

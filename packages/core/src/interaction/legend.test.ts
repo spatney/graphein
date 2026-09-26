@@ -1,30 +1,11 @@
 // @vitest-environment jsdom
-import { afterEach, beforeAll, describe, expect, it } from 'vitest';
+import { afterEach, beforeAll, afterAll, describe, expect, it } from 'vitest';
 import { render } from '../runtime/render';
 import { buildCartesianModel } from '../runtime/cartesian';
 import { resolveTheme } from '../theme';
 import { buildCartesianInteraction } from './cartesian';
 import type { LineSpec } from '../spec/types';
-
-function fakeContext(): CanvasRenderingContext2D {
-  const grad = { addColorStop() {} };
-  const data: Record<string, unknown> = {
-    canvas: { width: 360, height: 240 },
-    createLinearGradient: () => grad,
-    createRadialGradient: () => grad,
-    measureText: (t: string) => ({ width: String(t).length * 6 }),
-    setLineDash() {},
-  };
-  return new Proxy(data, {
-    get(t, prop: string) {
-      if (prop in t) return t[prop];
-      return () => undefined;
-    },
-    set() {
-      return true;
-    },
-  }) as unknown as CanvasRenderingContext2D;
-}
+import { installCanvasStub, restoreCanvasStub } from '../test/canvasStub';
 
 const spec = (interactive = true): LineSpec => ({
   type: 'line',
@@ -48,9 +29,11 @@ function mount(): HTMLElement {
 }
 
 beforeAll(() => {
-  HTMLCanvasElement.prototype.getContext = (() =>
-    fakeContext()) as typeof HTMLCanvasElement.prototype.getContext;
+  installCanvasStub({ measure: (text) => String(text).length * 6 });
   globalThis.__GRAPHEIN_DISABLE_ANIM = true;
+});
+afterAll(() => {
+  restoreCanvasStub();
 });
 
 afterEach(() => {

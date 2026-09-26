@@ -1,33 +1,24 @@
 // @vitest-environment jsdom
-import { beforeAll, describe, expect, it } from 'vitest';
+import { beforeAll, afterAll, describe, expect, it } from 'vitest';
 import { buildCartesianModel } from '../runtime/cartesian';
 import { resolveTheme } from '../theme';
 import { buildCartesianInteraction, tooltipEnabled } from './cartesian';
+import { createCanvasStub, installCanvasStub, restoreCanvasStub } from '../test/canvasStub';
 
 beforeAll(() => {
-  HTMLCanvasElement.prototype.getContext = (() => null) as typeof HTMLCanvasElement.prototype.getContext;
+  installCanvasStub({ nullContext: true });
+});
+afterAll(() => {
+  restoreCanvasStub();
 });
 
 function fakeContext(): { ctx: CanvasRenderingContext2D; calls: () => number; methodCalls: (name: string) => number } {
-  let count = 0;
-  const methods = new Map<string, number>();
-  const data: Record<PropertyKey, unknown> = { setLineDash() {}, globalAlpha: 1 };
-  const ctx = new Proxy(data, {
-    get(t, prop: PropertyKey) {
-      if (prop in t) return t[prop];
-      return (...args: unknown[]) => {
-        void args;
-        count++;
-        methods.set(String(prop), (methods.get(String(prop)) ?? 0) + 1);
-        return undefined;
-      };
-    },
-    set(t, prop: PropertyKey, value: unknown) {
-      t[prop] = value;
-      return true;
-    },
-  }) as unknown as CanvasRenderingContext2D;
-  return { ctx, calls: () => count, methodCalls: (name) => methods.get(name) ?? 0 };
+  const stub = createCanvasStub({ width: 640, height: 400, measure: (text) => String(text).length * 6 });
+  return {
+    ctx: stub.ctx,
+    calls: () => stub.calls.length,
+    methodCalls: stub.methodCalls
+  };
 }
 
 const tokens = resolveTheme('light');

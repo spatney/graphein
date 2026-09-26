@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { describe, it, expect, beforeAll } from 'vitest';
+import { describe, it, expect, beforeAll, afterAll } from 'vitest';
 import { validateSpec } from '../spec/validate';
 import type { ChartSpec, SlopeSpec } from '../spec/types';
 import { resolveTheme } from '../theme';
@@ -7,10 +7,13 @@ import type { Surface } from '../render/surface';
 import { boxesOverlap, LabelLedger } from '../render/labelLedger';
 import { buildSlopeModel } from '../runtime/slope';
 import { drawSlope } from './slope';
+import { createCanvasStub, installCanvasStub, restoreCanvasStub } from '../test/canvasStub';
 
 beforeAll(() => {
-  HTMLCanvasElement.prototype.getContext = (() =>
-    null) as typeof HTMLCanvasElement.prototype.getContext;
+  installCanvasStub({ nullContext: true });
+});
+afterAll(() => {
+  restoreCanvasStub();
 });
 
 const rows = [
@@ -93,36 +96,22 @@ function fakeContext(): {
   lineWidths: number[];
   arcRadii: number[];
 } {
-  let count = 0;
   const alphas: number[] = [];
   const lineWidths: number[] = [];
   const arcRadii: number[] = [];
-  const grad = { addColorStop() {} };
-  const data: Record<string, unknown> = {
-    canvas: { width: 640, height: 400 },
-    createLinearGradient: () => grad,
-    createRadialGradient: () => grad,
-    measureText: (t: string) => ({ width: String(t).length * 6 }),
-    setLineDash() {},
-  };
-  const ctx = new Proxy(data, {
-    get(t, prop: string) {
-      if (prop in t) return t[prop];
-      return (...args: unknown[]) => {
-        if (prop === 'arc') arcRadii.push(args[2] as number);
-        void args;
-        count++;
-        return undefined;
-      };
+  const stub = createCanvasStub({
+    width: 640,
+    height: 400,
+    measure: (text) => String(text).length * 6,
+    onCall(name, args) {
+      if (name === 'arc') arcRadii.push(args[2] as number);
     },
-    set(t, prop: string, value) {
-      if (prop === 'globalAlpha') alphas.push(value as number);
-      if (prop === 'lineWidth') lineWidths.push(value as number);
-      t[prop] = value;
-      return true;
+    onSet(name, value) {
+      if (name === 'globalAlpha') alphas.push(value as number);
+      if (name === 'lineWidth') lineWidths.push(value as number);
     },
-  }) as unknown as CanvasRenderingContext2D;
-  return { ctx, calls: () => count, alphas, lineWidths, arcRadii };
+  });
+  return { ctx: stub.ctx, calls: () => stub.calls.length, alphas, lineWidths, arcRadii };
 }
 
 describe('drawSlope — smoke', () => {

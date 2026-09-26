@@ -1,3 +1,6 @@
+import { measureText } from '../render/text';
+import { createCanvasStub } from '../test/canvasStub';
+
 const GEOMETRY_OPS = new Set([
   'arc', 'arcTo', 'ellipse', 'moveTo', 'lineTo', 'rect', 'roundRect',
   'fillRect', 'strokeRect', 'clearRect', 'bezierCurveTo', 'quadraticCurveTo',
@@ -24,47 +27,16 @@ export function freezeStressData(spec: unknown): void {
 export function stressContext(width: number, height: number) {
   let paints = 0;
   const invalidGeometry: string[] = [];
-  const grad = { addColorStop() {} };
-  const data: Record<string, unknown> = {
-    canvas: { width, height },
-    globalAlpha: 1,
-    fillStyle: '#000000',
-    strokeStyle: '#000000',
-    lineWidth: 1,
-    font: '10px sans-serif',
-    textAlign: 'start',
-    textBaseline: 'alphabetic',
-    createLinearGradient: () => grad,
-    createRadialGradient: () => grad,
-    createPattern: () => null,
-    // Canvas fitters and label-ledger bounds must use the same fallback font metrics.
-    measureText: (text: string) => measureText(String(text), String(data.font)),
-    getImageData: () => ({ data: new Uint8ClampedArray(4) }),
-    setLineDash() {},
-  };
-  const styleKeys = ['globalAlpha', 'fillStyle', 'strokeStyle', 'lineWidth', 'font', 'textAlign', 'textBaseline'];
-  const stack: Record<string, unknown>[] = [];
-  data.save = () => stack.push(Object.fromEntries(styleKeys.map((key) => [key, data[key]])));
-  data.restore = () => {
-    const state = stack.pop();
-    if (state) Object.assign(data, state);
-  };
-  const ctx = new Proxy(data, {
-    get(target, property: string) {
-      if (property in target) return target[property];
-      return (...args: unknown[]) => {
-        if (PAINT_OPS.has(property)) paints += 1;
-        if (GEOMETRY_OPS.has(property) && args.some((arg) => typeof arg === 'number' && !Number.isFinite(arg))) {
-          if (invalidGeometry.length < 4) invalidGeometry.push(`${property}(${args.map(String).join(', ')})`);
-        }
-        return undefined;
-      };
+  const stub = createCanvasStub({
+    width,
+    height,
+    measure: (text, font) => measureText(String(text), font).width,
+    onCall(name, args) {
+      if (PAINT_OPS.has(name)) paints += 1;
+      if (GEOMETRY_OPS.has(name) && args.some((arg) => typeof arg === 'number' && !Number.isFinite(arg))) {
+        if (invalidGeometry.length < 4) invalidGeometry.push(`${name}(${args.map(String).join(', ')})`);
+      }
     },
-    set(target, property, value) {
-      target[property as string] = value;
-      return true;
-    },
-  }) as unknown as CanvasRenderingContext2D;
-  return { ctx, paints: () => paints, invalidGeometry };
+  });
+  return { ctx: stub.ctx, paints: () => paints, invalidGeometry };
 }
-import { measureText } from '../render/text';

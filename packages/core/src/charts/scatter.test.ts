@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { beforeAll, describe, expect, it } from 'vitest';
+import { beforeAll, afterAll, describe, expect, it } from 'vitest';
 import type { Surface } from '../render/surface';
 import { buildCartesianModel } from '../runtime/cartesian';
 import { buildRenderReport } from '../runtime/report';
@@ -7,9 +7,13 @@ import { validateSpec } from '../spec/validate';
 import type { ScatterSpec } from '../spec/types';
 import { resolveTheme } from '../theme';
 import { drawScatter } from './scatter';
+import { createCanvasStub, installCanvasStub, restoreCanvasStub } from '../test/canvasStub';
 
 beforeAll(() => {
-  HTMLCanvasElement.prototype.getContext = (() => null) as typeof HTMLCanvasElement.prototype.getContext;
+  installCanvasStub({ nullContext: true });
+});
+afterAll(() => {
+  restoreCanvasStub();
 });
 
 const data = Array.from({ length: 24 }, (_, i) => ({
@@ -41,43 +45,22 @@ function fakeContext(): {
   arcs: () => Array<{ x: number; y: number; r: number }>;
   fills: () => unknown[];
 } {
-  let count = 0;
-  const methods = new Map<string, number>();
-  const alphaValues: number[] = [];
   const arcs: Array<{ x: number; y: number; r: number }> = [];
   const fills: unknown[] = [];
-  const grad = { addColorStop() {} };
-  const data: Record<PropertyKey, unknown> = {
-    canvas: { width: 640, height: 400 },
-    createLinearGradient: () => grad,
-    createRadialGradient: () => grad,
-    measureText: (t: string) => ({ width: String(t).length * 6 }),
-    setLineDash() {},
-    globalAlpha: 1,
-  };
-  const ctx = new Proxy(data, {
-    get(t, prop: PropertyKey) {
-      if (prop in t) return t[prop];
-      return (...args: unknown[]) => {
-        void args;
-        count++;
-        methods.set(String(prop), (methods.get(String(prop)) ?? 0) + 1);
-        if (prop === 'arc') arcs.push({ x: Number(args[0]), y: Number(args[1]), r: Number(args[2]) });
-        if (prop === 'fill') fills.push(t.fillStyle);
-        return undefined;
-      };
+  const stub = createCanvasStub({
+    width: 640,
+    height: 400,
+    measure: (text) => String(text).length * 6,
+    onCall(name, args, state) {
+      if (name === 'arc') arcs.push({ x: Number(args[0]), y: Number(args[1]), r: Number(args[2]) });
+      if (name === 'fill') fills.push(state.fillStyle);
     },
-    set(t, prop: PropertyKey, value: unknown) {
-      if (prop === 'globalAlpha') alphaValues.push(Number(value));
-      t[prop] = value;
-      return true;
-    },
-  }) as unknown as CanvasRenderingContext2D;
+  });
   return {
-    ctx,
-    calls: () => count,
-    methodCalls: (name) => methods.get(name) ?? 0,
-    alphas: () => alphaValues,
+    ctx: stub.ctx,
+    calls: () => stub.calls.length,
+    methodCalls: stub.methodCalls,
+    alphas: stub.alphas,
     arcs: () => arcs,
     fills: () => fills,
   };
