@@ -29,6 +29,7 @@ describe('numeric ticks', () => {
 
   it('retains distinct nonzero ticks at tiny magnitudes', () => {
     const values = ticks(1e-20, 5e-20, 4);
+    expect(niceDomain(1e-20, 5e-20, 4)).toEqual([1e-20, 5e-20]);
     expect(values).toHaveLength(5);
     expect(values[0]).toBe(1e-20);
     expect(values[4]).toBe(5e-20);

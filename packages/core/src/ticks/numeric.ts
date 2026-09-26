@@ -24,6 +24,14 @@ function roundToStep(value: number, step: number): number {
   return Object.is(rounded, -0) ? 0 : rounded;
 }
 
+function boundaryIndex(value: number, step: number, direction: 'lower' | 'upper'): number {
+  const quotient = value / step;
+  const nearest = Math.round(quotient);
+  const tolerance = Number.EPSILON * Math.max(1, Math.abs(quotient)) * 4;
+  if (Math.abs(quotient - nearest) <= tolerance) return nearest;
+  return direction === 'lower' ? Math.floor(quotient) : Math.ceil(quotient);
+}
+
 export function tickStep(start: number, stop: number, count: number): number {
   if (!Number.isFinite(start) || !Number.isFinite(stop) || start === stop) {
     return 0;
@@ -66,8 +74,8 @@ export function niceDomain(start: number, stop: number, count: number): [number,
     return [start, stop];
   }
 
-  const lower = roundToStep(Math.floor(min / step) * step, step);
-  const upper = roundToStep(Math.ceil(max / step) * step, step);
+  const lower = roundToStep(boundaryIndex(min, step, 'lower') * step, step);
+  const upper = roundToStep(boundaryIndex(max, step, 'upper') * step, step);
   const niceMin = Number.isFinite(lower) ? lower : min;
   const niceMax = Number.isFinite(upper) ? upper : max;
   return reverse ? [niceMax, niceMin] : [niceMin, niceMax];
