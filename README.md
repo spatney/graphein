@@ -84,6 +84,13 @@ For MCP clients:
 }
 ```
 
+## Upgrading
+
+The root `graphein` API is curated for authoring, validation, analysis,
+rendering, formatting, scales, colors, themes, and selections. Renderer plumbing
+now lives under the unstable `graphein/internal` subpath; see
+[docs/UPGRADING.md](docs/UPGRADING.md) for the moved-name list.
+
 `graphein-mcp` exposes these tools and serves the agent guide, JSON Schema, and spec reference as MCP resources.
 
 <!-- generated:mcp-tools:start -->
@@ -312,4 +319,3 @@ Visual fidelity is gated by a stress matrix (`packages/core/src/runtime/stress.t
 ## License
 
 MIT
-
