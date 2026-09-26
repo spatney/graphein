@@ -216,6 +216,85 @@ function encodingOf(spec: ChartSpec): Encoding | undefined {
   return (spec as { encoding?: Encoding }).encoding;
 }
 
+function analyzeValueSpec(
+  spec: ChartSpec,
+  rows: readonly Datum[],
+  base: Pick<ChartInsights, 'type' | 'rowCount'>,
+): ChartInsights | null {
+  const s = spec as { value: ValueRef; target?: ValueRef; format?: string; label?: string };
+  const value = resolveValueRef(s.value, rows);
+  if (value === null) return null;
+  const target = resolveValueRef(s.target, rows);
+  const toTarget = target === null ? null : value - target;
+  const pctOfTarget = target ? value / target : null;
+  return {
+    ...base,
+    family: 'value',
+    measureFormat: s.format,
+    measureLabel: s.label,
+    value: { value, target, toTarget, pctOfTarget },
+  };
+}
+
+function analyzeHistogramSpec(
+  rows: readonly Datum[],
+  enc: Encoding | undefined,
+  base: Pick<ChartInsights, 'type' | 'rowCount'>,
+): ChartInsights | null {
+  const xf = enc?.x;
+  if (!xf) return null;
+  const values: number[] = [];
+  const read = accessor(xf.field);
+  for (const d of rows) {
+    const v = num(read(d));
+    if (v !== null) values.push(v);
+  }
+  const dist = computeSeriesInsights(values, values.map(String), xf.field);
+  if (!dist) return null;
+  return {
+    ...base,
+    family: 'distribution',
+    measureField: xf.field,
+    measureFormat: xf.format,
+    measureLabel: fieldTitle(xf),
+    distribution: dist,
+  };
+}
+
+function analyzeScatterSpec(
+  rows: readonly Datum[],
+  enc: Encoding | undefined,
+  base: Pick<ChartInsights, 'type' | 'rowCount'>,
+): ChartInsights | null {
+  const xf = enc?.x;
+  const yf = enc?.y;
+  if (!xf || !yf) return null;
+  const readX = accessor(xf.field);
+  const readY = accessor(yf.field);
+  const xs: number[] = [];
+  const ys: number[] = [];
+  for (const d of rows) {
+    const x = num(readX(d));
+    const y = num(readY(d));
+    if (x !== null && y !== null) {
+      xs.push(x);
+      ys.push(y);
+    }
+  }
+  if (xs.length === 0) return null;
+  const xExtent: [number, number] = [Math.min(...xs), Math.max(...xs)];
+  const yExtent: [number, number] = [Math.min(...ys), Math.max(...ys)];
+  return {
+    ...base,
+    family: 'scatter',
+    measureField: yf.field,
+    measureFormat: yf.format,
+    measureLabel: fieldTitle(yf),
+    categoryField: xf.field,
+    scatter: { count: xs.length, xExtent, yExtent, correlation: pearsonCorrelation(xs, ys) },
+  };
+}
+
 /** Build a categorical (top/bottom/total) insight. Aggregating charts sum by category; bars preserve rows. */
 function analyzeCategory(
   rows: readonly Datum[],
@@ -323,6 +402,69 @@ function analyzeSeriesFamily(
   return out;
 }
 
+function analyzeCategorySpec(
+  spec: ChartSpec,
+  rows: readonly Datum[],
+  enc: Encoding | undefined,
+  base: Pick<ChartInsights, 'type' | 'rowCount'>,
+): ChartInsights | null {
+  const categoryDefinition = CHART_DEFINITIONS[spec.type].categoryInsight;
+  const barIsCategory = spec.type === 'bar' && !enc?.series;
+  const cfg = categoryDefinition
+    ? {
+        cat: (enc as Record<string, FieldDef | undefined> | undefined)?.[categoryDefinition.category],
+        measure: (enc as Record<string, FieldDef | undefined> | undefined)?.[categoryDefinition.measure],
+      }
+    : { cat: enc?.x, measure: enc?.y };
+  if (!cfg.cat || !cfg.measure) return null;
+  const category = analyzeCategory(rows, cfg.cat.field, cfg.measure.field, !barIsCategory);
+  if (!category) return null;
+  return {
+    ...base,
+    family: 'category',
+    categoryField: cfg.cat.field,
+    categoryType: inferType(rows, cfg.cat.field),
+    measureField: cfg.measure.field,
+    measureFormat: cfg.measure.format,
+    measureLabel: fieldTitle(cfg.measure),
+    category,
+  };
+}
+
+function analyzeSeriesSpec(
+  spec: ChartSpec,
+  rows: readonly Datum[],
+  enc: Encoding | undefined,
+  base: Pick<ChartInsights, 'type' | 'rowCount'>,
+): ChartInsights | null {
+  const xf = spec.type === 'waterfall' ? enc?.stage : enc?.x;
+  const yf = spec.type === 'waterfall' ? enc?.value : enc?.y;
+  if (!xf || !yf) return null;
+  const series = analyzeSeriesFamily(rows, xf.field, yf.field, enc?.series?.field);
+  if (series.length === 0) return null;
+  const result: ChartInsights = {
+    ...base,
+    family: 'series',
+    categoryField: xf.field,
+    categoryType: inferType(rows, xf.field),
+    measureField: yf.field,
+    measureFormat: yf.format,
+    measureLabel: fieldTitle(yf),
+    series,
+  };
+  if (series.length > 1) {
+    let leader = series[0];
+    let mover = series[0];
+    for (const s of series) {
+      if (s.last.value > leader.last.value) leader = s;
+      if (Math.abs(s.netChange) > Math.abs(mover.netChange)) mover = s;
+    }
+    result.leader = { key: leader.key, value: leader.last.value };
+    result.biggestMover = { key: mover.key, delta: mover.netChange };
+  }
+  return result;
+}
+
 /**
  * Derive structured insights from a chart spec, or `null` when the chart type
  * carries no summarizable trend (e.g. table, matrix, sankey, maps).
@@ -335,129 +477,30 @@ export function analyzeChart(spec: ChartSpec): ChartInsights | null {
 
   // --- value family: kpi / gauge / bullet ---
   if (VALUE_TYPES.has(type)) {
-    const s = spec as { value: ValueRef; target?: ValueRef; format?: string; label?: string };
-    const value = resolveValueRef(s.value, rows);
-    if (value === null) return null;
-    const target = resolveValueRef(s.target, rows);
-    const toTarget = target === null ? null : value - target;
-    const pctOfTarget = target ? value / target : null;
-    return {
-      ...base,
-      family: 'value',
-      measureFormat: s.format,
-      measureLabel: s.label,
-      value: { value, target, toTarget, pctOfTarget },
-    };
+    return analyzeValueSpec(spec, rows, base);
   }
 
   const enc = encodingOf(spec);
 
   // --- distribution: histogram (raw values binned by the chart) ---
   if (type === 'histogram') {
-    const xf = enc?.x;
-    if (!xf) return null;
-    const values: number[] = [];
-    const read = accessor(xf.field);
-    for (const d of rows) {
-      const v = num(read(d));
-      if (v !== null) values.push(v);
-    }
-    const dist = computeSeriesInsights(values, values.map(String), xf.field);
-    if (!dist) return null;
-    return {
-      ...base,
-      family: 'distribution',
-      measureField: xf.field,
-      measureFormat: xf.format,
-      measureLabel: fieldTitle(xf),
-      distribution: dist,
-    };
+    return analyzeHistogramSpec(rows, enc, base);
   }
 
   // --- scatter ---
   if (type === 'scatter') {
-    const xf = enc?.x;
-    const yf = enc?.y;
-    if (!xf || !yf) return null;
-    const readX = accessor(xf.field);
-    const readY = accessor(yf.field);
-    const xs: number[] = [];
-    const ys: number[] = [];
-    for (const d of rows) {
-      const x = num(readX(d));
-      const y = num(readY(d));
-      if (x !== null && y !== null) {
-        xs.push(x);
-        ys.push(y);
-      }
-    }
-    if (xs.length === 0) return null;
-    const xExtent: [number, number] = [Math.min(...xs), Math.max(...xs)];
-    const yExtent: [number, number] = [Math.min(...ys), Math.max(...ys)];
-    return {
-      ...base,
-      family: 'scatter',
-      measureField: yf.field,
-      measureFormat: yf.format,
-      measureLabel: fieldTitle(yf),
-      categoryField: xf.field,
-      scatter: { count: xs.length, xExtent, yExtent, correlation: pearsonCorrelation(xs, ys) },
-    };
+    return analyzeScatterSpec(rows, enc, base);
   }
 
   // --- category family: pie / funnel / treemap, or bar without a series split ---
-  const categoryDefinition = CHART_DEFINITIONS[type].categoryInsight;
   const barIsCategory = type === 'bar' && !enc?.series;
   if (CATEGORY_TYPES.has(type) || barIsCategory) {
-    const cfg = categoryDefinition
-      ? {
-          cat: (enc as Record<string, FieldDef | undefined> | undefined)?.[categoryDefinition.category],
-          measure: (enc as Record<string, FieldDef | undefined> | undefined)?.[categoryDefinition.measure],
-        }
-      : { cat: enc?.x, measure: enc?.y };
-    if (!cfg.cat || !cfg.measure) return null;
-    const category = analyzeCategory(rows, cfg.cat.field, cfg.measure.field, !barIsCategory);
-    if (!category) return null;
-    return {
-      ...base,
-      family: 'category',
-      categoryField: cfg.cat.field,
-      categoryType: inferType(rows, cfg.cat.field),
-      measureField: cfg.measure.field,
-      measureFormat: cfg.measure.format,
-      measureLabel: fieldTitle(cfg.measure),
-      category,
-    };
+    return analyzeCategorySpec(spec, rows, enc, base);
   }
 
   // --- series family: line / area / slope / waterfall, and grouped bar ---
   if (SERIES_TYPES.has(type) || type === 'bar') {
-    const xf = type === 'waterfall' ? enc?.stage : enc?.x;
-    const yf = type === 'waterfall' ? enc?.value : enc?.y;
-    if (!xf || !yf) return null;
-    const series = analyzeSeriesFamily(rows, xf.field, yf.field, enc?.series?.field);
-    if (series.length === 0) return null;
-    const result: ChartInsights = {
-      ...base,
-      family: 'series',
-      categoryField: xf.field,
-      categoryType: inferType(rows, xf.field),
-      measureField: yf.field,
-      measureFormat: yf.format,
-      measureLabel: fieldTitle(yf),
-      series,
-    };
-    if (series.length > 1) {
-      let leader = series[0];
-      let mover = series[0];
-      for (const s of series) {
-        if (s.last.value > leader.last.value) leader = s;
-        if (Math.abs(s.netChange) > Math.abs(mover.netChange)) mover = s;
-      }
-      result.leader = { key: leader.key, value: leader.last.value };
-      result.biggestMover = { key: mover.key, delta: mover.netChange };
-    }
-    return result;
+    return analyzeSeriesSpec(spec, rows, enc, base);
   }
 
   return null;
