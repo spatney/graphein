@@ -162,6 +162,77 @@ export function recordCanvasLabel(
   });
 }
 
+function outsideScrollViewport(rect: DOMRect, origin: { x: number; y: number }, viewport?: Rect): boolean {
+  return !!viewport && (
+    rect.left - origin.x < viewport.x ||
+    rect.right - origin.x > viewport.x + viewport.width ||
+    rect.top - origin.y < viewport.y ||
+    rect.bottom - origin.y > viewport.y + viewport.height
+  );
+}
+
+interface DomPaintContext {
+  background?: string;
+  opacity: number;
+  behindScroll: boolean;
+  clip?: Rect;
+}
+
+function scanDomPaintContext(
+  el: HTMLElement,
+  host: HTMLElement,
+  style: CSSStyleDeclaration,
+  rect: DOMRect,
+  origin: { x: number; y: number },
+  background?: string,
+): DomPaintContext {
+  let actualBackground = background;
+  let opacity = 1;
+  let foundBackground = false;
+  let behindScroll = false;
+  let clip: Rect | undefined;
+  for (let current: HTMLElement | null = el; current; current = current.parentElement) {
+    const computed = current === el ? style : getComputedStyle(current);
+    const alpha = parseFloat(computed.opacity);
+    if (Number.isFinite(alpha)) opacity *= alpha;
+    if (!foundBackground) {
+      const paint = parseColor(computed.backgroundColor);
+      if (paint && paint.a > 0) {
+        actualBackground = paint.a === 1 ? computed.backgroundColor : undefined;
+        foundBackground = true;
+      }
+    }
+    const overflow = [computed.overflow, computed.overflowX, computed.overflowY];
+    const scrolling = overflow.some((v) => v === 'auto' || v === 'scroll');
+    const clips = overflow.some((v) => v === 'hidden' || v === 'clip');
+    if (scrolling || clips) {
+      const bounds = current.getBoundingClientRect();
+      if (bounds.width > 0 && bounds.height > 0) {
+        behindScroll ||= scrolling && (rect.left < bounds.left || rect.right > bounds.right || rect.top < bounds.top || rect.bottom > bounds.bottom);
+        if (clips) clip = intersectClip(clip, bounds, origin);
+      }
+    }
+    if (current === host) break;
+  }
+  return { background: opacity < 1 ? undefined : actualBackground, opacity, behindScroll, clip };
+}
+
+function intersectClip(clip: Rect | undefined, bounds: DOMRect, origin: { x: number; y: number }): Rect {
+  const x = Math.max(clip?.x ?? -Infinity, bounds.left - origin.x);
+  const y = Math.max(clip?.y ?? -Infinity, bounds.top - origin.y);
+  const right = Math.min(clip ? clip.x + clip.width : Infinity, bounds.right - origin.x);
+  const bottom = Math.min(clip ? clip.y + clip.height : Infinity, bounds.bottom - origin.y);
+  return { x, y, width: Math.max(0, right - x), height: Math.max(0, bottom - y) };
+}
+
+function textRangeBox(node: Node): DOMRect | undefined {
+  const range = document.createRange();
+  range.selectNode(node);
+  const ink = typeof range.getBoundingClientRect === 'function' ? range.getBoundingClientRect() : undefined;
+  range.detach();
+  return ink;
+}
+
 /**
  * Snapshot already-mounted DOM text; no retained nodes. Missing DOM layout
  * (e.g. jsdom) returns false rather than inventing measured text geometry.
@@ -187,14 +258,7 @@ export function recordDomLabels(
       measurable = false;
       continue;
     }
-    if (
-      scrollViewport &&
-      (rect.left - origin.x < scrollViewport.x ||
-        rect.right - origin.x > scrollViewport.x + scrollViewport.width ||
-        rect.top - origin.y < scrollViewport.y ||
-        rect.bottom - origin.y > scrollViewport.y + scrollViewport.height)
-    )
-      continue;
+    if (outsideScrollViewport(rect, origin, scrollViewport)) continue;
     const style = getComputedStyle(el);
     if (style.visibility === 'hidden' || style.display === 'none') continue;
     const size = parseFloat(style.fontSize) || 12;
@@ -206,60 +270,9 @@ export function recordDomLabels(
     const fitted =
       style.textOverflow === 'ellipsis' ? fitLabel(text, budget, font) : { text, truncated: false };
     const width = Math.min(rect.width, measureText(fitted.text, font).width);
-    let actualBackground = background;
-    let opacity = 1;
-    let foundBackground = false;
-    let behindScroll = false;
-    let clip: Rect | undefined;
-    for (let current: HTMLElement | null = el; current; current = current.parentElement) {
-      const computed = current === el ? style : getComputedStyle(current);
-      const alpha = parseFloat(computed.opacity);
-      if (Number.isFinite(alpha)) opacity *= alpha;
-      if (!foundBackground) {
-        const paint = parseColor(computed.backgroundColor);
-        if (paint && paint.a > 0) {
-          actualBackground = paint.a === 1 ? computed.backgroundColor : undefined;
-          foundBackground = true;
-        }
-      }
-      const scrolling = [computed.overflow, computed.overflowX, computed.overflowY].some(
-        (v) => v === 'auto' || v === 'scroll',
-      );
-      const clips = [computed.overflow, computed.overflowX, computed.overflowY].some(
-        (v) => v === 'hidden' || v === 'clip',
-      );
-      if (scrolling || clips) {
-        const bounds = current.getBoundingClientRect();
-        if (bounds.width > 0 && bounds.height > 0) {
-          if (
-            scrolling &&
-            (rect.left < bounds.left ||
-              rect.right > bounds.right ||
-              rect.top < bounds.top ||
-              rect.bottom > bounds.bottom)
-          )
-            behindScroll = true;
-          if (clips) {
-            const x = Math.max(clip?.x ?? -Infinity, bounds.left - origin.x);
-            const y = Math.max(clip?.y ?? -Infinity, bounds.top - origin.y);
-            const right = Math.min(clip ? clip.x + clip.width : Infinity, bounds.right - origin.x);
-            const bottom = Math.min(
-              clip ? clip.y + clip.height : Infinity,
-              bounds.bottom - origin.y,
-            );
-            clip = { x, y, width: Math.max(0, right - x), height: Math.max(0, bottom - y) };
-          }
-        }
-      }
-      if (current === host) break;
-    }
-    if (behindScroll) continue;
-    if (opacity < 1) actualBackground = undefined;
-    const range = document.createRange();
-    range.selectNode(node);
-    const ink =
-      typeof range.getBoundingClientRect === 'function' ? range.getBoundingClientRect() : undefined;
-    range.detach();
+    const paint = scanDomPaintContext(el, host, style, rect, origin, background);
+    if (paint.behindScroll) continue;
+    const ink = textRangeBox(node);
     if (!ink) measurable = false;
     ledger.add({
       role,
@@ -275,11 +288,11 @@ export function recordDomLabels(
       angle: 0,
       size,
       color: style.color,
-      opacity,
-      background: actualBackground,
+      opacity: paint.opacity,
+      background: paint.background,
       budget,
       path,
-      clip,
+      clip: paint.clip,
     });
   }
   return measurable;
