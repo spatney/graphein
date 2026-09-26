@@ -1,9 +1,16 @@
 /**
- * Dashboard runtime � `renderDashboard(container, spec)`.
+ * Dashboard runtime — `renderDashboard(container, spec)`.
  *
- * Public browser dashboard API. The implementation is decomposed into shared
- * layout/placement/chrome/selection modules so DOM and headless dashboards plan
- * the same page before painting through their respective backends.
+ * Lays views out on responsive CSS grids, shares one {@link SelectionStore}
+ * across them, and auto-wires cross-interaction (slicers filter charts; chart
+ * clicks cross-highlight charts that share the field). Each view is mounted with
+ * the same `render()` used for standalone charts — the dashboard is mostly a
+ * spec rewriter (see {@link wireViews}) plus layout and a shared bus, so all of
+ * Phase 1's filter/highlight machinery is reused unchanged.
+ *
+ * The implementation is decomposed into shared layout/placement/chrome/selection
+ * modules so DOM and headless dashboards plan the same page before painting
+ * through their respective backends.
  */
 
 import type { DashboardSpec } from '../spec/dashboard';
@@ -61,6 +68,7 @@ export interface DashboardInstance {
   off(event: 'selectionchange', listener: SelectionChangeListener): void;
 }
 
+/** Render an interactive dashboard into a DOM container or selector. */
 export function renderDashboard(
   target: HTMLElement | string,
   spec: DashboardSpec,

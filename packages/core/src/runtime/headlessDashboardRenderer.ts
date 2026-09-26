@@ -35,6 +35,8 @@ const SECTION_SUBTITLE_H = 18;
 const CARD_HEADER_TITLE_H = 22;
 const CARD_HEADER_SUBTITLE_H = 18;
 const ACCENT_W = 5;
+
+/** Composite a translucent dashboard/card colour against an opaque backdrop when possible. */
 function opaqueBackground(color: string, behind?: string): string | undefined {
   const foreground = parseColor(color);
   if (!foreground || ![foreground.r, foreground.g, foreground.b, foreground.a].every(Number.isFinite)) return undefined;
@@ -58,6 +60,7 @@ function explicitTextColor(theme: ThemeInput | undefined, key: 'text' | 'textMut
     (theme.base !== undefined && theme.base !== 'light' && theme.base !== 'dark');
 }
 
+/** Resolve chrome text colour, preserving explicit caller tokens even if they are low-contrast. */
 function chromeTextColor(
   tokens: ThemeTokens, theme: ThemeInput | undefined, key: 'text' | 'textMuted',
   background: string, viewTheme?: ThemeInput,
@@ -78,6 +81,7 @@ function overlapsSlot(a: GridSlot, b: GridSlot): boolean {
   return a.x < b.x + b.w && b.x < a.x + a.w && a.y < b.y + b.h && b.y < a.y + a.h;
 }
 
+/** Paint and ledger a dashboard chrome label for later aggregate diagnostics. */
 function text(
   target: HeadlessTarget,
   ledger: LabelLedger,
@@ -153,6 +157,8 @@ export function renderDashboardToContextImpl(target: HeadlessTarget, spec: Dashb
   const textColor = (key: 'text' | 'textMuted', background = pageBackdrop, viewTheme?: ThemeInput) =>
     chromeTextColor(tokens, spec.theme, key, background, viewTheme);
   const store = target.store ?? createSelectionStore();
+  // Seed dashboard/view param values for static composed views without
+  // clobbering an externally shared selection store.
   for (const param of [...(spec.params ?? []), ...spec.views.flatMap((view) => view.spec.params ?? [])]) {
     if (param.value !== undefined && store.get(param.name) == null) store.set(param.name, param.value ?? null);
   }
@@ -169,6 +175,7 @@ export function renderDashboardToContextImpl(target: HeadlessTarget, spec: Dashb
   ctx.fillRect(0, 0, target.width, target.height);
   ctx.restore();
 
+  // ---- Header: accent rule + title + subtitle ----------------------------
   const titleText = typeof spec.title === 'string' ? spec.title : spec.title?.text;
   let cursorY = pad;
   if (titleText || spec.subtitle) {
@@ -214,6 +221,8 @@ export function renderDashboardToContextImpl(target: HeadlessTarget, spec: Dashb
   }
 
   const wired = wireViews(spec.views as DashboardView[], spec.interactions ?? 'auto') as WiredView[];
+  // Use the same navigator-vs-grid partition as the browser so headless output
+  // cannot drift from DOM layout for compact slicers or explicitly sectioned views.
   const { stripViews, gridViews } = partitionDashboardViews(wired, layout);
   const sections = resolveDashboardSections(gridViews, layout);
   const clippedViews: RenderDiagnostic[] = [];
@@ -235,6 +244,8 @@ export function renderDashboardToContextImpl(target: HeadlessTarget, spec: Dashb
         tokens.spacing.xs
       : 0;
     const cardBackground = cell.background ?? (framed ? tokens.color.surface : pageBackground);
+    // When cards intentionally overlap, a translucent front card may sit over
+    // arbitrary chart pixels; don't invent a page-backed opaque colour for its text audit.
     const cardBackdrop = opaqueBackground(cardBackground, overlapsPaintedCard ? undefined : pageBackdrop) ?? cardBackground;
     ctx.save();
     if (cell.background || framed) {
@@ -303,6 +314,8 @@ export function renderDashboardToContextImpl(target: HeadlessTarget, spec: Dashb
           path: `/views/${viewIndices.get(cell.id)}`,
         });
       } else {
+        // Headless output is a finite bitmap rather than a scrollable page.
+        // Render each child at its natural card size, then report any viewport clipping.
         const pageClip = target.clip ?? { x: 0, y: 0, width: target.width, height: target.height };
         const left = Math.max(contentX, pageClip.x);
         const top = Math.max(contentY, pageClip.y);
@@ -342,6 +355,7 @@ export function renderDashboardToContextImpl(target: HeadlessTarget, spec: Dashb
   };
 
   if (stripViews.length) {
+    // ---- Navigator strip ---------------------------------------------------
     const minW = 200;
     const desiredW = Math.max(minW, 220);
     const perRow = Math.max(1, Math.floor((innerW + gap) / (desiredW + gap)));
@@ -366,6 +380,7 @@ export function renderDashboardToContextImpl(target: HeadlessTarget, spec: Dashb
   }
 
   for (const section of sections) {
+    // ---- Responsive tile grids / optional sections -------------------------
     if (section.section?.title) {
       text(target, ledger, {
         text: section.section.title,

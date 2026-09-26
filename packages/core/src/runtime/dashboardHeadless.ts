@@ -1,4 +1,11 @@
-/** Headless dashboard public adapter. */
+/**
+ * Headless dashboard composition — `renderDashboardToContext`.
+ *
+ * Lays a dashboard's views out on the same responsive grid as the browser
+ * runtime, then paints each view onto one canvas via {@link renderToContext}
+ * translated into its cell. No DOM: the whole page rasterizes to a single PNG
+ * server-side, and the per-view reports fold into one aggregate {@link RenderReport}.
+ */
 
 import type { DashboardSpec } from '../spec/dashboard';
 import type { DashboardRenderReport } from './report';

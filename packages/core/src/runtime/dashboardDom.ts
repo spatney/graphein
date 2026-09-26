@@ -27,9 +27,13 @@ import {
 import { coalescedStore, SourceCellRegistry, type CoalescedSelectionStore } from './dashboardSelection';
 import type { DashboardInstance, RenderDashboardOptions } from './dashboard';
 
+/** DOM label/chrome element recorded for dashboard-level reporting. */
 interface ChromeRecord { el: HTMLElement; role: LabelRole; path: string; background: string }
+/** Mounted child chart instance plus its dashboard identity. */
 interface MountedView { instance: ChartInstance; id: string; index: number; host: HTMLElement }
+/** Child mount deferred until its host is attached and has a final size. */
 interface DeferredMount { el: HTMLElement; view: WiredView; mounted: boolean }
+/** Per-build resolved theme/layout state shared by DOM construction steps. */
 interface BuildState {
   tokens: ThemeTokens;
   layout: ResolvedLayout;
@@ -38,6 +42,7 @@ interface BuildState {
   pagePadding: number;
 }
 
+/** Resolve a dashboard target element from either a DOM node or selector. */
 export function resolveDashboardContainer(target: HTMLElement | string): HTMLElement {
   if (typeof target === 'string') {
     const el = document.querySelector(target);
@@ -47,6 +52,7 @@ export function resolveDashboardContainer(target: HTMLElement | string): HTMLEle
   return target;
 }
 
+/** Create a browser dashboard instance bound to an already-resolved container. */
 export function createDashboardInstance(
   container: HTMLElement,
   spec: DashboardSpec,
@@ -69,6 +75,8 @@ class DashboardRuntime {
   private readonly sourceCells = new SourceCellRegistry();
   private root: HTMLElement | undefined;
   private resizeObs: ResizeObserver | undefined;
+  // Publishes the dashboard config to the DOM and rebuilds on external edits.
+  // Recreated each build() (the root is rebuilt); disconnected in teardown().
   private dashboardInspector: Inspector | undefined;
   private destroyed = false;
   private unsubscribe: (() => void) | undefined;
@@ -125,11 +133,13 @@ class DashboardRuntime {
 
   private build(): void {
     const state = this.createBuildState();
+    // Seed dashboard-level initial param values (without clobbering live ones).
     this.seedParams();
     this.sourceCells.clear();
     this.root = this.createRoot(state);
     this.appendHeader(state);
     const wired = wireViews(this.currentSpec.views as DashboardView[], this.currentSpec.interactions ?? 'auto') as WiredView[];
+    // ---- Partition: top-strip navigators vs grid views ---------------------
     const { stripViews, gridViews } = partitionDashboardViews(wired, { ...state.layout, navigators: state.layout.navigators ?? 'top' });
     const deferred: DeferredMount[] = [];
     const groups = this.appendContent(stripViews, gridViews, state, deferred);
@@ -175,6 +185,7 @@ class DashboardRuntime {
   private appendHeader({ tokens }: BuildState): void {
     const titleText = typeof this.currentSpec.title === 'string' ? this.currentSpec.title : this.currentSpec.title?.text;
     if (!this.root || (!titleText && !this.currentSpec.subtitle)) return;
+    // ---- Header: accent rule + title + subtitle ----------------------------
     const header = document.createElement('div');
     Object.assign(header.style, { display: 'flex', alignItems: 'center', gap: `${tokens.spacing.md}px`, padding: `0 ${tokens.spacing.xs}px` });
     const accent = document.createElement('div');
@@ -220,6 +231,7 @@ class DashboardRuntime {
   }
 
   private appendNavigator(views: WiredView[], { layout }: BuildState, deferred: DeferredMount[]): void {
+    // ---- Navigator strip ---------------------------------------------------
     const strip = document.createElement('div');
     Object.assign(strip.style, { display: 'flex', flexWrap: 'wrap', alignItems: 'flex-start', gap: `${layout.gap}px` });
     for (const view of views) {
@@ -248,6 +260,7 @@ class DashboardRuntime {
   }
 
   private appendSectionShell(plan: ReturnType<typeof resolveDashboardSections>[number], state: BuildState, deferred: DeferredMount[]) {
+    // ---- Responsive tile grids / optional sections -------------------------
     let parent: HTMLElement = this.root!;
     if (!plan.explicit) return { parent };
     const section = document.createElement('section');
@@ -326,6 +339,8 @@ class DashboardRuntime {
     const hasCardChrome = !!(view.title || view.subtitle || view.accent || view.background || view.frame === false || view.padding === 'none');
     if (!hasCardChrome) return { cell, host: cell };
     Object.assign(cell.style, { display: 'flex', flexDirection: 'column' });
+    // Remember the intended display so the responsive pass in applyLayout can
+    // restore it after toggling visibility (it must not clobber `flex`).
     cell.dataset.cardDisplay = 'flex';
     this.appendCardAccent(cell, view);
     this.appendCardHeader(cell, view, tokens);
@@ -401,6 +416,9 @@ class DashboardRuntime {
   }
 
   private attachAndLayout(state: BuildState, groups: { grid: HTMLElement; cells: DashboardCell[]; baseCols: number }[], deferred: DeferredMount[]): void {
+    // Attach, set every grid's columns/spans, THEN mount — so each cell already
+    // has its final size and every view draws correctly on first paint (no
+    // mount-at-wrong-size churn, no reliance on a later resize to correct it).
     this.container.appendChild(this.root!);
     this.applyLayout(this.measure(state.baseCols), state, groups);
     this.mountDeferred(deferred);
@@ -419,6 +437,7 @@ class DashboardRuntime {
   }
 
   private applyLayout(width: number, state: BuildState, groups: { grid: HTMLElement; cells: DashboardCell[]; baseCols: number }[]): void {
+    // ---- Layout engine: reflow tile spans/columns by available width -------
     for (const group of groups) {
       const gridWidth = Math.round(group.grid.getBoundingClientRect().width || width);
       const effCols = this.effectiveCols(gridWidth, group.baseCols, state.breakpoints);
@@ -448,6 +467,13 @@ class DashboardRuntime {
   }
 
   private mountDeferred(deferred: DeferredMount[]): void {
+    // Views are mounted via `render()`, which measures the host to size its
+    // canvas/overlay. A host that is still detached measures 0 and falls back to
+    // a 640px default — and because ResizeObserver delivers no initial callback
+    // for a detached element, the corrective post-attach resize is skipped, so
+    // the view stays at 640px (overflowing/clipping its cell — most visibly a
+    // slicer whose right handle is clipped). So we build the skeleton first and
+    // defer every mount until after the root is in the document.
     for (const m of deferred) {
       if (!m.mounted && this.root?.contains(m.el) && this.isVisibleForInitialMount(m.el)) {
         this.mount(m.el, m.view);
@@ -492,6 +518,8 @@ class DashboardRuntime {
   }
 
   private applyExternalEdit(config: Record<string, unknown>): void {
+    // External DOM edit of the dashboard's data-graphein-spec: merge with in-memory
+    // data, validate, then rebuild. Invalid edits are ignored (last good kept).
     if (this.destroyed) return;
     const merged = { ...config, data: this.currentSpec.data } as DashboardSpec;
     if (validateSpec(merged).errors.length > 0) return;
