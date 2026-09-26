@@ -1,6 +1,7 @@
 import { describe, it, expect } from 'vitest';
 import type { ChartSpec, DashboardSpec } from 'graphein';
-import { renderChart, renderToPNG } from './index';
+import { renderChart, renderToPNG, validateRenderImageOptions, VERSION } from './index';
+import pkg from '../package.json';
 
 const PNG_SIGNATURE = [0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a];
 
@@ -175,6 +176,10 @@ const SPECS: Record<string, ChartSpec> = {
 };
 
 describe('@graphein/node — renderChart', () => {
+  it('keeps VERSION in sync with package.json', () => {
+    expect(VERSION).toBe(pkg.version);
+  });
+
   for (const [name, spec] of Object.entries(SPECS)) {
     it(`renders ${name} to a valid PNG with a report`, () => {
       const { png, report, width, height } = renderChart(spec, { width: 640, height: 400, dpr: 2 });
@@ -197,6 +202,14 @@ describe('@graphein/node — renderChart', () => {
     const { width, height } = renderChart(SPECS.line);
     expect(width).toBe(1600);
     expect(height).toBe(1000);
+  });
+
+  it('rejects invalid and unsafe canvas dimensions before rendering', () => {
+    expect(() => renderChart(SPECS.bar, { dpr: 0 })).toThrow(/dpr.*between 0.25 and 4/);
+    expect(() => renderChart(SPECS.bar, { width: -1 })).toThrow(/width.*between 1 and 8192/);
+    expect(() => renderChart(SPECS.bar, { height: Number.POSITIVE_INFINITY })).toThrow(/height.*finite/);
+    expect(() => renderChart(SPECS.bar, { width: 8192, height: 8192, dpr: 2 })).toThrow(/pixel cap/);
+    expect(validateRenderImageOptions({ width: 8192, height: 8192, dpr: 1 }).pixelWidth).toBe(8192);
   });
 
   it('surfaces the render report so an agent can critique without vision', () => {

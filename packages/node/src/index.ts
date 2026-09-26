@@ -99,6 +99,55 @@ const DEFAULT_WIDTH = 800;
 const DEFAULT_HEIGHT = 500;
 const DEFAULT_DPR = 2;
 
+/** Hard bounds that keep headless renders from creating invalid or enormous canvases. */
+export const RENDER_LIMITS = Object.freeze({
+  minWidth: 1,
+  maxWidth: 8192,
+  minHeight: 1,
+  maxHeight: 8192,
+  minDpr: 0.25,
+  maxDpr: 4,
+  maxPixels: 67_108_864,
+});
+
+export interface ResolvedRenderImageOptions {
+  /** Logical width in CSS pixels. */
+  width: number;
+  /** Logical height in CSS pixels. */
+  height: number;
+  /** Device pixel ratio. */
+  dpr: number;
+  /** Rounded raster width in physical pixels. */
+  pixelWidth: number;
+  /** Rounded raster height in physical pixels. */
+  pixelHeight: number;
+}
+
+function assertFiniteInRange(name: string, value: number, min: number, max: number, unit: string): void {
+  if (!Number.isFinite(value) || value < min || value > max) {
+    throw new RangeError(`Graphein render option "${name}" must be a finite number between ${min} and ${max}${unit ? ` ${unit}` : ''}.`);
+  }
+}
+
+/** Validate and resolve render sizing options before allocating a canvas. */
+export function validateRenderImageOptions(options: RenderImageOptions = {}): ResolvedRenderImageOptions {
+  const width = options.width ?? DEFAULT_WIDTH;
+  const height = options.height ?? DEFAULT_HEIGHT;
+  const dpr = options.dpr ?? DEFAULT_DPR;
+  assertFiniteInRange('width', width, RENDER_LIMITS.minWidth, RENDER_LIMITS.maxWidth, 'CSS pixels');
+  assertFiniteInRange('height', height, RENDER_LIMITS.minHeight, RENDER_LIMITS.maxHeight, 'CSS pixels');
+  assertFiniteInRange('dpr', dpr, RENDER_LIMITS.minDpr, RENDER_LIMITS.maxDpr, '');
+  const pixelWidth = Math.round(width * dpr);
+  const pixelHeight = Math.round(height * dpr);
+  const pixels = pixelWidth * pixelHeight;
+  if (!Number.isSafeInteger(pixels) || pixels > RENDER_LIMITS.maxPixels) {
+    throw new RangeError(
+      `Graphein render size ${pixelWidth}×${pixelHeight} (${pixels.toLocaleString('en-US')} pixels) exceeds the ${RENDER_LIMITS.maxPixels.toLocaleString('en-US')}-pixel cap. Reduce width, height, or dpr.`,
+    );
+  }
+  return { width, height, dpr, pixelWidth, pixelHeight };
+}
+
 function registerFonts(fonts: FontFace[] | undefined): FontRegistration[] {
   return (fonts ?? []).map((f) => {
     try {
@@ -140,14 +189,9 @@ export function renderChart(spec: DashboardSpec, options?: RenderImageOptions): 
 export function renderChart(spec: ChartSpec, options?: RenderImageOptions): NodeRenderResult;
 export function renderChart(spec: AnySpec, options?: RenderImageOptions): NodeRenderResult<AnyRenderReport>;
 export function renderChart(spec: AnySpec, options: RenderImageOptions = {}): NodeRenderResult<AnyRenderReport> {
-  const width = options.width ?? DEFAULT_WIDTH;
-  const height = options.height ?? DEFAULT_HEIGHT;
-  const dpr = options.dpr ?? DEFAULT_DPR;
+  const { width, height, dpr, pixelWidth: pxW, pixelHeight: pxH } = validateRenderImageOptions(options);
 
   const fontRegistrations = registerFonts(options.fonts);
-
-  const pxW = Math.max(1, Math.round(width * dpr));
-  const pxH = Math.max(1, Math.round(height * dpr));
 
   const canvas = createCanvas(pxW, pxH);
   const ctx = canvas.getContext('2d');
@@ -221,4 +265,4 @@ export type {
   ValidationError,
 } from 'graphein';
 
-export const VERSION = '0.7.0';
+export const VERSION = '0.19.0';

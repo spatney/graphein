@@ -6,6 +6,7 @@
  * in-memory transport in tests.
  */
 import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
+import { RENDER_LIMITS } from '@graphein/node';
 import { z } from 'zod';
 import {
   critiqueChartHandler,
@@ -19,7 +20,7 @@ import {
 import { RESOURCES, readResourceFile } from './resources.js';
 
 /** Package version, surfaced as the MCP server version. */
-export const VERSION = '0.3.0';
+export const VERSION = '0.19.0';
 
 const SERVER_INSTRUCTIONS = `Graphein is an agent-first data-visualization library: you describe a chart as one JSON ChartSpec ({ type, data, encoding, ... }) and it renders. This server lets you build correct charts without prior knowledge of the API.
 
@@ -62,6 +63,12 @@ const qualitySchema = z.union([
 
 const repairLevelSchema = z.enum(['safe', 'data']).optional()
   .describe('Independent repair policy: safe (default), or explicitly opt in to data-aware field/encoding inference.');
+const widthSchema = z.number().min(RENDER_LIMITS.minWidth).max(RENDER_LIMITS.maxWidth).optional()
+  .describe(`Logical width in CSS px (default 800; ${RENDER_LIMITS.minWidth}-${RENDER_LIMITS.maxWidth}).`);
+const heightSchema = z.number().min(RENDER_LIMITS.minHeight).max(RENDER_LIMITS.maxHeight).optional()
+  .describe(`Logical height in CSS px (default 500; ${RENDER_LIMITS.minHeight}-${RENDER_LIMITS.maxHeight}).`);
+const dprSchema = z.number().min(RENDER_LIMITS.minDpr).max(RENDER_LIMITS.maxDpr).optional()
+  .describe(`Device pixel ratio for crisp output (default 2; ${RENDER_LIMITS.minDpr}-${RENDER_LIMITS.maxDpr}; total raster pixels capped at ${RENDER_LIMITS.maxPixels.toLocaleString('en-US')}).`);
 
 /**
  * Build a fully-configured Graphein MCP server. The caller connects it to a
@@ -83,9 +90,9 @@ export function createServer(): McpServer {
         'The one-call loop: validate a ChartSpec, auto-repair safe mistakes, render it to a PNG, and return the image plus a vision-free critique (render report, lint warnings, repairs applied). If the spec cannot be made valid, returns structured errors with JSON-Patch fixes instead of an image. Every type rasterizes headlessly — kpi, table, matrix, slicers and dashboard render static canvas snapshots.',
       inputSchema: {
         spec: specSchema,
-        width: z.number().int().positive().optional().describe('Logical width in CSS px (default 800).'),
-        height: z.number().int().positive().optional().describe('Logical height in CSS px (default 500).'),
-        dpr: z.number().positive().optional().describe('Device pixel ratio for crisp output (default 2).'),
+        width: widthSchema,
+        height: heightSchema,
+        dpr: dprSchema,
         repair: z
           .boolean()
           .optional()
@@ -105,9 +112,9 @@ export function createServer(): McpServer {
         'Validate a ChartSpec, auto-repair safe mistakes, render it headlessly, and return only the RenderReport, deterministic summary, lint warnings, and repairs applied — no base64 PNG. Use this when you need diagnostics but not an image.',
       inputSchema: {
         spec: specSchema,
-        width: z.number().int().positive().optional().describe('Logical width in CSS px (default 800).'),
-        height: z.number().int().positive().optional().describe('Logical height in CSS px (default 500).'),
-        dpr: z.number().positive().optional().describe('Device pixel ratio for layout parity (default 2).'),
+        width: widthSchema,
+        height: heightSchema,
+        dpr: dprSchema,
         repair: z
           .boolean()
           .optional()

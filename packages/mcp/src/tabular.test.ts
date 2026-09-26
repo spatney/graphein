@@ -23,6 +23,20 @@ describe('parseTabularText', () => {
     ]);
   });
 
+  it('preserves identifier-like values with leading zeroes', () => {
+    expect(parseTabularText('id,value\n00123,5\n00456,7')).toEqual([
+      { id: '00123', value: 5 },
+      { id: '00456', value: 7 },
+    ]);
+  });
+
+  it('keeps mixed or non-lossless columns as strings while coercing consistent numeric columns', () => {
+    expect(parseTabularText('id,ratio,count\n1,0.5,2\n002,0.75,3')).toEqual([
+      { id: '1', ratio: 0.5, count: 2 },
+      { id: '002', ratio: 0.75, count: 3 },
+    ]);
+  });
+
   it('rejects malformed quoted fields', () => {
     expect(() => parseTabularText('name,note\nAcme,"unterminated')).toThrow(TabularParseError);
   });

@@ -59,6 +59,7 @@ export const RESOURCES: GrapheinResource[] = [
 ];
 
 const cache = new Map<string, string>();
+const allowedResourceFiles = new Set(RESOURCES.map((r) => r.file));
 
 /**
  * Read a bundled resource file's text, cached. Resolved relative to this module
@@ -66,6 +67,9 @@ const cache = new Map<string, string>();
  * `resources/` dir always sits one level up from either.
  */
 export function readResourceFile(file: string): string {
+  if (!allowedResourceFiles.has(file)) {
+    throw new Error(`Unknown Graphein MCP resource "${file}".`);
+  }
   const hit = cache.get(file);
   if (hit !== undefined) return hit;
   const url = new URL(`../resources/${file}`, import.meta.url);

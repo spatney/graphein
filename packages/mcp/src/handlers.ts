@@ -23,7 +23,7 @@ import {
   type RepairOptions,
   type ValidationError,
 } from 'graphein';
-import { NodeRenderError, renderChart } from '@graphein/node';
+import { NodeRenderError, renderChart, validateRenderImageOptions } from '@graphein/node';
 import { parseInlineData, parseTabularText } from './tabular.js';
 
 /** A subset of MCP content blocks the handlers emit. */
@@ -114,6 +114,21 @@ function parseErrorResult(e: unknown, quality?: RenderArgs['quality']): ToolResu
   };
 }
 
+function optionErrorResult(e: unknown, quality?: RenderArgs['quality']): ToolResult {
+  const payload = {
+    ok: false,
+    rendered: false,
+    stage: 'options',
+    message: e instanceof Error ? e.message : String(e),
+    ...(quality ? {
+      quality: draft(undefined, { repair: false, quality }).quality,
+    } : {}),
+  };
+  return {
+    isError: true, content: [json(payload)], structuredContent: payload,
+  };
+}
+
 function specWithParsedData(spec: unknown): unknown {
   return parseInlineData(spec);
 }
@@ -175,6 +190,11 @@ export function critiqueChartHandler(args: CritiqueArgs): ToolResult {
 
 function renderOrCritique(args: RenderArgs, includeImage: boolean): ToolResult {
   const { spec, width, height, dpr, repair = true, repairLevel, quality } = args;
+  try {
+    validateRenderImageOptions({ width, height, dpr });
+  } catch (e) {
+    return optionErrorResult(e, quality);
+  }
   let working: unknown;
   try {
     working = specWithParsedData(spec);

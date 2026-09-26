@@ -14,7 +14,7 @@
  * Usage:
  *   node packages/mcp/examples/sales-by-region.mjs [input.csv] [output.png]
  *
- * Defaults render the bundled "5000 Sales Records.csv" next to it as a PNG.
+ * Defaults render the bundled "sales-by-region.csv" next to it as a PNG.
  * (Build the server first: `npm run build --workspace graphein-mcp`.)
  */
 import { readFileSync, writeFileSync } from 'node:fs';
@@ -26,9 +26,7 @@ import { StdioClientTransport } from '@modelcontextprotocol/sdk/client/stdio.js'
 const here = dirname(fileURLToPath(import.meta.url));
 const SERVER = resolve(here, '../dist/server.js');
 
-const INPUT =
-  process.argv[2] ??
-  'C:/Users/sachi/iCloudDrive/Documents/Test files/csv/5000 Sales Records.csv';
+const INPUT = process.argv[2] ?? resolve(here, 'sales-by-region.csv');
 const OUTPUT = process.argv[3] ?? resolve(dirname(INPUT), 'sales-by-region.png');
 
 // --- 1. Shape the data -------------------------------------------------------
