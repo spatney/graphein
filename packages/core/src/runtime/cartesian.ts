@@ -397,23 +397,21 @@ export interface SharedScales {
   colorOf?: (key: string) => string;
 }
 
-export function buildCartesianModel(
+interface SeriesResolution {
+  series: ResolvedSeries[];
+  seriesField?: string;
+  colorOf: (key: string) => string;
+  colorDomain: string[];
+}
+
+function resolveSeries(
   spec: CartesianChartSpec,
   tokens: ThemeTokens,
+  data: readonly Datum[],
+  yField: string,
   opts: BuildOptions,
-): CartesianModel {
-  const data = spec.data ?? [];
+): SeriesResolution {
   const enc = spec.encoding;
-  const xField = enc.x.field;
-  const yField = enc.y.field;
-  const xType = fieldType(spec, enc.x, 'nominal');
-  const xKind = xKindFor(spec, xType);
-  // Horizontal bars swap the axes' pixel directions: the category band runs down
-  // the y-axis and the value scale runs across the x-axis. Gated to `bar` so every
-  // other chart (and vertical bars) build exactly as before.
-  const horizontal = spec.type === 'bar' && spec.orientation === 'horizontal';
-
-  // --- Series split + colors ---
   const seriesField = resolveSeriesField(spec);
   const rawSeries: Series[] = groupBySeries(data, seriesField);
   const seriesKeys = rawSeries.map((s) => s.key);
@@ -443,163 +441,169 @@ export function buildCartesianModel(
     value: s.value,
     rows: s.rows,
   }));
+  return { series, seriesField, colorOf, colorDomain };
+}
 
-  const stacked = isStacked(spec, series.length);
-  const xAxisCfg = axisCfg(spec, 'x');
-  const yAxisCfg = axisCfg(spec, 'y');
+interface XDomainResolution {
+  categoryList?: CategoryRecord[];
+  categories?: string[];
+  xDomainNum: [number, number] | null;
+}
 
-  // --- Domains (pixel-independent) ---
-  let categoryList: CategoryRecord[] | undefined;
-  let categories: string[] | undefined;
-  let xDomainNum: [number, number] | null = null;
+function resolveXDomain(
+  spec: CartesianChartSpec,
+  data: readonly Datum[],
+  xField: string,
+  xKind: XKind,
+  xAxisCfg: AxisConfig,
+  opts: BuildOptions,
+): XDomainResolution {
   if (xKind === 'band' || xKind === 'point') {
-    const cfgDomain = enc.x.scale?.domain;
-    categoryList = opts.shared?.categories
+    const cfgDomain = spec.encoding.x.scale?.domain;
+    const categoryList = opts.shared?.categories
       ? opts.shared.categories.map((key) => ({ key, label: key, raw: key }))
       : categoryRecords(
           data,
           xField,
           Array.isArray(cfgDomain) ? cfgDomain : undefined,
-          enc.x.format ?? xAxisCfg?.format,
+          spec.encoding.x.format ?? xAxisCfg?.format,
         );
-    categories = categoryList.map((category) => category.key);
-  } else if (xKind === 'time') {
-    if (opts.shared?.xDomain) {
-      xDomainNum = opts.shared.xDomain;
-    } else {
-      const domain = enc.x.scale?.domain;
-      const start = domain?.length === 2 ? toDate(domain[0]) : null;
-      const stop = domain?.length === 2 ? toDate(domain[1]) : null;
-      if (start && stop) {
-        xDomainNum = [start.getTime(), stop.getTime()];
-      } else {
-        const read = accessor(xField);
-        let lo = Infinity;
-        let hi = -Infinity;
-        for (const row of data) {
-          const ms = toDate(read(row))?.getTime();
-          if (ms === undefined) continue;
-          lo = Math.min(lo, ms);
-          hi = Math.max(hi, ms);
-        }
-        xDomainNum = lo === Infinity ? [0, 1] : [lo, hi];
-      }
-    }
-  } else if (opts.shared?.xDomain) {
-    xDomainNum = opts.shared.xDomain;
-  } else {
-    // A linear x axis is niced on a finer grid (10 steps) than its tick count, so
-    // the data fills the plot instead of stretching the domain to the next
-    // labelled tick — e.g. [-25, 104] → [-30, 110] rather than [-40, 120].
-    const resolved = resolveContinuousDomain({
-      data,
-      field: xField,
-      scale: enc.x.scale,
-      tickCount: xAxisCfg.ticks ?? 8,
-      niceDefault: false,
-    });
-    xDomainNum = resolved.domain;
-    if (!resolved.explicit && !resolved.log && enc.x.scale?.nice !== false) {
-      xDomainNum = niceDomain(xDomainNum[0], xDomainNum[1], 10);
-    }
+    return { categoryList, categories: categoryList.map((category) => category.key), xDomainNum: null };
   }
-
-  const yScaleCfg = enc.y.scale;
-  const yIsLog = yScaleCfg?.type === 'log';
-  const yBase = yScaleCfg?.base ?? 10;
-  const yClamp = yScaleCfg?.clamp === true;
-  const sharedY = opts.shared?.yDomain;
-  let yDomain: [number, number];
-  if (sharedY) {
-    yDomain = sharedY;
-  } else if (stacked) {
-    yDomain = stackedYExtent(data, xField, yField);
-  } else {
-    const ext = extent(data, yField) ?? [0, 1];
-    yDomain = [ext[0], ext[1]];
+  if (xKind === 'time') {
+    if (opts.shared?.xDomain) return { xDomainNum: opts.shared.xDomain };
+    const domain = spec.encoding.x.scale?.domain;
+    const start = domain?.length === 2 ? toDate(domain[0]) : null;
+    const stop = domain?.length === 2 ? toDate(domain[1]) : null;
+    if (start && stop) return { xDomainNum: [start.getTime(), stop.getTime()] };
+    const read = accessor(xField);
+    let lo = Infinity;
+    let hi = -Infinity;
+    for (const row of data) {
+      const ms = toDate(read(row))?.getTime();
+      if (ms === undefined) continue;
+      lo = Math.min(lo, ms);
+      hi = Math.max(hi, ms);
+    }
+    return { xDomainNum: lo === Infinity ? [0, 1] : [lo, hi] };
   }
-  const yTickCount = yAxisCfg.ticks ?? 6;
+  if (opts.shared?.xDomain) return { xDomainNum: opts.shared.xDomain };
+  // A linear x axis is niced on a finer grid (10 steps) than its tick count, so
+  // the data fills the plot instead of stretching the domain to the next
+  // labelled tick — e.g. [-25, 104] → [-30, 110] rather than [-40, 120].
+  const resolved = resolveContinuousDomain({
+    data,
+    field: xField,
+    scale: spec.encoding.x.scale,
+    tickCount: xAxisCfg.ticks ?? 8,
+    niceDefault: false,
+  });
+  let xDomainNum = resolved.domain;
+  if (!resolved.explicit && !resolved.log && spec.encoding.x.scale?.nice !== false) {
+    xDomainNum = niceDomain(xDomainNum[0], xDomainNum[1], 10);
+  }
+  return { xDomainNum };
+}
 
-  // Tick values and the y-domain must be derived together so that the first and
-  // last tick sit exactly on the plot edges (otherwise labels spill past the axis).
-  // A shared (facet) domain is treated like an explicit domain — never re-expanded,
-  // so every panel keeps identical scales.
-  const yResolved = resolveContinuousDomain({
+function resolveYDomainAndTicks(
+  spec: CartesianChartSpec,
+  data: readonly Datum[],
+  xField: string,
+  yField: string,
+  stacked: boolean,
+  yAxisCfg: AxisConfig,
+  sharedY?: [number, number],
+): { yDomain: [number, number]; yTickValues: number[]; yLabels: string[] } {
+  const rawDomain = sharedY
+    ? sharedY
+    : stacked
+      ? stackedYExtent(data, xField, yField)
+      : (extent(data, yField) ?? [0, 1]);
+  const resolved = resolveContinuousDomain({
     data,
     field: yField,
-    scale: yScaleCfg,
-    rawDomain: yDomain,
+    scale: spec.encoding.y.scale,
+    rawDomain,
     zeroDefault: wantsZeroBaseline(spec),
-    tickCount: yTickCount,
+    tickCount: yAxisCfg.ticks ?? 6,
     explicitTicks: yAxisCfg.tickValues,
     sharedDomain: sharedY,
   });
-  yDomain = yResolved.domain;
-  const yTickValues = yResolved.tickValues;
+  return {
+    yDomain: resolved.domain,
+    yTickValues: resolved.tickValues,
+    yLabels: numericTickLabels(resolved.tickValues, spec.encoding.y.format ?? yAxisCfg.format),
+  };
+}
 
-  // --- Tick labels (pixel-independent) ---
-  const yLabels = numericTickLabels(yTickValues, enc.y.format ?? yAxisCfg.format);
-
-  let xTickValues: Array<number | string>;
-  let xLabels: string[];
-  let xStepMs = 0;
+function resolveXTicksAndLabels(
+  spec: CartesianChartSpec,
+  xKind: XKind,
+  xAxisCfg: AxisConfig,
+  categories: string[] | undefined,
+  categoryList: CategoryRecord[] | undefined,
+  xDomainNum: [number, number] | null,
+): { xTickValues: Array<number | string>; xLabels: string[] } {
   if (categories) {
-    xTickValues = categories;
-    xLabels = categoryList?.map((c) => c.label) ?? categories.map((c) => c);
-  } else if (xKind === 'time') {
-    const xt = timeTicks(xDomainNum![0], xDomainNum![1], xAxisCfg.ticks ?? 7);
-    xTickValues = xt;
-    xStepMs = xt.length > 1 ? xt[1] - xt[0] : 0;
-    xLabels = xt.map((v) => (enc.x.format ? formatValue(v, enc.x.format) : smartDate(v, xStepMs)));
-  } else {
-    const xLo = Math.min(xDomainNum![0], xDomainNum![1]);
-    const xHi = Math.max(xDomainNum![0], xDomainNum![1]);
-    const xExplicitTicks =
-      xAxisCfg.tickValues && xAxisCfg.tickValues.length ? xAxisCfg.tickValues.slice() : null;
-    let xt: number[];
-    if (xExplicitTicks) {
-      xt = xExplicitTicks.filter((v) => v >= xLo - 1e-9 && v <= xHi + 1e-9);
-    } else if (enc.x.scale?.type === 'log') {
-      xt = logScale({ domain: xDomainNum!, range: [0, 1], base: enc.x.scale.base ?? 10 })
-        .ticks(xAxisCfg.ticks ?? 8)
-        .filter((v) => v > 0 && v >= xLo - 1e-9 && v <= xHi + 1e-9);
-    } else {
-      xt = numericTickValues(xDomainNum![0], xDomainNum![1], xAxisCfg.ticks ?? 8).filter(
-        (v) => v >= xLo - 1e-9 && v <= xHi + 1e-9,
-      );
-    }
-    xTickValues = xt;
-    xLabels = numericTickLabels(xt, enc.x.format ?? xAxisCfg.format);
+    return {
+      xTickValues: categories,
+      xLabels: categoryList?.map((c) => c.label) ?? categories.map((c) => c),
+    };
   }
+  if (xKind === 'time') {
+    const xt = timeTicks(xDomainNum![0], xDomainNum![1], xAxisCfg.ticks ?? 7);
+    const stepMs = xt.length > 1 ? xt[1] - xt[0] : 0;
+    return {
+      xTickValues: xt,
+      xLabels: xt.map((v) => (spec.encoding.x.format ? formatValue(v, spec.encoding.x.format) : smartDate(v, stepMs))),
+    };
+  }
+  const xLo = Math.min(xDomainNum![0], xDomainNum![1]);
+  const xHi = Math.max(xDomainNum![0], xDomainNum![1]);
+  const explicitTicks = xAxisCfg.tickValues && xAxisCfg.tickValues.length ? xAxisCfg.tickValues.slice() : null;
+  const xt = explicitTicks
+    ? explicitTicks.filter((v) => v >= xLo - 1e-9 && v <= xHi + 1e-9)
+    : spec.encoding.x.scale?.type === 'log'
+      ? logScale({ domain: xDomainNum!, range: [0, 1], base: spec.encoding.x.scale.base ?? 10 })
+          .ticks(xAxisCfg.ticks ?? 8)
+          .filter((v) => v > 0 && v >= xLo - 1e-9 && v <= xHi + 1e-9)
+      : numericTickValues(xDomainNum![0], xDomainNum![1], xAxisCfg.ticks ?? 8).filter(
+          (v) => v >= xLo - 1e-9 && v <= xHi + 1e-9,
+        );
+  return { xTickValues: xt, xLabels: numericTickLabels(xt, spec.encoding.x.format ?? xAxisCfg.format) };
+}
 
-  // --- Frame (reserve title/legend/axis space) ---
-  const xShow = xAxisCfg.show !== false;
-  const yShow = yAxisCfg.show !== false;
+function buildFrameAndLegend(input: {
+  spec: CartesianChartSpec;
+  tokens: ThemeTokens;
+  opts: BuildOptions;
+  series: ResolvedSeries[];
+  seriesField?: string;
+  categories?: string[];
+  xLabels: string[];
+  yLabels: string[];
+  horizontal: boolean;
+  xAxisCfg: AxisConfig;
+  yAxisCfg: AxisConfig;
+}): { frame: Frame; legendHits?: LegendHitRegion[] } {
+  const { spec, tokens, opts, series, seriesField, categories, xLabels, yLabels, horizontal, xAxisCfg, yAxisCfg } = input;
   const legend = legendDefaults(spec, series.length);
   const legendItems: LegendItem[] = series.map((s) => ({
     label: s.label,
     color: s.color,
     symbol: spec.type === 'scatter' ? 'circle' : spec.type === 'line' ? 'line' : 'square',
   }));
-  const padding = { ...NO_PADDING, ...spec.padding };
-  const titleInput = resolveTitle(spec);
-
-  // The category axis carries the (possibly rotated) band labels; the value axis
-  // carries edge-anchored numeric labels. `computeFrame` reserves the bottom gutter
-  // from its `xAxis` and the left gutter from its `yAxis`, so for horizontal bars we
-  // simply feed the category labels as the left axis and the value labels as the
-  // bottom — reserving a wide left gutter for long category names, no frame changes.
   const categoryAxisInput = {
-    show: xShow,
+    show: xAxisCfg.show !== false,
     labels: xLabels,
-    title: resolveAxisTitle(enc.x, xAxisCfg),
+    title: resolveAxisTitle(spec.encoding.x, xAxisCfg),
     edgeAnchored: !categories,
     labelAngle: xAxisCfg.labelAngle,
   };
   const valueAxisInput = {
-    show: yShow,
+    show: yAxisCfg.show !== false,
     labels: yLabels,
-    title: resolveAxisTitle(enc.y, yAxisCfg),
+    title: resolveAxisTitle(spec.encoding.y, yAxisCfg),
     edgeAnchored: true,
   };
   const frame = computeFrame({
@@ -609,123 +613,174 @@ export function buildCartesianModel(
     originY: opts.originY,
     titleGap: opts.titleGap,
     minimumPlotSize: opts.minimumPlotSize,
-    padding,
+    padding: { ...NO_PADDING, ...spec.padding },
     font: tokens.font,
-    title: titleInput,
-    legend:
-      legend.show && legendItems.length > 1
-        ? { items: legendItems, position: legend.position }
-        : undefined,
+    title: resolveTitle(spec),
+    legend: legend.show && legendItems.length > 1 ? { items: legendItems, position: legend.position } : undefined,
     xAxis: horizontal ? valueAxisInput : categoryAxisInput,
     yAxis: horizontal ? categoryAxisInput : valueAxisInput,
   });
-  const legendHits =
-    legendInteractive(spec) && seriesField && frame.legendItems
-      ? frame.legendItems.map((item, i): LegendHitRegion => {
-          // Cover the whole legend item — swatch *and* label — so clicking the
-          // text toggles the series, not just the small color chip.
-          const rowH = Math.max(LEGEND_SWATCH, Math.round(tokens.font.size.small * 1.35));
-          const midY = item.y + LEGEND_SWATCH / 2;
-          return {
-            rect: {
-              x: item.x,
-              y: midY - rowH / 2,
-              width: item.width,
-              height: rowH,
-            },
-            key: series[i]?.key ?? item.label,
-            value: series[i]?.value ?? item.label,
-            label: item.label,
-          };
-        })
-      : undefined;
-  const plot = frame.plot;
+  const legendHits = legendInteractive(spec) && seriesField && frame.legendItems
+    ? frame.legendItems.map((item, i): LegendHitRegion => {
+        const rowH = Math.max(LEGEND_SWATCH, Math.round(tokens.font.size.small * 1.35));
+        const midY = item.y + LEGEND_SWATCH / 2;
+        return {
+          rect: { x: item.x, y: midY - rowH / 2, width: item.width, height: rowH },
+          key: series[i]?.key ?? item.label,
+          value: series[i]?.value ?? item.label,
+          label: item.label,
+        };
+      })
+    : undefined;
+  return { frame, legendHits };
+}
 
-  // Scatter bubbles are drawn with a pixel radius around each point, but the
-  // scale domains end exactly at the data extremes — so a mark at an extreme
-  // extends past the plot rect and is clipped. Reserve the largest possible
-  // bubble radius on every edge (in pixel space, so it works for linear/log/time
-  // x alike) by insetting the scale ranges; the clip + axis frame stay at the
-  // full plot rect. `maxScatterRadius` mirrors the renderer's sizing so the inset
-  // always matches the biggest bubble drawn. Capped so tiny facet cells never
-  // invert their range.
-  const scatterInset =
-    spec.type === 'scatter'
-      ? Math.min(
-          maxScatterRadius(spec as ScatterSpec, plot.width, plot.height) + SCATTER_EDGE_MARGIN,
-          Math.min(plot.width, plot.height) * 0.4,
-        )
-      : 0;
-
-  // Point annotations / auto-insight callouts can overflow the extremes too; fold
-  // their per-edge reservation together with the scatter inset. (Horizontal bars
-  // swap axes and annotate rarely, so keep them on the symmetric scatter inset.)
+function scaleInsets(
+  spec: CartesianChartSpec,
+  plot: Rect,
+  yDomain: [number, number],
+  tokens: ThemeTokens,
+  horizontal: boolean,
+): EdgeInsets {
+  const scatterInset = spec.type === 'scatter'
+    ? Math.min(
+        maxScatterRadius(spec as ScatterSpec, plot.width, plot.height) + SCATTER_EDGE_MARGIN,
+        Math.min(plot.width, plot.height) * 0.4,
+      )
+    : 0;
   const annIns = horizontal
     ? ZERO_INSETS
-    : annotationEdgeInsets(
-        spec,
-        yDomain,
-        tokens.font.family,
-        tokens.font.size.small,
-        tokens.font.weight.medium,
-      );
-  const capV = plot.height * 0.4;
-  const capH = plot.width * 0.4;
-  const insTop = Math.min(Math.max(scatterInset, annIns.top), capV);
-  const insBottom = Math.min(Math.max(scatterInset, annIns.bottom), capV);
-  const insLeft = Math.min(Math.max(scatterInset, annIns.left), capH);
-  const insRight = Math.min(Math.max(scatterInset, annIns.right), capH);
+    : annotationEdgeInsets(spec, yDomain, tokens.font.family, tokens.font.size.small, tokens.font.weight.medium);
+  return {
+    top: Math.min(Math.max(scatterInset, annIns.top), plot.height * 0.4),
+    right: Math.min(Math.max(scatterInset, annIns.right), plot.width * 0.4),
+    bottom: Math.min(Math.max(scatterInset, annIns.bottom), plot.height * 0.4),
+    left: Math.min(Math.max(scatterInset, annIns.left), plot.width * 0.4),
+  };
+}
 
-  // --- Build scales with final ranges ---
-  // The value scale runs vertically for vertical bars (and every other chart) and
-  // horizontally for horizontal bars; the band scale takes the opposite direction.
+function buildScaleModels(input: {
+  spec: CartesianChartSpec;
+  plot: Rect;
+  yDomain: [number, number];
+  yTickValues: number[];
+  yLabels: string[];
+  xTickValues: Array<number | string>;
+  xLabels: string[];
+  xKind: XKind;
+  xField: string;
+  xType: FieldType;
+  categories?: string[];
+  xDomainNum: [number, number] | null;
+  horizontal: boolean;
+  tokens: ThemeTokens;
+}): { x: XModel; y: YModel; xTicks: Tick[]; yTicks: Tick[] } {
+  const { spec, plot, yDomain, yTickValues, yLabels, xTickValues, xLabels, xKind, xField, xType, categories, xDomainNum, horizontal, tokens } = input;
+  const ins = scaleInsets(spec, plot, yDomain, tokens, horizontal);
   const valueRange: [number, number] = horizontal
-    ? [plot.x + insLeft, plot.x + plot.width - insRight]
-    : [plot.y + plot.height - insBottom, plot.y + insTop];
-  const yScale = yIsLog
-    ? logScale({ domain: yDomain, range: valueRange, base: yBase, clamp: yClamp })
-    : linearScale({ domain: yDomain, range: valueRange, clamp: yClamp });
-  const yPixel = (value: unknown): number => yScale.map(toNumber(value));
+    ? [plot.x + ins.left, plot.x + plot.width - ins.right]
+    : [plot.y + plot.height - ins.bottom, plot.y + ins.top];
+  const yCfg = spec.encoding.y.scale;
+  const yScale = yCfg?.type === 'log'
+    ? logScale({ domain: yDomain, range: valueRange, base: yCfg.base ?? 10, clamp: yCfg.clamp === true })
+    : linearScale({ domain: yDomain, range: valueRange, clamp: yCfg?.clamp === true });
   const valueMin = horizontal ? plot.x : plot.y;
   const valueMax = horizontal ? plot.x + plot.width : plot.y + plot.height;
-  const baseline = yIsLog
-    ? horizontal
-      ? plot.x
-      : plot.y + plot.height
+  const baseline = yCfg?.type === 'log'
+    ? horizontal ? plot.x : plot.y + plot.height
     : clampPx(yScale.map(0), valueMin, valueMax);
-
-  const xModel = buildXModel(xKind, {
+  const x = buildXModel(xKind, {
     field: xField,
     type: xType,
     categories,
     domainNum: xDomainNum,
     range: horizontal
-      ? [plot.y + insTop, plot.y + plot.height - insBottom]
-      : [plot.x + insLeft, plot.x + plot.width - insRight],
+      ? [plot.y + ins.top, plot.y + plot.height - ins.bottom]
+      : [plot.x + ins.left, plot.x + plot.width - ins.right],
     paddingInner: spec.type === 'bar' ? 0.2 : spec.type === 'box' ? 0.32 : 0.5,
-    scaleCfg: enc.x.scale,
+    scaleCfg: spec.encoding.x.scale,
   });
-
-  // --- Positioned ticks ---
-  const yTicks: Tick[] = yTickValues.map((v, i) => ({
-    value: v,
-    pos: yScale.map(v),
-    label: yLabels[i],
-  }));
-  const xTicks: Tick[] = xTickValues
+  const yTicks = yTickValues.map((v, i) => ({ value: v, pos: yScale.map(v), label: yLabels[i] }));
+  const xTicks = xTickValues
     .map((v, i) => {
-      const pos = categories ? xModel.pixel(v) : xModel.pixel(toTickNumber(v));
+      const pos = categories ? x.pixel(v) : x.pixel(toTickNumber(v));
       return pos == null ? null : { value: v, pos, label: xLabels[i] };
     })
     .filter((t): t is Tick => t !== null);
+  return { x, y: { field: spec.encoding.y.field, scale: yScale, baseline, pixel: (v) => yScale.map(toNumber(v)) }, xTicks, yTicks };
+}
 
+export function buildCartesianModel(
+  spec: CartesianChartSpec,
+  tokens: ThemeTokens,
+  opts: BuildOptions,
+): CartesianModel {
+  const data = spec.data ?? [];
+  const enc = spec.encoding;
+  const xField = enc.x.field;
+  const yField = enc.y.field;
+  const xType = fieldType(spec, enc.x, 'nominal');
+  const xKind = xKindFor(spec, xType);
+  const horizontal = spec.type === 'bar' && spec.orientation === 'horizontal';
+  const seriesResolution = resolveSeries(spec, tokens, data, yField, opts);
+  const { series, seriesField, colorOf, colorDomain } = seriesResolution;
+  const stacked = isStacked(spec, series.length);
+  const xAxisCfg = axisCfg(spec, 'x');
+  const yAxisCfg = axisCfg(spec, 'y');
+  const xDomain = resolveXDomain(spec, data, xField, xKind, xAxisCfg, opts);
+  const { yDomain, yTickValues, yLabels } = resolveYDomainAndTicks(
+    spec,
+    data,
+    xField,
+    yField,
+    stacked,
+    yAxisCfg,
+    opts.shared?.yDomain,
+  );
+  const { xTickValues, xLabels } = resolveXTicksAndLabels(
+    spec,
+    xKind,
+    xAxisCfg,
+    xDomain.categories,
+    xDomain.categoryList,
+    xDomain.xDomainNum,
+  );
+  const { frame, legendHits } = buildFrameAndLegend({
+    spec,
+    tokens,
+    opts,
+    series,
+    seriesField,
+    categories: xDomain.categories,
+    xLabels,
+    yLabels,
+    horizontal,
+    xAxisCfg,
+    yAxisCfg,
+  });
+  const { x, y, xTicks, yTicks } = buildScaleModels({
+    spec,
+    tokens,
+    plot: frame.plot,
+    yDomain,
+    yTickValues,
+    yLabels,
+    xTickValues,
+    xLabels,
+    xKind,
+    xField,
+    xType,
+    categories: xDomain.categories,
+    xDomainNum: xDomain.xDomainNum,
+    horizontal,
+  });
   return {
     spec,
     tokens,
     frame,
-    plot,
-    x: xModel,
-    y: { field: yField, scale: yScale, baseline, pixel: yPixel },
+    plot: frame.plot,
+    x,
+    y,
     series,
     seriesField,
     stacked,
