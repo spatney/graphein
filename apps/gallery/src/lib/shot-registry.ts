@@ -16,15 +16,15 @@ function compactDashboardShot(): DashboardSpec {
   };
   return {
     ...base,
-    title: undefined,
-    subtitle: undefined,
-    layout: { cols: 12, density: 'compact', padding: 4 },
+    layout: {
+      cols: 12,
+      density: 'compact',
+      padding: 4,
+      sections: [{ id: 'overview', title: 'Overview', views: ['region', 'by-region'], rowHeight: 64 }],
+    },
     views: [
       { ...pick('region'), w: 12, h: 1 },
-      { ...pick('total'), subtitle: undefined, w: 6, h: 2 },
-      { ...pick('units'), subtitle: undefined, w: 6, h: 2 },
-      { ...pick('by-region'), subtitle: undefined, w: 6, h: 2 },
-      { ...pick('share'), subtitle: undefined, w: 6, h: 2 },
+      { ...pick('by-region'), subtitle: undefined, w: 12, h: 3 },
     ],
   };
 }
