@@ -137,8 +137,16 @@ async function captureMotion(browser: Browser, id: string, mode: 'static' | 'ani
       chart.update(spec);
     });
     // Cross-fades are render-time animations, not CSS animations Playwright can finish.
-    // The public default update duration is 500 ms; bound the observation after it.
-    await page.waitForTimeout(750);
+    let previousMotionSnapshot = '';
+    await expect.poll(async () => {
+      const next = await page.evaluate(() => JSON.stringify({
+        samples: (window as unknown as { __motionSamples: string[] }).__motionSamples,
+        textSamples: (window as unknown as { __motionTextSamples: string[] }).__motionTextSamples,
+      }));
+      const stable = next === previousMotionSnapshot;
+      previousMotionSnapshot = next;
+      return stable;
+    }, { timeout: 2000, intervals: [100, 100, 150, 250, 400] }).toBe(true);
     const update = await frame(page);
     const updateStates = await page.evaluate(() => new Set((window as unknown as { __motionSamples: string[] }).__motionSamples).size);
     const updateTextStates = await page.evaluate(() => new Set((window as unknown as { __motionTextSamples: string[] }).__motionTextSamples).size);

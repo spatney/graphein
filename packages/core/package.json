@@ -50,7 +50,7 @@
     "access": "public"
   },
   "scripts": {
-    "sync:version": "node scripts/sync-version.mjs",
+    "sync:version": "node scripts/sync-version.mjs .",
     "build": "npm run sync:version && tsup",
     "dev": "tsup --watch",
     "test": "vitest run",

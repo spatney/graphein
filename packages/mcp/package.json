@@ -52,13 +52,14 @@
     "access": "public"
   },
   "scripts": {
-    "build": "tsup",
+    "sync:version": "node ../core/scripts/sync-version.mjs .",
+    "build": "npm run sync:version && tsup",
     "dev": "tsup --watch",
     "start": "node dist/server.js",
     "sync:resources": "node scripts/sync-resources.mjs",
     "test": "vitest run",
     "typecheck": "tsc --noEmit",
-    "prepack": "tsup"
+    "prepack": "npm run sync:version && tsup"
   },
   "dependencies": {
     "@graphein/node": "^0.19.0",
