@@ -51,13 +51,13 @@
   },
   "scripts": {
     "sync:version": "node scripts/sync-version.mjs .",
-    "build": "npm run sync:version && tsup",
+    "build": "npm run sync:version && node scripts/build.mjs",
     "dev": "tsup --watch",
     "test": "vitest run",
     "test:watch": "vitest",
     "test:coverage": "vitest run --coverage",
     "stress:budget": "node scripts/stress-budget.mjs",
     "typecheck": "tsc --noEmit",
-    "prepack": "npm run sync:version && tsup"
+    "prepack": "npm run sync:version && node scripts/build.mjs"
   }
 }
