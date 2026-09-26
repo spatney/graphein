@@ -14,6 +14,7 @@ import type {
   SelectionValue,
 } from '../spec/selection';
 import { accessor, hasField, toDate, toKey, toNumber } from '../util/data';
+import { isTemporalValue, temporalRangeBound } from '../util/calendar';
 
 /** A selection with no constraint (null, empty set/point/text) matches all. */
 export function isEmptyValue(value: SelectionValue | null | undefined): boolean {
@@ -40,6 +41,32 @@ function toComparable(value: unknown): number {
   return d ? d.getTime() : NaN;
 }
 
+function temporalAwareKey(value: unknown, temporal: boolean): string {
+  if (!temporal) return toKey(value);
+  const date = toDate(value);
+  return date ? toKey(date) : toKey(value);
+}
+
+function selectionValueHasTemporal(value: unknown): boolean {
+  return isTemporalValue(value);
+}
+
+function inRange(value: unknown, minValue: unknown, maxValue: unknown): boolean {
+  if (isTemporalValue(value)) {
+    const date = toDate(value);
+    if (!date) return false;
+    const lower = minValue != null ? temporalRangeBound(minValue, 'min') : { time: -Infinity, exclusive: false };
+    const upper = maxValue != null ? temporalRangeBound(maxValue, 'max') : { time: Infinity, exclusive: false };
+    if (Number.isNaN(lower.time) || Number.isNaN(upper.time)) return false;
+    const c = date.getTime();
+    return c >= lower.time && (upper.exclusive ? c < upper.time : c <= upper.time);
+  }
+  const min = minValue != null ? toComparable(minValue) : -Infinity;
+  const max = maxValue != null ? toComparable(maxValue) : Infinity;
+  const c = toComparable(value);
+  return !Number.isNaN(c) && c >= min && c <= max;
+}
+
 /**
  * Compile a row → boolean tester for a selection value, hoisting accessors and
  * lookup sets out of the per-row path so it's cheap to call across many marks.
@@ -53,25 +80,22 @@ export function makeMatcher(
   switch (v.kind) {
     case 'point': {
       const reads = v.fields.map((f) => accessor(f));
+      const temporalFields = v.fields.map((_, i) => v.tuples.some((t) => selectionValueHasTemporal(t[i])));
       const keys = v.tuples
         .filter((t) => t.length === v.fields.length)
-        .map((t) => t.map((x) => toKey(x)).join('\u0000'));
+        .map((t) => t.map((x, i) => temporalAwareKey(x, temporalFields[i])).join('\u0000'));
       const want = new Set(keys);
-      return (row) => want.has(reads.map((read) => toKey(read(row))).join('\u0000'));
+      return (row) => want.has(reads.map((read, i) => temporalAwareKey(read(row), temporalFields[i])).join('\u0000'));
     }
     case 'set': {
       const read = accessor(v.field);
-      const want = new Set(v.values.map((x) => toKey(x)));
-      return (row) => want.has(toKey(read(row)));
+      const temporal = v.values.some(selectionValueHasTemporal);
+      const want = new Set(v.values.map((x) => temporalAwareKey(x, temporal)));
+      return (row) => want.has(temporalAwareKey(read(row), temporal));
     }
     case 'range': {
       const read = accessor(v.field);
-      const min = v.min != null ? toComparable(v.min) : -Infinity;
-      const max = v.max != null ? toComparable(v.max) : Infinity;
-      return (row) => {
-        const c = toComparable(read(row));
-        return !Number.isNaN(c) && c >= min && c <= max;
-      };
+      return (row) => inRange(read(row), v.min, v.max);
     }
     case 'text': {
       const read = accessor(v.field);
