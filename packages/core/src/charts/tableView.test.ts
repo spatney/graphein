@@ -1,6 +1,7 @@
 // @vitest-environment jsdom
 import { beforeAll, afterAll, describe, expect, it } from 'vitest';
 import { render } from '../runtime/render';
+import { renderToContext } from '../runtime/headless';
 import { validateSpec } from '../spec/validate';
 import type { TableSpec } from '../spec/types';
 import { formatDisplayValue, resolveConditionalDomain } from './tableView';
@@ -162,6 +163,28 @@ describe('render — tableView branches through table specs', () => {
     expect(container.querySelector('.graphein-layer-overlay > canvas')).not.toBeNull();
     // Data bars render as embedded hand-drawn canvases behind the value text.
     expect(container.querySelectorAll('tbody td canvas').length).toBeGreaterThan(0);
+  });
+
+  it('uses report-safe semantic colors for icon conditional formatting', () => {
+    const tableSpec = spec({
+      data: [
+        { trend: 0.1 },
+        { trend: 0.5 },
+        { trend: 0.9 },
+      ],
+      columns: [
+        {
+          field: 'trend',
+          format: '.0%',
+          conditionalFormat: { type: 'icon', set: 'arrows', position: 'left' },
+        },
+      ],
+      dimensions: { width: 320, height: 200 },
+    });
+
+    const report = renderToContext({ marks: fakeContext(), width: 320, height: 200 }, tableSpec);
+
+    expect(report.diagnostics.map((diagnostic) => diagnostic.code)).not.toContain('low-contrast-text');
   });
 
   it('applies string equality rule formatting in both DOM and headless canvas paths', () => {

@@ -57,7 +57,7 @@ export function applyConditionalFormatting(
     renderIconValue(
       td,
       semantic.icon,
-      toneColor(semantic.tone, { up: opts.tokens.color.positive, mid: '#d97706', down: opts.tokens.color.negative }),
+      toneColor(semantic.tone, semanticTonePalette(opts.tokens)),
       formatDisplayValue(cell.value, column),
       cf.position ?? 'left',
     );
@@ -233,6 +233,12 @@ export function applyNegativeStyle(
     el.style.color = '#dc2626';
   }
 }
+function semanticTonePalette(tokens: { dark?: boolean; color: { positive: string; negative: string } }): { up: string; mid: string; down: string } {
+  return tokens.dark
+    ? { up: tokens.color.positive, mid: '#fbbf24', down: tokens.color.negative }
+    : { up: '#15803d', mid: '#92400e', down: '#b91c1c' };
+}
+
 interface CanvasConditional {
   background?: string;
   color?: string;
@@ -289,7 +295,7 @@ export function resolveCanvasConditional(
     if (!semantic) return {};
     return {
       icon: semantic.icon,
-      iconColor: toneColor(semantic.tone, { up: opts.tokens.color.positive, mid: '#d97706', down: opts.tokens.color.negative }),
+      iconColor: toneColor(semantic.tone, semanticTonePalette(opts.tokens)),
       iconPosition: cf.position ?? 'left',
     };
   }
