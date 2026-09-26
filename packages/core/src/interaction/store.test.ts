@@ -64,4 +64,57 @@ describe('createSelectionStore', () => {
     store.set('sel', east);
     expect(listener).not.toHaveBeenCalled();
   });
+
+  it('isolates throwing listeners and rethrows the first error asynchronously', () => {
+    const store = createSelectionStore();
+    const error = new Error('listener failed');
+    const queued: (() => void)[] = [];
+    vi.stubGlobal('queueMicrotask', (cb: () => void) => {
+      queued.push(cb);
+    });
+    const throwing = vi.fn(() => { throw error; });
+    const after = vi.fn();
+    store.subscribe(throwing);
+    store.subscribe(after);
+
+    expect(() => store.set('sel', east)).not.toThrow();
+    expect(after).toHaveBeenCalledWith('sel', east);
+    expect(queued).toHaveLength(1);
+    expect(queued[0]).toThrow(error);
+  });
+
+  it('freezes stored values and snapshots so callers cannot mutate state silently', () => {
+    const store = createSelectionStore();
+    store.set('sel', { kind: 'set', field: 'region', values: ['East'] });
+    const value = store.get('sel')!;
+    expect(Object.isFrozen(value)).toBe(true);
+    expect(Object.isFrozen((value as { values: unknown[] }).values)).toBe(true);
+    expect(() => ((value as { values: unknown[] }).values.push('West'))).toThrow();
+    expect(store.get('sel')).toEqual({ kind: 'set', field: 'region', values: ['East'] });
+
+    const snapshot = store.all();
+    expect(Object.isFrozen(snapshot)).toBe(true);
+    expect(() => ((snapshot as Record<string, SelectionValue | null>).other = west)).toThrow();
+    expect(store.all()).toEqual({ sel: east });
+  });
+
+  it('batches changes and emits the last value per param after the batch returns', () => {
+    const store = createSelectionStore({ a: east, b: west });
+    const listener = vi.fn();
+    store.subscribe(listener);
+
+    const result = store.batch!(() => {
+      store.set('a', west);
+      store.set('a', east);
+      store.clear('b');
+      expect(listener).not.toHaveBeenCalled();
+      return 42;
+    });
+
+    expect(result).toBe(42);
+    expect(listener.mock.calls).toEqual([
+      ['a', east],
+      ['b', null],
+    ]);
+  });
 });

@@ -26,6 +26,8 @@ export interface SelectionStore {
   clear(name?: string): void;
   /** A snapshot of every param's current value. */
   all(): Record<string, SelectionValue | null>;
+  /** Defer notifications inside `fn`, emitting each changed param once after it returns. */
+  batch?<T>(fn: () => T): T;
   /** Subscribe to changes; returns an unsubscribe function. */
   subscribe(listener: SelectionListener): () => void;
 }
@@ -36,17 +38,66 @@ function sameValue(a: SelectionValue | null, b: SelectionValue | null): boolean 
   return JSON.stringify(a) === JSON.stringify(b);
 }
 
+function deepFreeze<T>(value: T): T {
+  if (value && typeof value === 'object' && !Object.isFrozen(value)) {
+    for (const child of Object.values(value)) deepFreeze(child);
+    Object.freeze(value);
+  }
+  return value;
+}
+
+function freezeSelection(value: SelectionValue | null): SelectionValue | null {
+  return value == null ? null : deepFreeze(value);
+}
+
+function asyncRethrow(error: unknown): void {
+  const thrower = (): void => { throw error; };
+  if (typeof queueMicrotask === 'function') queueMicrotask(thrower);
+  else setTimeout(thrower, 0);
+}
+
 export function createSelectionStore(
   initial?: Record<string, SelectionValue | null>,
 ): SelectionStore {
   const values = new Map<string, SelectionValue | null>();
   if (initial) {
-    for (const [k, v] of Object.entries(initial)) values.set(k, v ?? null);
+    for (const [k, v] of Object.entries(initial)) values.set(k, freezeSelection(v ?? null));
   }
   const listeners = new Set<SelectionListener>();
+  let batchDepth = 0;
+  const pending = new Map<string, SelectionValue | null>();
 
   const emit = (name: string, value: SelectionValue | null): void => {
-    for (const listener of [...listeners]) listener(name, value);
+    if (batchDepth > 0) {
+      pending.set(name, value);
+      return;
+    }
+    let firstError: unknown;
+    for (const listener of [...listeners]) {
+      try {
+        listener(name, value);
+      } catch (error) {
+        firstError ??= error;
+      }
+    }
+    if (firstError !== undefined) asyncRethrow(firstError);
+  };
+
+  const flush = (): void => {
+    if (batchDepth > 0 || pending.size === 0) return;
+    const changes = [...pending];
+    pending.clear();
+    for (const [name, value] of changes) emit(name, value);
+  };
+
+  const batch = <T>(fn: () => T): T => {
+    batchDepth++;
+    try {
+      return fn();
+    } finally {
+      batchDepth--;
+      flush();
+    }
   };
 
   return {
@@ -54,18 +105,20 @@ export function createSelectionStore(
       return values.get(name) ?? null;
     },
     set(name, value) {
-      const next = value ?? null;
+      const next = freezeSelection(value ?? null);
       if (sameValue(values.get(name) ?? null, next)) return;
       values.set(name, next);
       emit(name, next);
     },
     clear(name) {
       if (name === undefined) {
-        for (const key of [...values.keys()]) {
-          if ((values.get(key) ?? null) === null) continue;
-          values.set(key, null);
-          emit(key, null);
-        }
+        batch(() => {
+          for (const key of [...values.keys()]) {
+            if ((values.get(key) ?? null) === null) continue;
+            values.set(key, null);
+            emit(key, null);
+          }
+        });
         return;
       }
       if ((values.get(name) ?? null) === null) return;
@@ -73,8 +126,9 @@ export function createSelectionStore(
       emit(name, null);
     },
     all() {
-      return Object.fromEntries(values);
+      return Object.freeze(Object.fromEntries(values));
     },
+    batch,
     subscribe(listener) {
       listeners.add(listener);
       return () => listeners.delete(listener);

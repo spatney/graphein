@@ -29,6 +29,16 @@ function resolveLegendHit(model: InteractionModel, px: number, py: number): Lege
   return null;
 }
 
+export function eventToSurfacePoint(surface: Surface, event: Pick<PointerEvent, 'clientX' | 'clientY'>): { x: number; y: number } {
+  const rect = surface.root.getBoundingClientRect();
+  const scaleX = rect.width > 0 ? surface.width / rect.width : 1;
+  const scaleY = rect.height > 0 ? surface.height / rect.height : 1;
+  return {
+    x: (event.clientX - rect.left) * scaleX,
+    y: (event.clientY - rect.top) * scaleY,
+  };
+}
+
 export class InteractionController {
   private model: InteractionModel | null = null;
   private tokens: ThemeTokens;
@@ -72,8 +82,7 @@ export class InteractionController {
 
   private readonly onMove = (e: PointerEvent): void => {
     if (!this.model) return;
-    const rect = this.surface.root.getBoundingClientRect();
-    this.pending = { x: e.clientX - rect.left, y: e.clientY - rect.top };
+    this.pending = eventToSurfacePoint(this.surface, e);
     if (!this.raf) this.raf = requestAnimationFrame(this.flush);
   };
 
@@ -90,9 +99,7 @@ export class InteractionController {
     const cfg = this.selectCfg;
     const model = this.model;
     if (!cfg || !model) return;
-    const rect = this.surface.root.getBoundingClientRect();
-    const px = e.clientX - rect.left;
-    const py = e.clientY - rect.top;
+    const { x: px, y: py } = eventToSurfacePoint(this.surface, e);
     const onLegendToggle = cfg.onLegendToggle;
     const legendHit = onLegendToggle ? resolveLegendHit(model, px, py) : null;
     if (legendHit && onLegendToggle) {
