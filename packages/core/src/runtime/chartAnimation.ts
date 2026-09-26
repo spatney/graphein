@@ -9,6 +9,13 @@ import { animate, type AnimationHandle, type ResolvedEntrance } from '../animati
 import type { CartesianModel } from './cartesian';
 import { paintBackground } from './runtimeShared';
 
+/**
+ * Cartesian entrance. Two modes: a left-to-right `wipe` with a brief fade
+ * (line/area/scatter/box), or `grow` where the renderer re-runs each frame with
+ * an `entranceProgress` so bars rise out of the value baseline. Gridlines + axis
+ * baselines stay fully drawn throughout; the final frame is pixel-identical to a
+ * static draw.
+ */
 export function runCartesianEntrance(
   surface: Surface,
   model: CartesianModel,
@@ -48,6 +55,8 @@ export function runCartesianEntrance(
 }
 
 function paintGrowFrame(surface: Surface, model: CartesianModel, renderer: CartesianRenderer, t: number): void {
+  // Marks grow from the baseline; leave the shared model clean afterwards so
+  // interaction/report code always sees the fully-drawn state.
   model.entranceProgress = t;
   renderer(surface, model);
   model.entranceProgress = undefined;
@@ -55,6 +64,18 @@ function paintGrowFrame(surface: Surface, model: CartesianModel, renderer: Carte
   drawAnnotations(surface, model);
 }
 
+/**
+ * Custom-chart entrance that re-renders the visual each frame with an
+ * interpolation progress (0..1) mixed into its RenderContext — the number
+ * roll-up (kpi) and arc sweep (pie/gauge). `paint` clears the layers and
+ * repaints; the final frame (t=1) is pixel-identical to a static draw.
+ *
+ * Note we do *not* paint frame 0 synchronously: the caller already rendered the
+ * final state, and `animate()` schedules the first frame via rAF (which runs
+ * before the browser's first paint, so the roll still starts from ~0 with no
+ * flash). This keeps the synchronous DOM — and thus SSR / no-rAF / test reads —
+ * showing the final value rather than 0.
+ */
 function runCustomProgress(
   anim: ResolvedEntrance,
   onDone: () => void,
@@ -90,6 +111,12 @@ export function runCustomRendererProgress(
   });
 }
 
+/**
+ * Custom-chart entrance: a compositor-friendly opacity + slight upward rise of
+ * the whole surface. Used for charts whose content is already fully painted
+ * (pie/heatmap canvas, kpi/table/matrix DOM), so re-running the renderer per
+ * frame isn't needed.
+ */
 export function runFadeEntrance(surface: Surface, anim: ResolvedEntrance, onDone: () => void): AnimationHandle {
   const apply = (t: number): void => {
     surface.root.style.opacity = String(t);
@@ -101,6 +128,10 @@ export function runFadeEntrance(surface: Surface, anim: ResolvedEntrance, onDone
     onComplete: () => { surface.root.style.opacity = ''; surface.root.style.transform = ''; onDone(); } });
 }
 
+/**
+ * Copy a canvas layer's current backing store into a detached canvas so it can
+ * be composited later (used to cross-fade the previous frame on update()).
+ */
 export function snapshotLayer(layer: CanvasLayer): HTMLCanvasElement {
   const off = document.createElement('canvas');
   off.width = layer.canvas.width;
@@ -109,6 +140,12 @@ export function snapshotLayer(layer: CanvasLayer): HTMLCanvasElement {
   return off;
 }
 
+/**
+ * Update transition: cross-fade the marks layer from the previous frame to the
+ * freshly drawn one. The new frame is already live on the canvas when this runs,
+ * so we snapshot it and composite `new` under `old` with `old` fading out. The
+ * final frame is pixel-identical to the static (instant) draw.
+ */
 export function runUpdateCrossfade(surface: Surface, before: HTMLCanvasElement, anim: ResolvedEntrance): AnimationHandle {
   const after = snapshotLayer(surface.marks);
   const ctx = surface.marks.ctx;

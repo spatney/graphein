@@ -11,13 +11,13 @@ import type { SelectionValue } from '../spec/selection';
 import type { SelectionStore } from '../interaction/store';
 import type { LegendHitRegion } from '../interaction';
 
-/** Chart kinds whose data marks are painted to canvas and can cross-fade on update. */
+/** Chart kinds whose data marks are painted to the `marks` canvas and can cross-fade on update. */
 export const CANVAS_MARK_TYPES = chartTypesWhere((definition) => definition.paintsMarks);
 
-/** Value charts whose number rolls up from 0 on entrance. */
+/** Value charts whose number rolls up from 0 on entrance (kpi). */
 export const COUNT_UP_TYPES = chartTypesWhere((definition) => definition.entrance === 'countUp');
 
-/** Radial charts whose wedges/needle sweep in on entrance. */
+/** Radial charts whose wedges/needle sweep in on entrance (pie/gauge). */
 export const SWEEP_TYPES = chartTypesWhere((definition) => definition.entrance === 'sweep');
 
 /** Stable empty-data sentinel so the no-data path keeps a single reference. */
@@ -28,6 +28,7 @@ export interface LegendSelectionConfig {
   field: string;
 }
 
+/** Resolve the mounted chart size from explicit dimensions or the host content box. */
 export function resolveSize(container: HTMLElement, spec: ChartSpec): Size {
   const d = spec.dimensions;
   const content = measureContentSize(container);
@@ -36,17 +37,20 @@ export function resolveSize(container: HTMLElement, spec: ChartSpec): Size {
   return { width: Math.max(1, width), height: Math.max(1, height) };
 }
 
+/** Resolve the theme, swapping in the handwriting font when sketching with text. */
 export function resolveSketchTokens(spec: ChartSpec): ThemeTokens {
   const tokens = resolveTheme(spec.theme);
   const sketch = resolveSketch(spec);
   return sketch?.font ? withSketchFont(tokens) : tokens;
 }
 
+/** Mark the surface as ready for screenshot/automation harnesses. */
 export function signalReady(surface: Surface): void {
   surface.root.setAttribute('data-graphein-ready', 'true');
   globalThis.__GRAPHEIN_READY = (globalThis.__GRAPHEIN_READY ?? 0) + 1;
 }
 
+/** Paint the surface background onto both DOM and the marks canvas. */
 export function paintBackground(surface: Surface, tokens: ThemeTokens, override?: string): void {
   const bg = override ?? tokens.color.background;
   surface.root.style.background = bg;
@@ -57,6 +61,7 @@ export function paintBackground(surface: Surface, tokens: ThemeTokens, override?
   ctx.restore();
 }
 
+/** Determine the stable categorical color identity field for palette retention. */
 export function seriesFieldIdentity(spec: CartesianChartSpec, data: Datum[]): string | undefined {
   if (spec.encoding.series?.field) return spec.encoding.series.field;
   const color = spec.encoding.color;
