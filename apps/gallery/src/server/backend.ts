@@ -3,8 +3,8 @@
  * SSR and MCP demos *genuinely live*:
  *
  *   POST /api/ssr                      → real @graphein/node headless PNG + report
- *   POST /api/mcp/render|validate|     → the real graphein-mcp tool handlers
- *            repair|summarize
+ *   POST /api/mcp/render|critique|    → the real graphein-mcp tool handlers
+ *            validate|recommend|repair|list-types|summarize
  *   GET  /api/mcp/resources/:name      → the real served MCP resources
  *
  * Native canvas (@graphein/node) and the MCP handlers are loaded lazily on first
@@ -48,8 +48,19 @@ function errMessage(err: unknown): string {
   return err instanceof Error ? err.message : String(err);
 }
 
+const nodeRendererPackage = '@graphein/node';
+const mcpServerPackage = 'graphein-mcp';
+
+async function importNodeRenderer() {
+  return import(/* @vite-ignore */ nodeRendererPackage);
+}
+
+async function importMcpServer() {
+  return import(/* @vite-ignore */ mcpServerPackage);
+}
+
 async function handleSsr(body: Record<string, unknown>): Promise<unknown> {
-  const { renderChart } = await import('@graphein/node');
+  const { renderChart } = await importNodeRenderer();
   const spec = body.spec;
   const width = typeof body.width === 'number' ? body.width : 820;
   const height = typeof body.height === 'number' ? body.height : 460;
@@ -71,25 +82,32 @@ async function handleSsr(body: Record<string, unknown>): Promise<unknown> {
   }
 }
 
-type McpTool = 'render' | 'validate' | 'repair' | 'summarize';
+type McpTool = 'render' | 'critique' | 'validate' | 'recommend' | 'repair' | 'list-types' | 'summarize';
 
 async function handleMcp(tool: McpTool, body: Record<string, unknown>): Promise<unknown> {
-  const mcp = await import('graphein-mcp');
+  const mcp = await importMcpServer();
   switch (tool) {
     case 'render':
       return mcp.renderChartHandler(body as never);
+    case 'critique':
+      return mcp.critiqueChartHandler(body as never);
     case 'validate':
       return mcp.validateChartHandler(body as never);
+    case 'recommend':
+      return mcp.recommendChartHandler(body as never);
     case 'repair':
       return mcp.repairChartHandler(body as never);
+    case 'list-types':
+      return mcp.listChartTypesHandler();
     case 'summarize':
       return mcp.summarizeChartHandler(body as never);
   }
 }
 
 async function handleResource(name: string): Promise<unknown> {
-  const mcp = await import('graphein-mcp');
-  const resource = mcp.RESOURCES.find((r) => r.name === name);
+  const mcp = await importMcpServer();
+  const resources = mcp.RESOURCES as { name: string; uri: string; title: string; description: string; mimeType: string; file: string }[];
+  const resource = resources.find((r) => r.name === name);
   if (!resource) return { ok: false, error: `Unknown resource: ${name}` };
   return {
     ok: true,
@@ -110,7 +128,7 @@ async function dispatch(req: Req, res: Res, next: Next): Promise<void> {
     if (req.method === 'POST' && url === '/api/ssr') {
       return sendJson(res, 200, await handleSsr(await readJson(req)));
     }
-    const mcpMatch = url.match(/^\/api\/mcp\/(render|validate|repair|summarize)$/);
+    const mcpMatch = url.match(/^\/api\/mcp\/(render|critique|validate|recommend|repair|list-types|summarize)$/);
     if (req.method === 'POST' && mcpMatch) {
       return sendJson(res, 200, await handleMcp(mcpMatch[1] as McpTool, await readJson(req)));
     }

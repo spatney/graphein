@@ -17,8 +17,11 @@ const instance = render('#chart', {
 });
 ```
 
-- **`type`** is the discriminator. One of:
-  `line`, `area`, `bar`, `scatter`, `pie`, `heatmap`, `kpi`, `table`, `matrix`.
+- **`type`** is the discriminator. One of 27 chart and slicer types:
+  `line`, `area`, `bar`, `scatter`, `combo`, `histogram`, `pie`, `heatmap`, `funnel`,
+  `kpi`, `treemap`, `gauge`, `bullet`, `calendarHeatmap`, `waterfall`, `slope`,
+  `dumbbell`, `table`, `matrix`, `box`, `sankey`, `choropleth`, `dropdown`,
+  `search`, `list`, `range`, `dateRange`.
 - **`data`** is a tidy/row‑oriented array of records (`Array<Record<string, unknown>>`).
   The same long‑format table feeds every chart; you select fields via `encoding`
   (cartesian charts) or via explicit field lists (`table`, `matrix`).
@@ -65,7 +68,7 @@ Shared by **all** chart types.
 
 | Field | Type | Default | Notes |
 | --- | --- | --- | --- |
-| `data` | `Datum[]` | — | Row‑oriented records. Required for every chart/table. |
+| `data` | `Datum[]` | — | Row‑oriented records. Required for data-backed charts/tables; optional for literal-value `kpi`, `gauge`, and `bullet` specs. |
 | `transform` | `Transform[]` | — | Declarative pipeline that reshapes `data` **before** charting (aggregate, bin, filter, fold, timeUnit). See [Transforms](#transforms). |
 | `theme` | `'light' \| 'dark' \| ThemeOverride` | `'light'` | Theme name or a partial override (see [Themes](#themes)). |
 | `palette` | `'graphein' \| 'colorblind' \| 'bright' \| 'muted' \| string[]` | theme palette | Categorical series palette selector, or explicit colors cycled across series. |
@@ -1583,6 +1586,7 @@ that static-output limitation rather than counting off-page marks as visible.
 | `degenerate-axis` | warning/info | The y values are all equal (flat line) or the scale is too narrow. |
 | `marks-clipped` | warning | Data falls outside the y range and is clipped at the plot edge. |
 | `low-contrast-mark` | warning | A series color is nearly invisible against the background. |
+| `low-contrast-fill` | info | Pale filled regions rely on a contrasting stroke/boundary rather than interior fill contrast. Darken the scheme/background or keep a visible perimeter. |
 | `low-contrast-text` | warning | Axis/legend label color fails the 4.5:1 text-contrast minimum. |
 | `too-many-colors` | info | More than ~8 series share one color scale — hard to tell apart. |
 | `too-many-categories` | info | More than ~30 bands on one axis — too thin to compare individually. |
@@ -1590,16 +1594,22 @@ that static-output limitation rather than counting off-page marks as visible.
 | `text-clipped` | info / warning | A label was ellipsized to fit. `warning` when it lost more than half its text. |
 | `label-collision` | warning | Two drawn labels' boxes overlap. |
 | `text-occluded` | warning | A label extends past the canvas edge and is cut off. |
+| `invalid-label-geometry` | error | A text label reached reporting with non-finite or negative bounds. Fix invalid geometry/data or report a renderer bug. |
 | `labels-suppressed` | warning / info | Identifying / optional labels were not drawn; count and reason are explicit. |
 | `render-evidence-incomplete` | warning | Logical-mark coverage cannot establish that data was visibly drawn. |
 | `no-visible-marks` | warning | Data/literal values exist but no logical mark has visible finite bounds. |
 | `invalid-mark-geometry` | error | A logical mark reached drawing with non-finite or negative geometry. |
 | `unrepresented-data` | warning | Effective source rows were omitted rather than represented by the visual. |
+| `scatter-quantized` | info | Dense scatter rendering was quantized to fewer drawn points for interaction performance; filter, aggregate, or accept the optimization. |
 | `view-clipped` | warning | A headless dashboard view extends beyond the available page viewport. |
+| `empty-dashboard` | warning | A dashboard spec has no views. Add at least one view. |
+| `empty-view` | error | A dashboard child view collapsed to an unusable size. Increase its span/page size or reduce chrome. |
+| `view-render-error` | error | A dashboard child view threw while rendering. Inspect the scoped `viewId`/path and fix that child spec. |
 | `label-collision-coverage` | warning | Collision checking was bounded; unchecked pairs are not evidence of no overlap. |
 | `font-fallback` | warning | Node could not register a requested font; text may use a fallback. |
+| `annotation-clipped` | warning | Point annotation labels or connectors overflow the plot. Enlarge the chart, shorten labels, or remove labels/insights that cannot fit. |
 
-The last three come from a ledger of the text each renderer actually drew, so they
+The text and label diagnostics come from a ledger of the text each renderer actually drew, so they
 apply to **every** chart type — a pie callout, a sankey node name or a treemap tile
 label is checked exactly like an axis tick. Mild `text-clipped` is a healthy outcome
 (it is how the layout stays intact); treat it as a prompt to widen the chart or shorten

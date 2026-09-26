@@ -33,6 +33,7 @@ export function CodeBlock({
 
   useEffect(() => {
     let alive = true;
+    setHtml(null);
     void highlightCode(code, lang, dark).then((out) => {
       if (alive) setHtml(out);
     });
@@ -56,7 +57,7 @@ export function CodeBlock({
         style={maxHeight ? { maxHeight } : undefined}
       >
         {html ? (
-          <div dangerouslySetInnerHTML={{ __html: html }} />
+          <div key={`${lang}-${dark ? 'dark' : 'light'}-${code}`} dangerouslySetInnerHTML={{ __html: html }} />
         ) : (
           <pre className="m-0 p-4 font-mono text-text">
             <code>{code}</code>
