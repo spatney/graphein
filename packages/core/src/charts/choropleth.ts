@@ -19,11 +19,13 @@ import { addOverlayText, drawTitleBlock } from './chrome';
 import type { RenderContext } from './index';
 import { rowAlpha } from './emphasis';
 import { dataBoundary } from './boundary';
+import { drawNoData } from './noData';
 
 type Ring = GeoPosition[];
 
 interface ProjectedFeature {
   key: string;
+  rawKey: unknown;
   name: string;
   value: number | null;
   row?: Datum;
@@ -33,6 +35,7 @@ interface ProjectedFeature {
 
 interface ScreenFeature {
   key: string;
+  rawKey: unknown;
   name: string;
   value: number | null;
   row?: Datum;
@@ -233,7 +236,10 @@ export function drawChoropleth(
   const emphasis = context?.emphasis ?? null;
   const content = drawTitleBlock(surface, tokens, size, choropleth.title);
   const features = choropleth.geo?.features ?? [];
-  if (features.length === 0 || content.width <= 0 || content.height <= 0) return;
+  if (features.length === 0 || content.width <= 0 || content.height <= 0) {
+    drawNoData(surface, tokens, content);
+    return;
+  }
 
   // Join data rows to features by key.
   const readKey = accessor(choropleth.encoding.key.field);
@@ -287,12 +293,15 @@ export function drawChoropleth(
       }
       if (rings.length) polys.push(rings);
     }
-    projected.push({ key, name: featureName(feature, key), value, row, polys });
+    projected.push({ key, rawKey: row ? readKey(row) : key, name: featureName(feature, key), value, row, polys });
   }
 
   const spanX = maxX - minX;
   const spanY = maxY - minY;
-  if (!(spanX > 0) || !(spanY > 0)) return;
+  if (!(spanX > 0) || !(spanY > 0)) {
+    drawNoData(surface, tokens, content);
+    return;
+  }
 
   const labelSize = tokens.font.size.small;
   const legendHeight = vMax >= vMin ? Math.ceil(labelSize + 26) : 0;
@@ -338,6 +347,7 @@ export function drawChoropleth(
     );
     return {
       key: pf.key,
+      rawKey: pf.rawKey,
       name: pf.name,
       value: pf.value,
       row: pf.row,
@@ -490,6 +500,22 @@ export function drawChoropleth(
             ictx.restore();
           },
         };
+      }
+      return null;
+    },
+    pick: (px, py) => {
+      for (const f of screen) {
+        let inside = false;
+        for (const polygon of f.polys) {
+          if (polygon.length && pointInRing(px, py, polygon[0])) {
+            inside = true;
+            for (let i = 1; i < polygon.length; i += 1) {
+              if (pointInRing(px, py, polygon[i])) inside = false;
+            }
+            if (inside) break;
+          }
+        }
+        if (inside) return { kind: 'point', fields: [choropleth.encoding.key.field], tuples: [[f.rawKey]] };
       }
       return null;
     },

@@ -7,15 +7,20 @@ import { RoughPen } from '../rough';
 import { resolveSketch } from '../spec/sketch';
 import type { ChartSpec, SankeySpec } from '../spec/types';
 import type { ThemeTokens } from '../theme';
-import type { Rect, Size } from '../types';
+import type { Datum, Rect, Size } from '../types';
 import { accessor, toKey, toNumber } from '../util/data';
 import type { InteractionModel, TooltipRow } from '../interaction/types';
 import { boxesOverlap, fitLabel } from '../render/labelLedger';
 import type { MarkBoundary } from '../render/evidence';
 import { addOverlayText, drawTitleBlock } from './chrome';
+import type { RenderContext } from './index';
+import { rowAlpha } from './emphasis';
+import { drawNoData } from './noData';
 
 export interface SNode {
   name: string;
+  sourceValue?: unknown;
+  targetValue?: unknown;
   index: number;
   layer: number;
   value: number;
@@ -35,6 +40,8 @@ export interface SLink {
   width: number;
   sy: number;
   ty: number;
+  sourceValue: unknown;
+  targetValue: unknown;
 }
 
 export interface Graph {
@@ -42,6 +49,7 @@ export interface Graph {
   links: SLink[];
   columns: SNode[][];
   maxLayer: number;
+  representedRows: number;
 }
 
 const center = (n: SNode): number => (n.y0 + n.y1) / 2;
@@ -104,15 +112,19 @@ function buildGraph(spec: SankeySpec, palette: string[]): Graph {
 
   const links: SLink[] = [];
   for (const row of spec.data ?? []) {
-    const sName = toKey(readS(row));
-    const tName = toKey(readT(row));
+    const rawSource = readS(row);
+    const rawTarget = readT(row);
+    const sName = toKey(rawSource);
+    const tName = toKey(rawTarget);
     const value = toNumber(readV(row));
     if (sName === '' || tName === '' || sName === tName || !Number.isFinite(value) || value <= 0) {
       continue;
     }
     const source = ensure(sName);
     const target = ensure(tName);
-    const link: SLink = { source, target, value, width: 0, sy: 0, ty: 0 };
+    source.sourceValue ??= rawSource;
+    target.targetValue ??= rawTarget;
+    const link: SLink = { source, target, value, width: 0, sy: 0, ty: 0, sourceValue: rawSource, targetValue: rawTarget };
     source.sourceLinks.push(link);
     target.targetLinks.push(link);
     links.push(link);
@@ -130,7 +142,7 @@ function buildGraph(spec: SankeySpec, palette: string[]): Graph {
   const columns: SNode[][] = Array.from({ length: maxLayer + 1 }, () => []);
   for (const n of order) columns[n.layer].push(n);
 
-  return { nodes: order, links, columns, maxLayer };
+  return { nodes: order, links, columns, maxLayer, representedRows: links.length };
 }
 
 /** Longest-path layering via Kahn topological order; sinks pushed to the last column. */
@@ -350,7 +362,7 @@ function strokeLink(ctx: CanvasRenderingContext2D, l: SLink, color: string): voi
   ctx.stroke();
 }
 
-function paintLink(ctx: CanvasRenderingContext2D, link: SLink, boundary: MarkBoundary): void {
+function paintLink(ctx: CanvasRenderingContext2D, link: SLink, boundary: MarkBoundary, alpha = 1): void {
   const x0 = link.source.x1;
   const x1 = link.target.x0;
   const middle = (x0 + x1) / 2;
@@ -363,10 +375,10 @@ function paintLink(ctx: CanvasRenderingContext2D, link: SLink, boundary: MarkBou
   ctx.bezierCurveTo(middle, link.ty + half, middle, link.sy + half, x0, link.sy + half);
   ctx.closePath();
   ctx.fillStyle = link.source.color;
-  ctx.globalAlpha = 0.4;
+  ctx.globalAlpha = 0.4 * alpha;
   ctx.fill();
   ctx.strokeStyle = boundary.color;
-  ctx.globalAlpha = boundary.opacity;
+  ctx.globalAlpha = boundary.opacity * alpha;
   ctx.lineWidth = boundary.width;
   ctx.stroke();
   ctx.restore();
@@ -377,14 +389,21 @@ export function drawSankey(
   spec: ChartSpec,
   tokens: ThemeTokens,
   size: Size,
+  context?: RenderContext,
 ): InteractionModel | void {
   surface.evidence?.begin('rows');
   surface.evidence?.data(0);
   const sankey = spec as SankeySpec;
+  const emphasis = context?.emphasis ?? null;
+  const sourceField = sankey.encoding.source.field;
+  const targetField = sankey.encoding.target.field;
   const content = drawTitleBlock(surface, tokens, size, sankey.title);
   const f = tokens.font;
   const graph = buildGraph(sankey, tokens.color.palette);
-  if (graph.nodes.length === 0 || content.width <= 0 || content.height <= 0) return;
+  if (graph.nodes.length === 0 || content.width <= 0 || content.height <= 0) {
+    drawNoData(surface, tokens, content);
+    return;
+  }
 
   const labelFont = fontString(f.size.small, f.family, f.weight.medium);
   const valueFont = fontString(f.size.tiny, f.family, f.weight.normal);
@@ -414,9 +433,16 @@ export function drawSankey(
   };
 
   layout(graph, area, nodeWidth, pad);
-  surface.evidence?.data(graph.links.length);
+  surface.evidence?.data(graph.representedRows);
 
   const ctx = surface.marks.ctx;
+  const nodeProbe = (n: SNode): Datum => ({
+    [sourceField]: n.sourceValue ?? n.name,
+    [targetField]: n.targetValue ?? n.name,
+  });
+  const linkProbe = (l: SLink): Datum => ({ [sourceField]: l.sourceValue, [targetField]: l.targetValue });
+  const nodeAlpha = (n: SNode): number => rowAlpha(emphasis, nodeProbe(n));
+  const linkAlpha = (l: SLink): number => rowAlpha(emphasis, linkProbe(l));
   ctx.save();
   ctx.lineCap = 'butt';
 
@@ -424,10 +450,11 @@ export function drawSankey(
   const sorted = [...graph.links].sort((a, b) => b.width - a.width);
   const boundary: MarkBoundary = { color: tokens.color.textMuted, opacity: 0.7, width: 1 };
   for (const l of sorted) {
-    paintLink(ctx, l, boundary);
+    const alpha = linkAlpha(l);
+    paintLink(ctx, l, boundary, alpha);
     surface.evidence?.mark('link', Math.min(l.source.x1, l.target.x0) - 0.5, Math.min(l.sy, l.ty) - l.width / 2 - 0.5,
       Math.abs(l.target.x0 - l.source.x1) + 1, Math.abs(l.ty - l.sy) + l.width + 1,
-      l.source.color, 0.4, undefined, 1, undefined, false, boundary);
+      l.source.color, 0.4 * alpha, undefined, 1, undefined, alpha < 1, boundary);
   }
 
   // Nodes.
@@ -435,6 +462,9 @@ export function drawSankey(
   const sketch = resolveSketch(spec);
   const pen = sketch ? new RoughPen(ctx, sketch) : null;
   for (const n of graph.nodes) {
+    const alpha = nodeAlpha(n);
+    const prev = ctx.globalAlpha;
+    if (alpha !== 1) ctx.globalAlpha = alpha;
     const h = Math.max(1, n.y1 - n.y0);
     if (pen) {
       pen.rect(n.x0, n.y0, nodeWidth, h, { fill: n.color, fillStyle: 'solid' });
@@ -444,7 +474,8 @@ export function drawSankey(
       roundedRect(ctx, n.x0, n.y0, nodeWidth, h, Math.min(radius, h / 2));
       ctx.fill();
     }
-    surface.evidence?.mark('node', n.x0, n.y0, nodeWidth, h, n.color);
+    surface.evidence?.mark('node', n.x0, n.y0, nodeWidth, h, n.color, alpha, undefined, 1, undefined, alpha < 1);
+    if (alpha !== 1) ctx.globalAlpha = prev;
   }
   ctx.restore();
 
@@ -601,13 +632,55 @@ export function drawSankey(
   if (tt === false || (tt && typeof tt === 'object' && tt.show === false)) return;
 
   const valueLabel = sankey.encoding.value.title ?? sankey.encoding.value.field;
+  const nodeAt = (px: number, py: number): SNode | null => {
+    const col = graph.columns.find((nodes) => nodes.some((node) => px >= node.x0 - 1 && px <= node.x1 + 1));
+    if (!col) return null;
+    let lo = 0;
+    let hi = col.length - 1;
+    while (lo <= hi) {
+      const midIdx = (lo + hi) >> 1;
+      const node = col[midIdx];
+      if (py < node.y0) hi = midIdx - 1;
+      else if (py > node.y1) lo = midIdx + 1;
+      else return node;
+    }
+    return null;
+  };
+  const linkAt = (px: number, py: number): SLink | null => {
+    for (const l of sorted) {
+      const x0 = l.source.x1;
+      const x1 = l.target.x0;
+      if (px < x0 || px > x1) continue;
+      const t = x1 === x0 ? 0 : (px - x0) / (x1 - x0);
+      const omt = 1 - t;
+      const y = omt * omt * omt * l.sy + 3 * omt * omt * t * l.sy + 3 * omt * t * t * l.ty + t * t * t * l.ty;
+      if (Math.abs(py - y) <= Math.max(4, l.width / 2)) return l;
+    }
+    return null;
+  };
   return {
     region: content,
     hitTest: (px, py) => {
-      const n = graph.nodes.find(
-        (node) => px >= node.x0 - 1 && px <= node.x1 + 1 && py >= node.y0 && py <= node.y1,
-      );
-      if (!n) return null;
+      const n = nodeAt(px, py);
+      if (!n) {
+        const l = linkAt(px, py);
+        if (!l) return null;
+        return {
+          key: `${l.source.name}\u0000${l.target.name}`,
+          anchorX: px,
+          anchorY: py,
+          content: {
+            title: `${l.source.name} → ${l.target.name}`,
+            rows: [{ swatch: l.source.color, label: valueLabel, value: formatValue(l.value, sankey.encoding.value.format) }],
+          },
+          draw: (ictx) => {
+            ictx.save();
+            ictx.lineCap = 'butt';
+            strokeLink(ictx, l, withAlpha(l.source.color, 0.72));
+            ictx.restore();
+          },
+        };
+      }
       const out = n.sourceLinks.reduce((s, l) => s + l.value, 0);
       const inc = n.targetLinks.reduce((s, l) => s + l.value, 0);
       const rows: TooltipRow[] = [
@@ -634,6 +707,18 @@ export function drawSankey(
           ictx.restore();
         },
       };
+    },
+    pick: (px, py) => {
+      const n = nodeAt(px, py);
+      if (n) {
+        const field = n.sourceLinks.length > 0 || n.sourceValue !== undefined ? sourceField : targetField;
+        const value = field === sourceField ? n.sourceValue ?? n.name : n.targetValue ?? n.name;
+        return { kind: 'point', fields: [field], tuples: [[value]] };
+      }
+      const l = linkAt(px, py);
+      return l
+        ? { kind: 'point', fields: [sourceField, targetField], tuples: [[l.sourceValue, l.targetValue]] }
+        : null;
     },
   };
 }

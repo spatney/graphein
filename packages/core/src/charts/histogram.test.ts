@@ -160,4 +160,17 @@ describe('drawHistogram — smoke', () => {
     expect(calls()).toBeGreaterThan(0);
     expect(surface.overlay.textContent ?? '').toContain('Count'); // default y-axis title
   });
+
+  it('returns interval selections for bins', () => {
+    const { ctx } = fakeContext();
+    const surface = {
+      marks: { ctx },
+      overlay: document.createElement('div'),
+      width: 640,
+      height: 400,
+    } as unknown as Surface;
+    const model = drawHistogram(surface, histSpec(), resolveTheme('light'), { width: 640, height: 400 })!;
+    const pick = model.pick?.(model.region.x + model.region.width / 2, model.region.y + model.region.height / 2);
+    expect(pick).toMatchObject({ kind: 'range', field: 'v' });
+  });
 });

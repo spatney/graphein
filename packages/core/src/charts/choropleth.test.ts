@@ -128,6 +128,18 @@ function findFeature(
   return null;
 }
 
+function findFeaturePoint(
+  interaction: NonNullable<ReturnType<typeof drawChoropleth>>,
+  title: string,
+) {
+  for (let x = interaction.region.x; x <= interaction.region.x + interaction.region.width; x += 8) {
+    for (let y = interaction.region.y; y <= interaction.region.y + interaction.region.height; y += 8) {
+      if (interaction.hitTest(x, y)?.content.title === title) return { x, y };
+    }
+  }
+  return null;
+}
+
 describe('choropleth explicit featureId joins', () => {
   it('validates and draws a tiny identity-projected choropleth', () => {
     const spec = choroSpec();
@@ -157,6 +169,16 @@ describe('choropleth explicit featureId joins', () => {
 
     expect(alphas).toContain(0.3);
     expect(alphas).toContain(1);
+  });
+
+  it('publishes region key selections', () => {
+    const { interaction } = draw(choroSpec());
+    const point = findFeaturePoint(interaction!, 'Matched')!;
+    expect(interaction!.pick?.(point.x, point.y)).toEqual({
+      kind: 'point',
+      fields: ['code'],
+      tuples: [['001']],
+    });
   });
 
   it('keeps compact legend endpoints from colliding', () => {

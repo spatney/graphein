@@ -16,6 +16,7 @@ import { RoughPen } from '../rough';
 import { drawAxesUnderlay, drawOverlay } from '../axes';
 import { buildHistogramModel, type HistogramModel } from '../runtime/histogram';
 import type { RenderContext } from './index';
+import { formatValue } from '../format';
 
 /** Paint the per-bin frequency bars, edge-to-edge on the continuous x-axis. */
 function drawBars(surface: Surface, model: HistogramModel): void {
@@ -55,6 +56,49 @@ function drawBars(surface: Surface, model: HistogramModel): void {
   ctx.restore();
 }
 
+function buildHistogramInteraction(model: HistogramModel): InteractionModel | null {
+  const spec = model.spec;
+  const tt = spec.tooltip;
+  if (tt === false || (tt && typeof tt === 'object' && tt.show === false)) return null;
+  const bars = model.bins.map((bin, i) => {
+    const left = Math.min(model.xPixel(bin.start), model.xPixel(bin.end));
+    const span = Math.abs(model.xPixel(bin.end) - model.xPixel(bin.start));
+    const gap = span > 4 ? 1 : 0;
+    const width = Math.max(0, span - gap);
+    const top = model.yPixel(bin.value);
+    const height = model.yBaseline - top;
+    return { bin, i, x: left + gap / 2, y: top, width, height };
+  }).filter((bar) => bar.width > 0 && bar.height > 0);
+  if (bars.length === 0) return null;
+  const xLabel = spec.encoding.x.title ?? spec.encoding.x.field;
+  const yLabel = spec.density ? 'Density' : 'Count';
+  return {
+    region: model.plot,
+    hitTest: (px, py) => {
+      if (px < model.plot.x || px > model.plot.x + model.plot.width || py < model.plot.y || py > model.plot.y + model.plot.height)
+        return null;
+      const bar = bars.find((b) => px >= b.x && px <= b.x + b.width && py >= b.y && py <= model.yBaseline);
+      if (!bar) return null;
+      return {
+        key: `${bar.i}`,
+        anchorX: bar.x + bar.width / 2,
+        anchorY: bar.y,
+        content: {
+          title: `${formatValue(bar.bin.start, spec.encoding.x.format)} – ${formatValue(bar.bin.end, spec.encoding.x.format)}`,
+          rows: [
+            { swatch: model.color, label: yLabel, value: formatValue(bar.bin.value, spec.density ? '.3~f' : undefined) },
+            { label: xLabel, value: `${formatValue(bar.bin.count)} rows`, muted: true },
+          ],
+        },
+      };
+    },
+    pick: (px, py) => {
+      const bar = bars.find((b) => px >= b.x && px <= b.x + b.width && py >= b.y && py <= model.yBaseline);
+      return bar ? { kind: 'range', field: spec.encoding.x.field, min: bar.bin.start, max: bar.bin.end } : null;
+    },
+  };
+}
+
 export function drawHistogram(
   surface: Surface,
   spec: ChartSpec,
@@ -68,4 +112,5 @@ export function drawHistogram(
   drawAxesUnderlay(surface, model.base);
   drawBars(surface, model);
   drawOverlay(surface, model.base);
+  return buildHistogramInteraction(model) ?? undefined;
 }
