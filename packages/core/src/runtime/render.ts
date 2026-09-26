@@ -311,6 +311,11 @@ export function render(
   let lastReport: RenderReport | null = null;
   let refreshReport: (() => RenderReport) | undefined;
   let frameController: AbortController | undefined;
+  let lastDpr = -1;
+  let dprQuery: MediaQueryList | undefined;
+  let dprQueryListener: (() => void) | undefined;
+  let pendingSelectionRedraw = false;
+  let selectionRedrawQueued = false;
   // Palette history retains keys only; cross-filters never reseed it from a subset.
   let retainedSeriesField: string | undefined;
   let retainedColorKeys: string[] = [];
@@ -330,6 +335,11 @@ export function render(
     txDef = tx;
     txOut = applyTransforms(tx, src);
     return txOut;
+  };
+  const invalidateTransforms = (): void => {
+    txSrc = undefined;
+    txDef = undefined;
+    txOut = [];
   };
 
   // Selection bus: shared (linked charts) or private to this instance. Seed any
@@ -362,7 +372,8 @@ export function render(
     const size = resolveSize(container, currentSpec);
     lastDrawnW = size.width;
     lastDrawnH = size.height;
-    surface.resize(size.width, size.height, getDevicePixelRatio());
+    lastDpr = getDevicePixelRatio();
+    surface.resize(size.width, size.height, lastDpr);
     surface.root.removeAttribute('data-graphein-ready');
     surface.root.style.opacity = '';
     surface.root.style.transform = '';
@@ -588,6 +599,7 @@ export function render(
     // Sketch charts use a bundled handwriting font that loads lazily; once it's
     // ready, redraw so text is laid out with its real glyph metrics.
     armSketchFont();
+    armDprRefresh();
   };
 
   // Entrance completion: mark ready, then apply any font-load correction that was
@@ -630,6 +642,51 @@ export function render(
     });
   };
 
+  const clearDprRefresh = (): void => {
+    if (!dprQuery || !dprQueryListener) return;
+    if (typeof dprQuery.removeEventListener === 'function') {
+      dprQuery.removeEventListener('change', dprQueryListener);
+    } else {
+      dprQuery.removeListener?.(dprQueryListener);
+    }
+    dprQuery = undefined;
+    dprQueryListener = undefined;
+  };
+
+  const armDprRefresh = (): void => {
+    if (typeof globalThis.matchMedia !== 'function') return;
+    clearDprRefresh();
+    const query = globalThis.matchMedia(`(resolution: ${lastDpr}dppx)`);
+    const listener = () => {
+      if (destroyed) return;
+      if (getDevicePixelRatio() !== lastDpr) draw(false);
+      else armDprRefresh();
+    };
+    dprQuery = query;
+    dprQueryListener = listener;
+    if (typeof query.addEventListener === 'function') query.addEventListener('change', listener);
+    else query.addListener?.(listener);
+  };
+
+  const flushSelectionRedraw = (): void => {
+    if (!pendingSelectionRedraw || destroyed) return;
+    pendingSelectionRedraw = false;
+    selectionRedrawQueued = false;
+    draw(false);
+  };
+
+  const scheduleSelectionRedraw = (): void => {
+    if (destroyed) return;
+    pendingSelectionRedraw = true;
+    if (options?.synchronous === true) {
+      flushSelectionRedraw();
+      return;
+    }
+    if (selectionRedrawQueued) return;
+    selectionRedrawQueued = true;
+    queueMicrotask(flushSelectionRedraw);
+  };
+
   const autoResize =
     currentSpec.dimensions?.autoResize ??
     (currentSpec.dimensions?.width == null || currentSpec.dimensions?.height == null);
@@ -646,7 +703,7 @@ export function render(
     observer = new ResizeObserver(() => {
       if (destroyed) return;
       const s = resolveSize(container, currentSpec);
-      if (s.width === lastDrawnW && s.height === lastDrawnH) return;
+      if (s.width === lastDrawnW && s.height === lastDrawnH && getDevicePixelRatio() === lastDpr) return;
       draw(false);
     });
     observer.observe(container);
@@ -656,8 +713,12 @@ export function render(
   // value/needle tween), then redraw. Shared by the public update() and the DOM
   // inspector's external-edit path.
   const update = (next: ChartSpec): void => {
+    if (destroyed) return;
     updateTransition?.cancel();
     updateTransition = undefined;
+    pendingSelectionRedraw = false;
+    selectionRedrawQueued = false;
+    invalidateTransforms();
 
     // Seed any newly-introduced initial param values from the next spec.
     for (const param of next.params ?? []) {
@@ -742,7 +803,7 @@ export function render(
     for (const listener of [...hostListeners]) listener(name, value);
     if (destroyed) return;
     if (dependentParams(currentSpec.highlight, currentSpec.filter).has(name) || specLegendParam(currentSpec) === name) {
-      draw(false);
+      scheduleSelectionRedraw();
     }
   });
 
@@ -755,6 +816,7 @@ export function render(
     updateTransition?.cancel();
     frameController?.abort('destroy');
     frameController = undefined;
+    clearDprRefresh();
     observer?.disconnect();
     inspector?.destroy();
     interaction?.destroy();
@@ -783,6 +845,7 @@ export function render(
     surface,
     store,
     report(): RenderReport {
+      flushSelectionRedraw();
       if (!destroyed) {
         surface.collectEvidence?.();
         if (refreshReport) lastReport = refreshReport();
@@ -803,12 +866,15 @@ export function render(
       );
     },
     getSelection(name?: string): SelectionValue | null | Record<string, SelectionValue | null> {
+      flushSelectionRedraw();
       return name === undefined ? store.all() : store.get(name);
     },
     setSelection(name: string, value: SelectionValue | null): void {
+      if (destroyed) return;
       store.set(name, value);
     },
     clearSelection(name?: string): void {
+      if (destroyed) return;
       store.clear(name);
     },
     on(_event: 'selectionchange', listener: SelectionChangeListener): () => void {
@@ -822,6 +888,7 @@ export function render(
       update(next);
     },
     resize(): void {
+      if (destroyed) return;
       draw(false);
     },
     destroy,
