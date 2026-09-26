@@ -332,9 +332,11 @@ Supported:
   startsWith endsWith concat coalesce if year month day hours minutes`. No
   `now()`/`random()` — transforms stay deterministic.
 
-> **Note:** `FieldDef.aggregate` (on `kpi`/`matrix`) still aggregates at encode
-> time. For cartesian charts, prefer a `transform` `aggregate` step so there is one
-> row per mark.
+> **Note:** Aggregation is chart-specific. KPI/gauge/bullet ValueRefs aggregate
+> values (sum by default); matrix uses `values[].op`; pie honors
+> `encoding.theta.aggregate` (sum by default), and funnel sums each stage.
+> Cartesian channels plot rows as supplied: use an explicit `transform`
+> `aggregate` step when you want one row per mark.
 
 ---
 
@@ -471,7 +473,7 @@ is so agent-friendly. Supported on `line`, `area`, `bar`, and `scatter`.
 | `FacetConfig` | Type | Default | Notes |
 | --- | --- | --- | --- |
 | `field` | `string` | — (required) | The field whose distinct values become one panel each. |
-| `columns` | `number` | ≈ √n | Number of grid columns (capped for readability). |
+| `columns` | `number` | ≈ √n | Automatic choice adapts to space; explicit column requests are not reduced just to make the layout fit. |
 | `sort` | `'ascending' \| 'descending' \| 'none'` | `'ascending'` | Order the panels by their facet value. |
 
 Every panel reuses **one shared set of scales** derived from the full dataset: the y-domain
@@ -480,6 +482,11 @@ across panels, and a series keeps its color in every panel — even when a panel
 missing some categories or series. Multi-series facets render a single **shared legend** in
 the header. Faceting is static (no per-panel interaction) in this release, and renders
 identically headless via [`@graphein/node`](#render-report).
+Compact facets retain panel captions and marks. Default axes or an automatically
+enabled legend may be omitted to preserve usable panel space, with explicit
+suppression warnings in the report; explicit column and axis settings remain
+authoritative. Enlarge the host or consciously change those settings when the
+remaining information does not fit.
 
 ---
 
@@ -489,6 +496,8 @@ identically headless via [`@graphein/node`](#render-report).
 
 Time/continuous series with optional multi‑series, markers, and area fill.
 Large series are automatically [decimated (LTTB)](#performance) for fast redraws.
+Missing/non-finite or log-unrepresentable coordinates break the line into runs;
+the chart does not bridge across those observations as though they were valid.
 
 | Field | Type | Notes |
 | --- | --- | --- |
@@ -504,6 +513,9 @@ Large series are automatically [decimated (LTTB)](#performance) for fast redraws
 ### area
 
 Filled series; stack multiple series into a band chart.
+Isolated drawable observations are rendered as point markers rather than silently
+disappearing as zero-width filled regions; evidence records those markers separately
+from area regions.
 
 | Field | Type | Notes |
 | --- | --- | --- |
@@ -878,6 +890,12 @@ where each `value` is a **signed delta** (positive rises, negative falls). Mark 
 shows the running total but does **not** advance it. Dashed connectors join each step to
 the next. Renders to canvas (headless‑safe).
 
+Each stage row keeps its own slot, including repeated stage labels. A missing
+or non-finite delta, or cumulative numeric overflow, makes the running level
+unknown: cumulative bars from that point onward and the generated grand total
+are not drawn. The input and stage slots remain, and the report discloses
+unrepresented rows. Unknown deltas are never silently treated as zero.
+
 | Field | Type | Notes |
 | --- | --- | --- |
 | `encoding` | requires `stage`, `value` | `stage` → one bar per row (in data order); `value` is the **signed** change at that stage. |
@@ -1181,6 +1199,14 @@ Icon glyphs are Unicode: arrows `▲ ▬ ▼`, triangles `▲ ▼`, dots/traffic
 
 ## Themes
 
+An explicit top-level `palette:[]` is a structural validation error requiring a
+caller decision, never an automatic replacement. Malformed palette shapes and
+invalid/non-finite color entries produce path-pointed errors. Named and omitted
+palettes retain their existing behavior. An empty `theme.color.palette` retains
+the theme sanitizer's historical fallback but emits `empty-theme-palette`
+(`warning`, `requiresDecision:true`, no automatic fix), including in dashboards
+and their child specs.
+
 `theme` is either a built‑in name (`'light'` / `'dark'`) or a partial override
 with an optional `base`:
 
@@ -1194,12 +1220,19 @@ Overridable token groups: `color` (`background`, `surface`, `text`, `textMuted`,
 vibrant, accessibility‑tuned 10‑color set that reads well on light and dark. For
 one chart, prefer top-level `palette: 'colorblind'` (or `'bright'`, `'muted'`, or
 an explicit `string[]`) instead of overriding theme tokens.
+`ThemeInput` accepts typed nested partial overrides, so changing `color.accent` or
+`font.family` does not require copying the rest of that token group. Shared compact
+chart chrome tightens spacing/allocation while retaining font sizes.
 
 ---
 
 ## Format mini‑language
 
 A small, dependency‑free subset of d3‑format (numbers) plus strftime‑style dates.
+Automatic numeric formatting preserves tiny nonzero values, using scientific
+notation when needed, and keeps exponent digits intact. Explicit formats remain
+authoritative. An explicit numeric format also applies to numeric strings; without
+a format, strings (including leading-zero identifiers) remain unchanged.
 
 **Numbers** — grammar `[$][,][.precision][type]`:
 
@@ -1225,7 +1258,7 @@ A small, dependency‑free subset of d3‑format (numbers) plus strftime‑style
 
 | Name | Values |
 | --- | --- |
-| `ChartType` | `line`, `area`, `bar`, `scatter`, `pie`, `funnel`, `heatmap`, `kpi`, `table`, `matrix`, `box`, `sankey`, `choropleth`, `dropdown`, `search`, `list`, `range`, `dateRange` |
+| `ChartType` | `line`, `area`, `bar`, `scatter`, `combo`, `histogram`, `pie`, `funnel`, `heatmap`, `kpi`, `treemap`, `gauge`, `bullet`, `calendarHeatmap`, `waterfall`, `slope`, `dumbbell`, `table`, `matrix`, `box`, `sankey`, `choropleth`, `dropdown`, `search`, `list`, `range`, `dateRange` |
 | `SlicerType` | `dropdown`, `search`, `list`, `range`, `dateRange` |
 | `SelectionKind` | `point`, `set`, `range`, `text` |
 | `FieldType` | `quantitative`, `temporal`, `ordinal`, `nominal` |
@@ -1323,6 +1356,148 @@ correction rather than a full regenerate.
 You can also apply fixes yourself with the exported JSON Patch helpers
 `applyPatch(doc, ops)` and `toPointer(dottedPath)`.
 
+### Data profiles and recommendation evidence
+
+`profileColumns(rows, options?)` retains its array API and original
+`field`/`type`/`cardinality` fields, returning `DetailedColumnProfile[]` with additive
+counts and evidence. `profileData(rows, options?)` wraps those columns in a
+`DatasetProfile` with dataset/encoding findings. Neither modifies rows or chooses
+data preparation operations:
+
+| Profile option | Meaning |
+| --- | --- |
+| `fields` | Optional `(string \| {field,type?})[]`; default is discovered fields, including nested/dotted paths. An explicit type affects validity evidence, not inferred type or source data. |
+| `sampleSize` | Optional deterministic, evenly spaced sample; default inspects every row. |
+| `encoding.keys` | Fields jointly identifying a position/cell/pair; each is a string or `{field,type?}`. |
+| `encoding.values` | Required values at those positions, with optional expected types. |
+| `encoding.complete` | Request missing combinations of **observed** keys. Does not infer missing categories or a time cadence. |
+
+`DatasetProfile` contains `rowCount`, `invalidRows`, `sampling:{mode,inspectedRows,totalRows}`,
+`columns`, optional `encoding`, and `findings`. Columns retain `field`, `type`,
+`cardinality` and add presence/absence/missing/valid/invalid counts, `structured`,
+`nonMissingCardinality`, quantitative and temporal counts/ranges, and `ambiguity`.
+Missing includes absent/null/undefined/blank values, not zero. All counts describe
+inspected rows; per-column `inference:{inspectedValues,exact}` separately discloses
+the legacy bounded type-inference sample.
+
+Encoding evidence distinguishes usable/missing/invalid rows, observed/distinct keys,
+`duplicateKeys`, `duplicateRows`, and (when exact and requested)
+`possibleCombinations` / `missingCombinations`. `DataFinding` includes
+`code`, `severity`, `message`, optional `fields` / `count`, and
+`requiresDecision`. Findings suggest decisions, never silently apply them.
+An observed key with an invalid measure is not an absent combination. Dotted field
+paths honor direct-key precedence, matching the renderer's data access.
+
+Validator findings `data-invalid-values` (warning) and `data-missing-values` (info)
+also expose exact `evidence:{inspectedRows,present,missing,valid,invalid}` and an
+optional `requiresDecision` flag. MCP validation/rendering/critique preserves those
+fields in its warnings/lint output.
+
+`recommendChart(rows, options?)` still returns `RecommendedChart[]`. Options include
+`intent`, `maxResults`, and `targetSize:{width,height}` (guidance only). The overload
+`recommendChart(rows, {...options, detailed:true})` returns
+`{recommendations,profile,findings,status}`, where status is
+`'ready'|'needs-decision'|'no-candidate'`. Candidates add their own status, findings,
+evidence (selected columns, sampling, optional encoding/intent/size), and alternatives.
+A high score or valid spec does not resolve an ambiguous identifier/date, aggregation
+choice, sparse key, or missing geometry.
+
+Each `listChartTypes()` entry includes `capabilities`:
+`fieldRoles`, `requirements`, `cardinality`, `aggregation`, and `features`.
+The catalog covers standalone charts and slicers; dashboards compose these entries.
+`aggregation` identifies actual renderer behavior (`mode`, `by`, optional
+`defaultOp` / `operationPath`, and `caveats`), rather than implying all
+`FieldDef.aggregate` declarations are consumed by all charts.
+
+### Drafting and bounded presentation quality
+
+`draft(input, options?)` repairs/validates unknown input, optionally renders a chart
+or dashboard, and returns `spec`, `valid`, `rendered`, authoring `patches` /
+`repairs`, `errors`, `warnings`, and optional `summary` / `report`.
+Typed chart/dashboard inputs select `DraftResult<RenderReport>` /
+`DraftResult<DashboardRenderReport>` overloads. Unknown input returns the default
+`DraftResult<AnyRenderReport>`; histories also use that proper report union.
+
+| Option | Default | Meaning |
+| --- | --- | --- |
+| `repair` | `true` | Apply authoring repairs before rendering. Set `false` to leave them to the caller. |
+| `repairLevel` | `'safe'` | `'data'` additionally permits unambiguous inference from the supplied rows. Independent of presentation quality. |
+| `target` | — | Caller-owned `HeadlessTarget`; takes precedence over `container`. |
+| `container` | — | Browser element or selector. Charts return `instance:ChartInstance`; dashboards return `dashboardInstance:DashboardInstance`. |
+| `renderOptions` | — | Browser options (including shared selection `store` and `inspect`) forwarded to the appropriate renderer. |
+| `quality` | `false` | `true` or `{maxPasses?:1\|2\|3}`; opt in to presentation-default improvement. This is **not a ChartSpec field**. |
+
+By default, a valid spec renders **once**. With quality enabled, the hard limit is
+**three total whole-visual render attempts**, including the initial draw, failed
+candidates, and restoration. Actions are batched, not retried independently per
+diagnostic/view. Mutable targets reserve a rollback pass, so budgets of one or two
+allow only the initial evaluation.
+Browser quality attempts paint completed frames rather than transient animations;
+explicit spec animation settings are retained for subsequent instance updates.
+Headless quality captures the supplied canvases' original pixels once, then replays
+each candidate/restoration on that underlay rather than painting over earlier
+attempts. Transparent backgrounds, caller transforms/clips, and existing content
+are preserved. If a supplied canvas cannot provide a readable pixel baseline, the
+initial evaluation remains available but unsafe retries are explicitly `blocked`.
+The direct single-render path does not capture or replace caller pixels.
+The returned report describes that invocation, not a future resize/font event.
+Later lifecycle redraws read the selected/current spec; re-read the instance's
+`report()` afterward. Load requested fonts before invoking the loop when an external
+browser screenshot must be font-stable (`document.fonts.ready` where applicable).
+
+The policy accepts only `add` operations on absent legend positions, x-label angles,
+and a default colorblind palette, including the corresponding dashboard child
+paths. Nested default objects may be added without replacing existing objects.
+Review-required actions, explicit values (including custom theme palettes), hidden
+labels, data/transforms, encodings, types, domains, and all other paths are blocked.
+Every candidate validates before rendering. Comparison uses diagnostic severities
+and counts, measured marks/rows/labels/geometry, coverage, plot area, and child
+reports where available; a warning count reduction alone is not enough.
+The current plot-area guard is intentionally conservative: rotations/legend moves
+that consume additional plot space may be rejected even when some labels improve.
+Inexact diagnostic lower bounds (`details.exact:false`), such as a bounded
+collision scan, cannot certify an automatic improvement merely by getting smaller.
+Unavailable optional row counts are never treated as zero. Newly available counts
+alone do not prove a visual improvement, and previously known accounting must not
+disappear from a selected candidate's evidence.
+
+When opted in, `quality:QualityResult` contains:
+
+| Field | Meaning |
+| --- | --- |
+| `enabled`, `evaluated` | `enabled:true`; `evaluated` means the initial rendering produced a report. |
+| `maxPasses`, `renderPasses` | Effective ceiling and number of actual whole-visual render attempts. |
+| `selectedPass` | Pass that produced the returned frame/report; absent if rendering failed. |
+| `iterations` | `{pass, phase, outcome, patches, report?, error?}[]`; phase is `initial`, `candidate`, or `restore`. |
+| `applied` | Only actions retained in the selected spec: `{diagnostic, patches, reason, path?, viewId?}[]`. |
+| `rejected` | Blocked, duplicate, ineffective, invalid, failed, or rolled-back actions, each with a reason. |
+| `stopReason` | `no-target`, `invalid-spec`, `satisfied`, `no-actions`, `blocked`, `no-progress`, `repeated-spec`, `pass-limit`, `candidate-invalid`, `candidate-failed`, `candidate-regressed`, `render-failed`, or `restore-failed`. |
+
+`spec` and `report` always describe the selected final frame, including a restored
+frame. The input is not mutated; authoring repairs are reported separately from
+presentation actions. Unresolved warnings stay visible. `satisfied` means no
+diagnostics remain, not that incomplete measurements prove perfect visual quality.
+Without a target the result has no report, `quality.evaluated:false`, and
+`stopReason:'no-target'`. Failed opt-in rendering returns `rendered:false` and
+`renderError` rather than a stale report. Default rendering exceptions are unchanged.
+
+`@graphein/node`'s `renderChart(spec, {quality:true})` shares this controller and
+returns `spec`, `report`, `quality`, and the final PNG; `NodeRenderError.result`
+contains core failure details when no frame can be returned. Node does not repair
+specs. Its opt-in `warnings` retain validation advisories separately from render
+diagnostics; the direct single-render default omits them. MCP `render_chart` /
+`critique_chart` accept the same `quality` option plus
+the separate `repair` / `repairLevel` policy; opted-in responses include
+`effectiveSpec` and `quality` in both JSON text and `structuredContent`.
+Opted-in MCP results also expose `authoring.profile` (supplied input rows before
+transforms, filters, or selection effects)
+and `authoring.capabilities` when available; dashboards include `authoring.views` with per-view
+capabilities, own-data profiles, or `inheritsSharedData:true`. `recommend_chart`
+returns the core detailed result fields alongside `ok` and accepts `targetSize`.
+Authoring-profile counts/findings may differ from rendered/effective-row evidence
+after an explicit transform or filter; profiling neither runs that pipeline nor
+invents an encoding.
+
 ### Render report
 
 After a chart draws, `instance.report()` returns a **machine-readable** description
@@ -1334,23 +1509,68 @@ render → **report** → repair.
 const chart = render('#app', spec);
 const report = chart.report();
 // report.ok          → true when no warning/error diagnostics were raised
-// report.markCount   → number of data marks drawn
+// report.markCount   → legacy bound-row count, not proof of drawing
+// report.evidence    → observed logical marks, data representation, labels, coverage
 // report.seriesCount → distinct series
 // report.colorCount  → distinct series colors
 // report.plot        → the plot rectangle (cartesian charts)
 // report.diagnostics → RenderDiagnostic[] (most-severe first)
 for (const d of report.diagnostics) {
   // d.code · d.severity ('error' | 'warning' | 'info') · d.message · d.axis? · d.details?
+  // d.path? · d.viewId? · d.action? ('presentation'/'semantic', 'default-only'/'requires-review')
 }
 ```
 
 `buildRenderReport(input)` is also exported as a pure function if you want to
-compute a report outside the render lifecycle. The report is derived entirely
-from the resolved model (scales, ticks, legend, theme colors) — **no canvas
-read-back** — so it returns identically in the browser and headless. To run the
+compute a report outside the render lifecycle. It combines resolved models with
+renderer-supplied evidence and drawn/suppressed-label ledgers — **no canvas
+read-back**. Browser/headless share these definitions but may expose different
+static/interactive limitations and text measurements. To run the
 loop server-side, [`@graphein/node`](https://www.npmjs.com/package/@graphein/node)'s
 `renderChart(spec)` returns the PNG **and** this report; core's dependency-free
 `renderToContext(target, spec)` returns it while painting onto any 2D context.
+`renderDashboardToContext(target, dashboardSpec)` is the typed direct dashboard
+composition entry point; `draft` dispatches `AnySpec` targets to the correct path.
+
+`evidence:RenderEvidence` is additive; the legacy `markCount` semantics are retained.
+Inspect these fields rather than assuming input rows equal visible data:
+
+- `marks:{drawn,visible,byKind,segments}` counts **logical marks**, not canvas calls:
+  a bar, pie slice, line run, table cell, or literal value are different kinds.
+  `visible` means finite positive bounds intersect the clip at nonzero opacity,
+  not that every mark is unoccluded or distinguishable.
+- `data:{inputRows,representation,representedRows?,omittedRows?,reducedRows?,deferredRows?}`
+  separates row representation, existing aggregation, draw-side reduction, and
+  rows retained behind intentional browser scrolling/windowing. Deferred rows
+  are not discarded observations. Complete row-mode accounting distinguishes
+  represented, omitted, and deferred rows; literal-mode values deliberately need
+  not consume supplied rows. Unavailable source-row accounting is unknown, not
+  evidence of zero omissions.
+- `geometry:{method:'primitive-bounds',bounds?,nonFinite,clipped}` describes observed
+  primitive geometry, not a retained scene graph or pixel analysis.
+- `labels:{drawn,suppressed,requiredSuppressed,contrastChecked}` accounts for
+  identifying text that could not be drawn as well as painted labels.
+- `coverage:{marks,data,geometry,colors,text,textContrast}` reports
+  `'complete'|'partial'|'none'` for each measurement area. Incomplete coverage must
+  not be interpreted as a defect-free chart. Complete marks and unknown source-row
+  accounting can coexist for derived or composite visuals.
+- `colors:{samples,truncated}` contains bounded samples of actual primary paints,
+  not guesses from a theme palette. Contrast requires recorded paints and a known
+  nominal backdrop, not a pixel-level account of overlapping marks. Samples with
+  `intentionalDim:true` retain their actual opacity but are not treated as contrast
+  defects caused by deliberate cross-highlighting.
+
+Dashboards expose `views:[{id,index,report}]` with each child's own size/evidence.
+Aggregate diagnostic paths and `viewId` identify the affected view. Both
+`DashboardInstance.report()` and headless dashboard rendering expose this shape.
+Their return type is `DashboardRenderReport` (`type:'dashboard'`, required `views`).
+Single-chart reports retain `RenderReport`; `AnyRenderReport` is their union for
+APIs and UI components that handle both, without casting dashboards to charts.
+Child `index` values refer to the original spec array. Aggregate diagnostic `path`,
+`fix` paths, and `action.paths` are scoped under `/views/{index}/spec`. Browser views
+hidden by responsive rules or collapsed sections are intentionally absent from the
+report. Headless views are clipped to the page viewport; `view-clipped` discloses
+that static-output limitation rather than counting off-page marks as visible.
 
 **Diagnostic codes**
 
@@ -1370,6 +1590,14 @@ loop server-side, [`@graphein/node`](https://www.npmjs.com/package/@graphein/nod
 | `text-clipped` | info / warning | A label was ellipsized to fit. `warning` when it lost more than half its text. |
 | `label-collision` | warning | Two drawn labels' boxes overlap. |
 | `text-occluded` | warning | A label extends past the canvas edge and is cut off. |
+| `labels-suppressed` | warning / info | Identifying / optional labels were not drawn; count and reason are explicit. |
+| `render-evidence-incomplete` | warning | Logical-mark coverage cannot establish that data was visibly drawn. |
+| `no-visible-marks` | warning | Data/literal values exist but no logical mark has visible finite bounds. |
+| `invalid-mark-geometry` | error | A logical mark reached drawing with non-finite or negative geometry. |
+| `unrepresented-data` | warning | Effective source rows were omitted rather than represented by the visual. |
+| `view-clipped` | warning | A headless dashboard view extends beyond the available page viewport. |
+| `label-collision-coverage` | warning | Collision checking was bounded; unchecked pairs are not evidence of no overlap. |
+| `font-fallback` | warning | Node could not register a requested font; text may use a fallback. |
 
 The last three come from a ledger of the text each renderer actually drew, so they
 apply to **every** chart type — a pie callout, a sankey node name or a treemap tile

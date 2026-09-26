@@ -136,7 +136,8 @@ export function buildSlopeModel(spec: SlopeSpec, tokens: ThemeTokens, opts: Buil
     leftLabelW = Math.max(18, Math.min(maxLeft, Math.ceil(leftLabelW)));
     rightLabelW = Math.max(18, Math.min(maxRight, Math.ceil(rightLabelW)));
   }
-  const labelBand = tokens.font.size.tiny * 2.4 + 8;
+  // End-label blocks are placed inside the plot; only marker overhang needs outer space.
+  const labelBand = 8;
   const basePadding = showLabels
     ? { top: labelBand, right: rightLabelW + 8, bottom: labelBand, left: leftLabelW + 8 }
     : { top: 0, right: 0, bottom: 0, left: 0 };
@@ -145,9 +146,12 @@ export function buildSlopeModel(spec: SlopeSpec, tokens: ThemeTokens, opts: Buil
   const widestXLabel = categories.length ? Math.max(...categories.map((c) => measureText(c, xFont).width)) : 0;
   const readableXLabels = categories.length <= Math.max(2, Math.floor(opts.width / 52)) && widestXLabel <= opts.width * 0.35;
   const xShow = spec.axes?.x?.show !== false && readableXLabels;
-  const yShow = spec.axes?.y?.show === true;
+  // Numeric ticks are opt-in for slopes; an explicit measure title is independent.
+  const yAxisVisible = spec.axes?.y?.show !== false;
+  const yTicksVisible = yAxisVisible && spec.axes?.y?.labels !== false &&
+    (spec.axes?.y?.show === true || spec.axes?.y?.labels === true);
   const xTitle = spec.axes?.x?.title ?? spec.encoding.x.title;
-  const yTitle = spec.axes?.y?.title ?? spec.encoding.y.title;
+  const yTitle = yAxisVisible ? spec.axes?.y?.title ?? spec.encoding.y.title : undefined;
   const frame = computeFrame({
     width: opts.width,
     height: opts.height,
@@ -155,7 +159,7 @@ export function buildSlopeModel(spec: SlopeSpec, tokens: ThemeTokens, opts: Buil
     font: tokens.font,
     title: titleInput(spec),
     xAxis: { show: xShow, labels: categories, title: xTitle, edgeAnchored: categories.length <= 2 },
-    yAxis: { show: yShow, labels: yLabels, title: yTitle },
+    yAxis: { show: yTicksVisible || !!yTitle, labels: yTicksVisible ? yLabels : [], title: yTitle },
   });
   const plot = frame.plot;
 
@@ -187,7 +191,7 @@ export function buildSlopeModel(spec: SlopeSpec, tokens: ThemeTokens, opts: Buil
   const baseAxes = {
     ...spec.axes,
     x: { ...spec.axes?.x, show: xShow, labels: xShow ? spec.axes?.x?.labels : false },
-    y: { ...spec.axes?.y, grid: false, show: false, labels: false },
+    y: { ...spec.axes?.y, grid: spec.axes?.y?.grid ?? false, show: yAxisVisible, labels: yTicksVisible },
   };
   const baseSpec: CartesianChartSpec = {
     type: 'line',

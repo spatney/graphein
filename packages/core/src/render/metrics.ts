@@ -10,6 +10,23 @@
 import type { Rect } from '../types';
 import { clamp } from '../util/math';
 
+/** Points that have no defined neighbor cannot make a line/area and need a marker. */
+export function isolatedPoints<T>(points: readonly T[], defined: (point: T) => boolean): T[] {
+  const isolated: T[] = [];
+  let start = 0;
+  let length = 0;
+  for (let index = 0; index <= points.length; index++) {
+    if (index < points.length && defined(points[index])) {
+      if (length === 0) start = index;
+      length++;
+    } else {
+      if (length === 1) isolated.push(points[start]);
+      length = 0;
+    }
+  }
+  return isolated;
+}
+
 /** Result of enforcing a minimum mark geometry size. */
 export interface MinimumGeometry {
   /** The usable pixel size after applying the minimum. */

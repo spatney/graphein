@@ -18,6 +18,7 @@ import type { InteractionModel } from '../interaction/types';
 import { addOverlayText, drawTitleBlock } from './chrome';
 import type { RenderContext } from './index';
 import { rowAlpha } from './emphasis';
+import { dataBoundary } from './boundary';
 
 type Ring = GeoPosition[];
 
@@ -171,31 +172,51 @@ function drawLegend(
   ctx.strokeRect(barX + 0.5, barY + 0.5, Math.max(0, barWidth - 1), Math.max(0, barHeight - 1));
   const labelTop = barY + barHeight + 3;
   const labelBudget = Math.max(0, barWidth / 2 - 4);
-  const labelFont = fontString(tokens.font.size.small, tokens.font.family, tokens.font.weight.normal);
+  const labelFont = fontString(
+    tokens.font.size.small,
+    tokens.font.family,
+    tokens.font.weight.normal,
+  );
   const minLabel = formatValue(domain[0], format);
   const maxLabel = formatValue(domain[1], format);
   if (readableWithin(minLabel, labelBudget, labelFont)) {
-  addOverlayText(surface, tokens, {
-    left: barX,
-    top: labelTop,
-    text: minLabel,
-    color: tokens.color.textMuted,
-    size: tokens.font.size.small,
-    maxWidth: labelBudget,
-    role: 'legend',
-  });
+    addOverlayText(surface, tokens, {
+      left: barX,
+      top: labelTop,
+      text: minLabel,
+      color: tokens.color.textMuted,
+      size: tokens.font.size.small,
+      maxWidth: labelBudget,
+      role: 'legend',
+    });
+  } else {
+    surface.labels?.omit({
+      role: 'legend',
+      reason: 'unreadable',
+      required: true,
+      example: minLabel,
+      path: '/encoding/color',
+    });
   }
   if (readableWithin(maxLabel, labelBudget, labelFont)) {
-  addOverlayText(surface, tokens, {
-    left: barX + barWidth,
-    top: labelTop,
-    text: maxLabel,
-    color: tokens.color.textMuted,
-    size: tokens.font.size.small,
-    transform: 'translateX(-100%)',
-    maxWidth: labelBudget,
-    role: 'legend',
-  });
+    addOverlayText(surface, tokens, {
+      left: barX + barWidth,
+      top: labelTop,
+      text: maxLabel,
+      color: tokens.color.textMuted,
+      size: tokens.font.size.small,
+      transform: 'translateX(-100%)',
+      maxWidth: labelBudget,
+      role: 'legend',
+    });
+  } else {
+    surface.labels?.omit({
+      role: 'legend',
+      reason: 'unreadable',
+      required: true,
+      example: maxLabel,
+      path: '/encoding/color',
+    });
   }
 }
 
@@ -206,6 +227,8 @@ export function drawChoropleth(
   size: Size,
   context?: RenderContext,
 ): InteractionModel | void {
+  surface.evidence?.begin('rows');
+  surface.evidence?.data(0);
   const choropleth = spec as ChoroplethSpec;
   const emphasis = context?.emphasis ?? null;
   const content = drawTitleBlock(surface, tokens, size, choropleth.title);
@@ -228,10 +251,7 @@ export function drawChoropleth(
   }
 
   const projection = choropleth.projection ?? 'mercator';
-  const project = projector(
-    projection,
-    projection === 'identity' ? 0 : centralMeridian(features),
-  );
+  const project = projector(projection, projection === 'identity' ? 0 : centralMeridian(features));
   const flipY = projection !== 'identity';
   const projected: ProjectedFeature[] = [];
   let minX = Infinity;
@@ -329,14 +349,18 @@ export function drawChoropleth(
   });
 
   const ctx = surface.marks.ctx;
+  const representedRows = new Set<Datum>();
   const sketch = resolveSketch(spec);
   const pen = sketch ? new RoughPen(ctx, sketch) : null;
   ctx.save();
   ctx.lineJoin = 'round';
-  ctx.strokeStyle = tokens.color.background;
-  ctx.lineWidth = 0.75;
+  ctx.setLineDash([]);
   for (const f of screen) {
-    ctx.globalAlpha = rowAlpha(emphasis, f.row ?? { [choropleth.encoding.key.field]: f.key });
+    const alpha = rowAlpha(emphasis, f.row ?? { [choropleth.encoding.key.field]: f.key });
+    const boundary = dataBoundary(tokens, alpha);
+    ctx.strokeStyle = boundary.color;
+    ctx.lineWidth = boundary.width;
+    ctx.globalAlpha = alpha;
     ctx.fillStyle = f.color;
     for (const polygon of f.polys) {
       ctx.beginPath();
@@ -345,29 +369,69 @@ export function drawChoropleth(
         ctx.closePath();
       }
       ctx.fill('evenodd');
-      if (!pen) ctx.stroke();
+      if (!pen) {
+        ctx.globalAlpha = boundary.opacity;
+        ctx.stroke();
+        ctx.globalAlpha = alpha;
+      }
     }
     // Hand-drawn region outlines: the rough offset auto-scales with segment
     // length, so fine coastline detail stays crisp while broad borders wobble.
     if (pen) {
+      ctx.globalAlpha = boundary.opacity;
       for (const polygon of f.polys) {
         for (const ring of polygon) {
           pen.polygon(
             ring.map(([x, y]) => ({ x, y })),
-            { stroke: tokens.color.background, strokeWidth: 0.75 },
+            { stroke: boundary.color, strokeWidth: boundary.width },
           );
         }
       }
     }
+    if (f.polys.length && f.value != null) {
+      let left = Infinity;
+      let top = Infinity;
+      let right = -Infinity;
+      let bottom = -Infinity;
+      for (const polygon of f.polys)
+        for (const ring of polygon)
+          for (const [x, y] of ring) {
+            left = Math.min(left, x);
+            right = Math.max(right, x);
+            top = Math.min(top, y);
+            bottom = Math.max(bottom, y);
+          }
+      surface.evidence?.mark(
+        'region',
+        left,
+        top,
+        right - left,
+        bottom - top,
+        f.color,
+        alpha,
+        undefined,
+        1,
+        undefined,
+        alpha < 1,
+        boundary,
+      );
+      if (f.row) representedRows.add(f.row);
+    }
     ctx.globalAlpha = 1;
   }
   ctx.restore();
+  surface.evidence?.data(representedRows.size);
 
   if (legendHeight > 0) {
     drawLegend(
       surface,
       tokens,
-      { x: content.x, y: mapRect.y + mapRect.height + 4, width: content.width, height: legendHeight },
+      {
+        x: content.x,
+        y: mapRect.y + mapRect.height + 4,
+        width: content.width,
+        height: legendHeight,
+      },
       domain,
       choropleth.scheme ?? 'teal',
       choropleth.encoding.color.format,
@@ -403,7 +467,10 @@ export function drawChoropleth(
               {
                 swatch: f.color,
                 label: colorLabel,
-                value: f.value == null ? 'no data' : formatValue(f.value, choropleth.encoding.color.format),
+                value:
+                  f.value == null
+                    ? 'no data'
+                    : formatValue(f.value, choropleth.encoding.color.format),
               },
             ],
           },

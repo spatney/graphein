@@ -216,6 +216,9 @@ identical scales so they compare directly. A single field reference yields the w
 Don't pre-split the data or build one chart per group — let Graphein share the y-domain,
 x categories, colors, and (for multi-series) one legend across panels. See
 [spec-reference → Faceting](./spec-reference.md#faceting-small-multiples).
+At compact sizes, captions and marks are retained; default axes/auto legends may
+be omitted with suppression warnings. Explicit columns and axes are not silently
+changed—choose more space or adjust them intentionally.
 
 
 **Combo / dual-axis (bar + line)** — two measures with different units over a shared x.
@@ -588,6 +591,9 @@ unless `layout.navigators:'inline'`. Theme cascades to every view.
 
 - Numbers: use a [format hint](./spec-reference.md#format-mini-language) like `$,.0f`,
   `.1%`, `,d`, `.1s`.
+  Defaults retain tiny nonzero values and scientific exponent zeros. Numeric
+  strings honor an explicit numeric format, but unformatted strings and
+  leading-zero identifiers remain unchanged.
 - Dates: JSON has no `Date`, so pass **ISO strings** (`"2024-01-15"`) or epoch ms.
   Mark the field `"type": "temporal"` for time axes. A `%` format (e.g. `%b %Y`)
   renders date strings in tables/labels.
@@ -602,6 +608,8 @@ unless `layout.navigators:'inline'`. Theme cascades to every view.
 
 The default look is **flat and modern** (solid fills, minimal shadows). The built‑in
 palette is accessible on both light and dark backgrounds.
+`ThemeInput` supports typed nested partial token overrides (such as `color.accent`
+or `font.family`); shared compact chrome adjusts spacing rather than shrinking fonts.
 Use top-level `"palette": "colorblind"` for Okabe–Ito categorical colors, or
 `"bright"`, `"muted"`, or a custom string array when a chart needs different series colors.
 
@@ -649,7 +657,8 @@ export gets a plain-text fallback, and `chart.report()` still reflects the real 
   values).
 - **Don't pre‑pivot** for charts — pass tidy rows and split with `series`. Use `matrix`
   when you actually want an aggregated cross‑tab.
-- **Aggregation:** `kpi.value` and `matrix.values[].op` aggregate for you. Cartesian
+- **Aggregation:** KPI/gauge/bullet ValueRefs and `matrix.values[].op` aggregate for you.
+  Pie honors `encoding.theta.aggregate` (sum by default); funnel sums each stage. Cartesian
   charts (`bar`/`line`/…) plot rows **as‑is** — `FieldDef.aggregate` is ignored there,
   so pre‑aggregate to one row per mark (or split with `series`, or use `matrix`).
 - **Tables/matrices:** conditional-format icons are Unicode glyphs (no icon fonts).
@@ -687,7 +696,7 @@ if (!report.ok) {
 }
 ```
 
-`report()` returns counts (`markCount`, `seriesCount`, `colorCount`) plus
+`report()` retains counts (`markCount`, `seriesCount`, `colorCount`) plus
 `diagnostics` — clipped axis labels, a truncated legend, near-invisible colors, a
 flat/degenerate axis, marks falling outside the plot. It also carries `summary`, the
 deterministic NL one-liner from `summarize(spec)` — handy as alt-text or a caption when
@@ -696,6 +705,18 @@ same in the browser and headless. The full loop is **generate → `validateSpec`
 `repairSpec` → render → `report()`**: if the report isn't `ok`, adjust the spec (widen the
 chart, move the legend, reduce categories) and re-render. See [Render
 report](./spec-reference.md#render-report) for every diagnostic code.
+
+`markCount` is the legacy bound-row count, **not proof that marks were painted**.
+Inspect `report.evidence`: logical marks drawn/visible, source-row representation,
+geometry failures, suppressed identifying labels, and per-area `coverage`.
+Partial/absent coverage and a positive row count cannot establish readability.
+Browser rows kept behind scrolling/windowing appear as `data.deferredRows`, not
+discarded observations. Complete mark counts do not imply exact source-row
+accounting for derived/composite visuals; literal values need not consume rows.
+Dashboards expose the same aggregate report in the browser and headless, with
+`views` retaining each child report and `viewId` / JSON Pointer paths identifying
+affected views. A diagnostic's `action` distinguishes presentation defaults from
+semantic or review-required decisions.
 
 **Text diagnostics work for every chart type.** Each renderer draws its text through
 one shared helper, which records what was actually painted and where. That ledger
@@ -732,13 +753,103 @@ match is unambiguous. Every inferred change comes back in `repairs` with a ratio
 (`field "regoin" → "region" (nearest column)`), so you can audit what was assumed. If
 errors remain after repair, `draft()` does not render — it returns them instead.
 
+#### Opt-in presentation improvement
+
+The default is still **one render**. `quality` is a runtime option, not part of the
+JSON spec:
+
+```ts
+const result = draft(input, {
+  container: '#chart',
+  repair: false,         // optional: leave authoring repairs to the caller
+  quality: true,         // at most THREE total whole-visual render attempts
+});
+if (!result.valid) console.log(result.errors);
+console.log(result.spec, result.report); // selected effective spec and matching final frame
+console.log(result.quality?.stopReason, result.quality?.applied, result.quality?.rejected);
+// result.instance?.destroy();          // chart
+// result.dashboardInstance?.destroy(); // dashboard
+```
+
+Eligible actions only fill absent presentation defaults, currently legend position,
+x-label angle, and a default palette when the diagnostic permits it. They cannot
+change explicit values, hide labels, remove a domain, rewrite data, choose aggregation,
+alter encodings, filter rows, invent missing observations, or turn the long tail into
+“Other.” Custom theme palettes and explicit `legend:false` / axis-label settings are
+protected. `repairLevel:'data'` is a separate, explicit authoring choice, not something
+presentation quality silently enables.
+
+The controller batches actions into one candidate and validates it before drawing.
+Browser quality passes draw completed frames, without entrance/tween intermediates;
+the spec's animation settings and later instance updates remain unchanged.
+The returned report is an invocation snapshot. Later resize/font-ready redraws use
+the selected/current spec; call `instance.report()` or `dashboardInstance.report()`
+again afterward. For a font-stable external browser capture, make requested fonts
+ready before invoking the loop (for example, `await document.fonts.ready` for
+declared web fonts).
+It rejects new/increased diagnostics, lost represented marks/labels, weakened
+coverage, or a smaller plot area. No measurable improvement also triggers rollback.
+The plot-area guard is intentionally conservative: a useful rotation or legend move
+that needs more label space can remain a caller decision rather than an automatic fix.
+Because a supplied target is mutable, one pass is reserved for restoration:
+initial → candidate → restore if necessary, **never three passes per diagnostic or
+dashboard child**. `quality:{maxPasses:1}` or `{maxPasses:2}` therefore evaluates only
+the initial render; neither budget can afford a candidate plus possible rollback.
+
+The returned `quality` records actual `renderPasses`, `selectedPass`, per-pass
+`iterations` (patches/report/failure), retained `applied` actions, `rejected` actions
+with reasons, and `stopReason`. Unresolved warnings remain in the final report;
+`'satisfied'` means no reported findings, not a guarantee of pixel-perfect output.
+No target yields `evaluated:false`, zero passes, and `'no-target'`; invalid input
+yields `'invalid-spec'`. If no final frame can be returned, `rendered` is false and
+`renderError` explains the failure.
+
 ### Don't know the shape? Ask.
 
 ```ts
-listChartTypes();      // every type + purpose + requiredChannels + a runnable example
+listChartTypes();      // chart/slicer types + purpose + requiredChannels + a runnable example
 starterSpec('funnel'); // a minimal *valid* spec for one type, ready to fill in
 recommendChart(rows);  // from data alone: ranked types with rationales
 ```
+
+For evidence and unresolved choices, use the additive detailed result:
+
+```ts
+import { profileData, recommendChart } from 'graphein';
+
+const profile = profileData(rows, {
+  encoding: {
+    keys: ['region', 'month'],
+    values: [{ field: 'sales', type: 'quantitative' }],
+    complete: true, // observed-key combinations only; does not assume a time cadence
+  },
+});
+const proposed = recommendChart(rows, {
+  detailed: true,
+  intent: 'comparison',
+  targetSize: { width: 640, height: 400 },
+});
+console.log(profile.columns, profile.encoding, proposed.status, proposed.findings);
+// proposed.recommendations contains the same ranked-candidate array.
+```
+
+`profileData` reads heterogeneous rows, including nested fields, without changing
+them. It reports presence/missing/invalid counts, numeric/date coercion evidence,
+cardinality/ranges, type ambiguity, and optional duplicate/sparse encoded positions.
+Counts are exact by default; `{sampleSize:n}` opts into deterministic sampling and
+`sampling` discloses which rows the statistics cover. Type inference retains its
+bounded inspection separately in each column's `inference` metadata.
+
+The default `recommendChart(rows)` still returns an array. `{detailed:true}` adds
+dataset-level `profile`, `findings`, and `status:'ready'|'needs-decision'|'no-candidate'`.
+Candidates carry their own `status`, `findings`, `evidence`, and `alternatives`.
+`needs-decision` is not a failed validation: it means a valid candidate still needs
+the caller to resolve meaning, aggregation, ambiguity, or prerequisites.
+`targetSize` supplies layout guidance, never automatic filtering/grouping.
+Each `listChartTypes()` entry's `capabilities` describes field roles, requirements,
+cardinality, supported features, and aggregation semantics.
+Dashboards compose those chart/slicer families; they are not standalone entries
+in this catalog.
 
 ### Running the loop server-side (no browser)
 
@@ -761,7 +872,21 @@ choropleth, combo, histogram, funnel, treemap, gauge, bullet, calendarHeatmap) *
 formerly DOM-only kpi, table, matrix, slicers and dashboard — they paint a static canvas
 snapshot, so every type validates and rasterizes server-side. Core's dependency-free
 `renderToContext(target, spec)` paints onto any 2D context if you bring your own canvas
-(`OffscreenCanvas`, `node-canvas`, …).
+(`OffscreenCanvas`, `node-canvas`, …). Use the typed
+`renderDashboardToContext(target, dashboardSpec)` for direct dashboard composition;
+`draft` and the Node adapter dispatch chart/dashboard targets automatically.
+
+Pass `{ quality:true }` to `renderChart` for the **same** bounded controller. Its
+`spec`, `report`, and `png` describe the selected final frame; encoding happens only
+once, after selection. Opt-in failures throw `NodeRenderError`, whose `result`
+contains the core errors/history, rather than returning a mismatched PNG. Node does
+not enable structural/data repair. Explicit font-registration failures remain
+non-fatal, but appear in `fontRegistrations` and as `font-fallback` warnings.
+Opt-in Node results also include validation `warnings` (with data evidence and
+`requiresDecision`) separately from the render report. For example, top-level
+`palette:[]` is rejected without a replacement, while empty `theme.color.palette`
+remains renderable via the existing sanitizer fallback and emits the unresolved
+`empty-theme-palette` warning.
 
 ### Running the loop as an MCP tool
 
@@ -778,6 +903,19 @@ Then:
 
 - **`render_chart`** — validate → repair → render → returns the **PNG image** plus the
   vision-free critique (report diagnostics, lint warnings, repairs applied). One call.
+- **`critique_chart`** — the same policy, without an image block. Both tools default
+  to one render; opt in with `quality:true` for the bounded presentation loop and
+  read `effectiveSpec`, `quality`, and the final `report` in text or
+  `structuredContent`. Opted-in results also include `authoring.profile` and
+  `authoring.capabilities`; dashboards scope own-data profiles to `authoring.views`
+  and mark shared-data inheritance. These profiles describe supplied input rows
+  before transforms, filters, or selection effects; the render evidence describes
+  the actual effective data, so their counts/findings may legitimately differ.
+  `repairLevel:'data'` is a separate authoring choice.
+- **`recommend_chart`** / **`list_chart_types`** — ranked candidates with data
+  evidence, or family capabilities and starters, before committing to an encoding.
+  `recommend_chart` returns `profile`, `findings`, and `status` alongside its
+  existing `recommendations`, and accepts optional `targetSize:{width,height}`.
 - **`validate_chart`** / **`repair_chart`** — structural errors with JSON-Patch fixes, or
   the auto-corrected spec.
 - **`summarize_chart`** — the deterministic NL one-liner.
@@ -785,6 +923,30 @@ Then:
   **`graphein://spec-reference`** — read these instead of guessing the API.
 
 Same loop, same diagnostic codes — just delivered over MCP instead of an import.
+
+### Data decisions are not presentation repairs
+
+- **Missing/non-finite values:** retain usable observations and inspect omitted-row
+  diagnostics. Missing does not mean zero; filling gaps or removing observations
+  requires an explicit data decision.
+  For `waterfall`, a missing/non-finite delta or cumulative overflow stops subsequent
+  cumulative bars and the generated total because the running level is unknown.
+  Input rows/stage slots stay intact, including repeated labels; no zero is invented.
+  Log-unrepresentable coordinates break line runs instead of being bridged across.
+  Isolated drawable area observations are represented by point markers.
+- **Repeated encoded keys:** cartesian charts plot rows as supplied. Decide whether
+  to split with `series`, choose a different representation, or explicitly aggregate
+  with a chosen operation. Pie honors its explicit theta aggregation (sum by default),
+  and funnel sums stages; these are existing chart semantics, not quality-loop transformations.
+- **Ambiguous dates, numeric identifiers, or measures:** use the profile evidence and
+  choose the intended field roles instead of relying on a confident-looking guess.
+  Presentation quality never changes field types, formats, scale kinds, or units.
+- **Sparse grids/pairs and missing geometry:** supply the missing prerequisites or
+  choose another chart; do not invent combinations, zero values, regions, or joins.
+- **Dense data / narrow layouts:** try a larger host, deliberate faceting, scrolling
+  tabular detail, or an explicit filter with its limitation disclosed. Quality may
+  relocate an unspecified legend or rotate unspecified x labels, not silently apply
+  top-N filtering, “Other” grouping, smaller text, or fewer identifying labels.
 
 ## Lifecycle
 

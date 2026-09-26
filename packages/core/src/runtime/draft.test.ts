@@ -55,6 +55,7 @@ describe('draft', () => {
     expect(result.patches).toEqual([]);
     expect(result.errors).toEqual([]);
     expect(result.summary).toBeTruthy();
+    expect(result.quality).toBeUndefined();
   });
 
   it('applies safe repairs and ends valid', () => {
@@ -98,6 +99,42 @@ describe('draft', () => {
     expect(ops()).toBeGreaterThan(0);
     expect(result.report?.type).toBe('line');
     expect(result.report?.markCount).toBe(3);
+    expect(result.quality).toBeUndefined();
+  });
+
+  it('explicitly reports that quality was not evaluated without a render target', () => {
+    const result = draft(validLine, { quality: true });
+    expect(result.spec).toBe(validLine);
+    expect(result.quality).toMatchObject({ evaluated: false, renderPasses: 0, stopReason: 'no-target' });
+    expect(result.rendered).toBe(false);
+    expect(result.report).toBeUndefined();
+  });
+
+  it('rejects invalid input before attempting quality evaluation', () => {
+    const result = draft({ type: 'line' }, { repair: false, quality: true });
+    expect(result.quality).toMatchObject({ evaluated: false, renderPasses: 0, stopReason: 'invalid-spec' });
+    expect(result.valid).toBe(false);
+    expect(result.rendered).toBe(false);
+  });
+
+  it('keeps presentation quality independent from data-aware repair', () => {
+    const input = { ...validLine, encoding: { ...validLine.encoding, y: { field: 'uesrs' } } };
+    const result = draft(input, { quality: true });
+    expect(result.patches).toEqual([]);
+    expect(result.spec).toBe(input);
+    const repaired = draft(input, { quality: true, repairLevel: 'data' });
+    expect(repaired.repairs.length).toBeGreaterThan(0);
+    expect(repaired.quality?.stopReason).toBe('no-target');
+  });
+
+  it('reports selected headless diagnostics and never exceeds three whole renders', () => {
+    const { ctx } = recordingCtx();
+    const result = draft(validLine, { target: { marks: ctx, width: 640, height: 400 }, quality: true });
+    expect(result.quality?.evaluated).toBe(true);
+    expect(result.quality?.renderPasses).toBeLessThanOrEqual(3);
+    const final = result.quality?.iterations.find((i) => i.pass === result.quality?.selectedPass);
+    expect(result.report).toBe(final?.report);
+    expect(result.spec).toEqual(validLine);
   });
 
   it('keeps VERSION in sync with package.json', () => {

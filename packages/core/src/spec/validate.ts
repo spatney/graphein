@@ -4,6 +4,10 @@ import { TIME_UNITS, TRANSFORM_KINDS, checkExpression } from './transform';
 import { lintSpec } from './lint';
 import { closest, suggestions } from './suggest';
 import { toPointer, type JsonPatchOp } from './jsonpatch';
+import { dataFields } from '../util/profile';
+import { dataWarnings } from './validate.data';
+import type { Datum } from '../types';
+import { parseColor } from '../color/parse';
 
 export interface ValidationError {
   /** JSON-path-ish location, e.g. "encoding.x.field". */
@@ -33,6 +37,10 @@ export interface ValidationError {
    * names what is being suggested so an agent can react appropriately.
    */
   suggestion?: { kind: 'chartType' | 'enum' | 'field' | 'channel'; candidates: string[] };
+  /** A data/meaning choice, rather than a safe automatic correction. */
+  requiresDecision?: boolean;
+  /** Exact, inspected field counts for data-quality findings. */
+  evidence?: { inspectedRows: number; present: number; missing: number; valid: number; invalid: number };
 }
 
 /**
@@ -105,6 +113,34 @@ function isObject(v: unknown): v is Record<string, unknown> {
   return typeof v === 'object' && v !== null && !Array.isArray(v);
 }
 
+function validatePalette(palette: unknown, path: string, err: Reporter): void {
+  if (palette === undefined || typeof palette === 'string') return;
+  if (!Array.isArray(palette)) {
+    err(path, '"palette" must be a palette name or a non-empty array of colors.');
+    return;
+  }
+  if (palette.length === 0) {
+    err(path, 'A categorical palette must contain at least one color. Choose colors, a named palette, or omit "palette" to use the theme.', { requiresDecision: true });
+    return;
+  }
+  palette.forEach((value, i) => {
+    const color = typeof value === 'string' ? parseColor(value) : null;
+    if (!color || ![color.r, color.g, color.b, color.a].every(Number.isFinite)) {
+      err(`${path}[${i}]`, 'Palette entries must be supported color strings.', { requiresDecision: true });
+    }
+  });
+}
+
+function validateThemePalette(theme: unknown, warn: Reporter): void {
+  if (!isObject(theme) || !isObject(theme.color)) return;
+  const palette = theme.color.palette;
+  if (Array.isArray(palette) && palette.length === 0) {
+    warn('theme.color.palette', 'An empty theme palette falls back to the base theme palette. Supply at least one color to keep an explicit palette.', {
+      rule: 'empty-theme-palette', severity: 'warning', requiresDecision: true,
+    });
+  }
+}
+
 /**
  * Validate a chart spec, returning friendly, path-pointed errors and warnings.
  * Designed so an agent can read the messages and fix its spec without guessing.
@@ -144,6 +180,9 @@ export function validateSpec(spec: unknown): ValidationResult {
     return { valid: false, errors, warnings };
   }
 
+  validatePalette(spec.palette, 'palette', err);
+  validateThemePalette(spec.theme, warn);
+
   // Data presence (KPI/gauge/bullet may use a literal value instead).
   const data = spec.data as unknown;
   const hasData = Array.isArray(data) && data.length > 0;
@@ -155,10 +194,16 @@ export function validateSpec(spec: unknown): ValidationResult {
     } else if (data.length === 0) {
       warn('data', '"data" is empty — the chart will render with no marks.');
     }
+  } else if (data !== undefined && !Array.isArray(data)) {
+    err('data', '"data" must be an array of records.');
   }
 
-  const firstRow = hasData ? (data as unknown[])[0] : undefined;
-  const fieldsInData = isObject(firstRow) ? new Set(Object.keys(firstRow)) : null;
+  if (Array.isArray(data)) {
+    data.forEach((row, i) => {
+      if (!isObject(row) || row instanceof Date) err(`data[${i}]`, 'Each data row must be a record.');
+    });
+  }
+  const fieldsInData = hasData ? new Set(dataFields(data as Datum[])) : null;
 
   // Validate declarative transforms, then treat the columns they produce as
   // available downstream so an encoding referencing a transform output (e.g. an
@@ -175,7 +220,7 @@ export function validateSpec(spec: unknown): ValidationResult {
       return;
     }
     if (knownFields && !knownFields.has(field)) {
-      warn(path, `Field "${field}" was not found in the first data row.`, fieldRepair(field, knownFields));
+      warn(path, `Field "${field}" was not found in any data row.`, fieldRepair(field, knownFields));
     }
   };
 
@@ -189,6 +234,8 @@ export function validateSpec(spec: unknown): ValidationResult {
       checkField(`${path}.field`, ref.field);
     } else if (typeof ref !== 'number') {
       err(path, `"${path}" must be a number or an object with a "field".`);
+    } else if (!Number.isFinite(ref)) {
+      err(path, `"${path}" must be a finite number.`);
     }
   };
 
@@ -677,6 +724,9 @@ export function validateSpec(spec: unknown): ValidationResult {
   // `warnings` with a stable rule id + severity so agents can act on each.
   try {
     for (const finding of lintSpec(spec as unknown as ChartSpec)) warnings.push(finding);
+    if (errors.length === 0) {
+      for (const finding of dataWarnings(spec as unknown as ChartSpec)) warnings.push(finding);
+    }
   } catch {
     // Linting is best-effort; a rule bug must never break validation.
   }
@@ -1301,6 +1351,8 @@ export function validateDashboard(spec: Record<string, unknown>): ValidationResu
   const warn = (path: string, message: string, extra?: Partial<ValidationError>) =>
     warnings.push({ path, message, ...extra });
 
+  validateThemePalette(spec.theme, warn);
+
   if (spec.data !== undefined && !Array.isArray(spec.data)) {
     err('data', '"data" must be an array of records.');
   }
@@ -1375,8 +1427,10 @@ export function validateDashboard(spec: Record<string, unknown>): ValidationResu
           : v.spec;
       const res = validateSpec(childSpec);
       const prefix = (p: string) => (p ? `views[${i}].spec.${p}` : `views[${i}].spec`);
-      for (const e of res.errors) err(prefix(e.path), e.message);
-      for (const w of res.warnings) warn(prefix(w.path), w.message);
+      // Keep descriptive evidence without applying child-relative patches at
+      // the dashboard root.
+      for (const { path, message, fix: _fix, ...detail } of res.errors) err(prefix(path), message, detail);
+      for (const { path, message, fix: _fix, ...detail } of res.warnings) warn(prefix(path), message, detail);
     });
   }
 

@@ -21,10 +21,12 @@ import { resolveSketch, type ResolvedSketch } from '../spec/sketch';
 import type { ChartSpec, KpiComparison, KpiSpec, ValueRef } from '../spec/types';
 import type { ThemeTokens } from '../theme';
 import type { Datum, Point, Rect, Size } from '../types';
-import { accessor, toNumber } from '../util/data';
+import { accessor, extentOf, toNumber } from '../util/data';
+import { lerp, unlerp } from '../util/math';
 import { CHROME_PAD, drawTitleBlock } from './chrome';
-import { fontString } from '../render/text';
-import { paintCanvasText } from '../render/overlayText';
+import { ellipsize, fontString, measureText } from '../render/text';
+import { paintCanvasText, type CanvasTextCmd } from '../render/overlayText';
+import { recordCanvasLabel, recordDomLabels } from '../render/labelLedger';
 import type { RenderContext } from './index';
 
 const SVG_NS = 'http://www.w3.org/2000/svg';
@@ -75,13 +77,22 @@ function valueFontSize(
   valueText: string,
   unit: string | undefined,
   isRich: boolean,
+  tokens: ThemeTokens,
 ): number {
   const effectiveLen = valueText.length + (unit ? unit.length * 0.5 + 0.4 : 0);
   const sizeByCard = Math.min(rect.width, rect.height) * (isRich ? 0.17 : 0.28);
   const sizeByText = contentWidth / Math.max(1, effectiveLen * 0.58);
   const lo = isRich ? 22 : 26;
   const hi = isRich ? 52 : 76;
-  return clamp(Math.min(sizeByCard, sizeByText), lo, hi);
+  let size = clamp(Math.min(sizeByCard, sizeByText), lo, hi);
+  const minimum = Math.min(size, Math.max(18, tokens.font.size.base));
+  for (let pass = 0; pass < 4; pass++) {
+    const width = measureText(valueText, fontString(size, tokens.font.family, tokens.font.weight.bold)).width +
+      (unit ? measureText(unit, fontString(unitFontSize(size), tokens.font.family, tokens.font.weight.medium)).width + size * 0.12 : 0);
+    if (width <= contentWidth || size <= minimum) break;
+    size = Math.max(minimum, size * contentWidth / width);
+  }
+  return size;
 }
 
 function unitFontSize(valueSize: number): number {
@@ -125,9 +136,9 @@ export function kpiSparklineSeries(spec: KpiSpec, data: readonly Datum[]): numbe
 function morphSparkline(to: number[], from: number[] | undefined, progress: number | undefined): number[] {
   if (progress == null || progress >= 1 || to.length === 0) return to;
   const t = progress;
-  if (from && from.length === to.length) return to.map((v, i) => from[i] + (v - from[i]) * t);
+  if (from && from.length === to.length) return to.map((v, i) => lerp(from[i], v, t));
   const base = to[0];
-  return to.map((v) => base + (v - base) * t);
+  return to.map((v) => lerp(base, v, t));
 }
 
 /** A resolved comparison row: caption + colored `▲ 2% : 295` text. */
@@ -143,13 +154,13 @@ function resolveComparison(
   parentFormat: string | undefined,
 ): ResolvedComparison | null {
   const delta = resolveValueRef(cmp.delta, data);
-  if (delta == null) return null;
+  if (delta == null || !Number.isFinite(delta)) return null;
   const rawPositive = delta >= 0;
   const tri = rawPositive ? '▲' : '▼';
   let text = `${tri} ${formatValue(delta, cmp.format ?? '.0%')}`;
   if (cmp.amount !== undefined) {
     const amount = resolveValueRef(cmp.amount, data);
-    if (amount != null) text += ` : ${formatValue(amount, cmp.amountFormat ?? parentFormat ?? ',.0f')}`;
+    if (amount != null && Number.isFinite(amount)) text += ` : ${formatValue(amount, cmp.amountFormat ?? parentFormat ?? ',.0f')}`;
   }
   return { label: cmp.label, text, positive: cmp.invert ? !rawPositive : rawPositive };
 }
@@ -326,11 +337,9 @@ function sparkScales(
   const padY = markers ? r + 1 : 1.75;
   const innerW = Math.max(1, width - padX * 2);
   const innerH = Math.max(1, height - padY * 2);
-  const min = Math.min(...values);
-  const max = Math.max(...values);
-  const span = max - min;
+  const [min, max] = extentOf(values) ?? [0, 0];
   const xAt = (i: number): number => (n === 1 ? width / 2 : padX + (i / (n - 1)) * innerW);
-  const yAt = (v: number): number => padY + (1 - (span === 0 ? 0.5 : (v - min) / span)) * innerH;
+  const yAt = (v: number): number => padY + (1 - (max === min ? 0.5 : unlerp(min, max, v))) * innerH;
   return { xAt, yAt, r };
 }
 
@@ -545,9 +554,13 @@ export function drawKpi(
   context?: RenderContext,
 ): void {
   const kpi = spec as KpiSpec;
+  surface.evidence?.begin(typeof kpi.value === 'number' ? 'literal' : 'aggregate');
+  if (typeof kpi.value === 'number') surface.evidence?.data(0, 'literal');
   const data = kpi.data ?? [];
-  const value = resolveValueRef(kpi.value, data);
-  const delta = resolveValueRef(kpi.delta, data);
+  const resolvedValue = resolveValueRef(kpi.value, data);
+  const resolvedDelta = resolveValueRef(kpi.delta, data);
+  const value = resolvedValue != null && Number.isFinite(resolvedValue) ? resolvedValue : null;
+  const delta = resolvedDelta != null && Number.isFinite(resolvedDelta) ? resolvedDelta : null;
   const sparkField = sparklineField(kpi);
   const sparkValues = sparkField ? sparklineValues(data, sparkField) : [];
   const hasSparkline = sparkValues.length > 0;
@@ -567,9 +580,9 @@ export function drawKpi(
   // on a data update) to `value`. Size the box from the FINAL text so it never
   // reflows mid-count; only the shown text changes.
   const progress = context?.valueProgress;
-  const from = context?.valueFrom ?? 0;
+  const from = context?.valueFrom != null && Number.isFinite(context.valueFrom) ? context.valueFrom : 0;
   const displayValue =
-    value != null && progress != null && progress < 1 ? from + (value - from) * progress : value;
+    value != null && progress != null && progress < 1 ? lerp(from, value, progress) : value;
   // Morph the trend line toward its final shape in step with the count-up (see
   // morphSparkline): a smooth shape tween on data update, an unfold on entrance.
   const displaySparkValues = morphSparkline(sparkValues, context?.sparklineFrom, progress);
@@ -582,7 +595,13 @@ export function drawKpi(
 
   const pad = framed ? 0 : tokens.spacing.lg;
   const contentWidth = Math.max(1, rect.width - pad * 2);
-  const valueSize = valueFontSize(rect, contentWidth, sizingText, kpi.unit, isRich);
+  const valueSize = valueFontSize(rect, contentWidth, sizingText, kpi.unit, isRich, tokens);
+  const unitBudget = kpi.unit ? Math.min(contentWidth * 0.4,
+    measureText(kpi.unit, fontString(unitFontSize(valueSize), tokens.font.family, tokens.font.weight.medium)).width) : 0;
+  const unitGap = kpi.unit ? valueSize * 0.12 : 0;
+  const numberBudget = Math.max(0, contentWidth - unitBudget - unitGap);
+  const fittedDisplay = ellipsize(displayText, numberBudget, fontString(valueSize, tokens.font.family, tokens.font.weight.bold));
+  const fittedUnit = kpi.unit ? ellipsize(kpi.unit, unitBudget, fontString(unitFontSize(valueSize), tokens.font.family, tokens.font.weight.medium)) : '';
 
   const geom = layoutKpi(rect, tokens, framed, {
     hasLabel: !!kpi.label,
@@ -592,6 +611,17 @@ export function drawKpi(
     compCount: comparisons.length,
     valueSize,
   });
+  const recordPrimaryValue = (box?: Rect): void => {
+    if (value == null || !Number.isFinite(value)) return;
+    const width = measureText(fittedDisplay, fontString(valueSize, tokens.font.family, tokens.font.weight.bold)).width;
+    const totalWidth = width + unitGap + measureText(fittedUnit, fontString(unitFontSize(valueSize), tokens.font.family, tokens.font.weight.medium)).width;
+    const x = align === 'start' ? geom.left : align === 'end' ? geom.left + geom.contentWidth - totalWidth :
+      geom.left + (geom.contentWidth - totalWidth) / 2;
+    surface.evidence?.mark('value', box?.x ?? x, box?.y ?? geom.valueY, box?.width ?? width, box?.height ?? geom.valueH,
+      kpi.color ?? tokens.color.text, 1,
+      surface.headless ? undefined : rect);
+  };
+  recordPrimaryValue();
 
   const sketch = resolveSketch(spec);
 
@@ -600,6 +630,8 @@ export function drawKpi(
       align,
       valueSize,
       displayText,
+      numberBudget,
+      unitBudget,
       delta,
       comparisons,
       sparkValues: displaySparkValues,
@@ -635,6 +667,7 @@ export function drawKpi(
   if (kpi.label && geom.labelY >= 0) {
     const el = document.createElement('div');
     el.textContent = kpi.label;
+    el.title = kpi.label;
     Object.assign(el.style, {
       color: tokens.color.textMuted,
       fontFamily: tokens.font.family,
@@ -658,6 +691,7 @@ export function drawKpi(
   valueWrap.style.overflow = 'hidden';
   const num = document.createElement('div');
   num.textContent = displayText;
+  num.title = displayText;
   Object.assign(num.style, {
     color: kpi.color ?? tokens.color.text,
     fontFamily: tokens.font.family,
@@ -668,11 +702,14 @@ export function drawKpi(
     overflow: 'hidden',
     textOverflow: 'ellipsis',
     whiteSpace: 'nowrap',
+    maxWidth: `${numberBudget}px`,
+    minWidth: '0',
   } as Partial<CSSStyleDeclaration>);
   valueWrap.appendChild(num);
   if (kpi.unit) {
     const unit = document.createElement('div');
     unit.textContent = kpi.unit;
+    unit.title = kpi.unit;
     Object.assign(unit.style, {
       color: tokens.color.textMuted,
       fontFamily: tokens.font.family,
@@ -680,6 +717,9 @@ export function drawKpi(
       fontWeight: String(tokens.font.weight.medium),
       whiteSpace: 'nowrap',
       flex: '0 0 auto',
+      maxWidth: `${unitBudget}px`,
+      overflow: 'hidden',
+      textOverflow: 'ellipsis',
     } as Partial<CSSStyleDeclaration>);
     valueWrap.appendChild(unit);
   }
@@ -723,22 +763,31 @@ export function drawKpi(
       row.style.overflow = 'hidden';
       const label = document.createElement('span');
       label.textContent = c.label;
+      label.title = c.label;
       Object.assign(label.style, {
         color: tokens.color.text,
         fontFamily: tokens.font.family,
         fontSize: `${geom.compSize}px`,
         fontWeight: String(tokens.font.weight.medium),
         whiteSpace: 'nowrap',
-        flex: '0 0 auto',
+        flex: '0 1 auto',
+        maxWidth: '40%',
+        minWidth: '0',
+        overflow: 'hidden',
+        textOverflow: 'ellipsis',
       } as Partial<CSSStyleDeclaration>);
       const val = document.createElement('span');
       val.textContent = c.text;
+      val.title = c.text;
       Object.assign(val.style, {
         color: c.positive ? tokens.color.positive : tokens.color.negative,
         fontFamily: tokens.font.family,
         fontSize: `${geom.compSize}px`,
         fontWeight: String(tokens.font.weight.medium),
         whiteSpace: 'nowrap',
+        minWidth: '0',
+        overflow: 'hidden',
+        textOverflow: 'ellipsis',
       } as Partial<CSSStyleDeclaration>);
       row.appendChild(label);
       row.appendChild(val);
@@ -747,12 +796,36 @@ export function drawKpi(
   }
 
   surface.overlay.appendChild(card);
+  const titleLabels = surface.labels?.records.filter((label) => label.role === 'title' || label.role === 'subtitle') ?? [];
+  surface.collectEvidence = () => {
+    const background = kpi.background ?? tokens.color.background;
+    surface.evidence?.reset(size, data.length, background);
+    surface.evidence?.begin(typeof kpi.value === 'number' ? 'literal' : 'aggregate');
+    if (typeof kpi.value === 'number') surface.evidence?.data(0, 'literal');
+    const rootRect = surface.root?.getBoundingClientRect();
+    if (rootRect && rootRect.width > 0) {
+      const numberRect = num.getBoundingClientRect();
+      recordPrimaryValue({ x: numberRect.left - rootRect.left, y: numberRect.top - rootRect.top,
+        width: numberRect.width, height: numberRect.height });
+    } else {
+      recordPrimaryValue();
+      surface.evidence?.partial('geometry');
+    }
+    surface.labels?.clear();
+    for (const label of titleLabels) surface.labels?.add(label);
+    if (!recordDomLabels(surface.labels, card, { x: rootRect?.left ?? 0, y: rootRect?.top ?? 0 }, background)) {
+      surface.evidence?.partial('text');
+    }
+  };
+  surface.collectEvidence();
 }
 
 interface KpiPaint {
   align: KpiSpec['align'];
   valueSize: number;
   displayText: string;
+  numberBudget: number;
+  unitBudget: number;
   delta: number | null;
   comparisons: ResolvedComparison[];
   sparkValues: number[];
@@ -764,6 +837,12 @@ interface KpiPaint {
 function drawKpiCanvas(surface: Surface, kpi: KpiSpec, tokens: ThemeTokens, p: KpiPaint): void {
   const ctx = surface.marks.ctx;
   const { geom } = p;
+  const paint = (command: CanvasTextCmd, budget = geom.contentWidth, fullText = command.text): void => {
+    const fitted = { ...command, text: ellipsize(command.text, budget, command.font) };
+    paintCanvasText(ctx, fitted);
+    recordCanvasLabel(surface.labels, fitted, { background: surface.evidence?.background, fullText, budget });
+    if (!fitted.text && fullText) surface.labels?.omit({ role: 'data-label', reason: 'space', required: true, example: fullText });
+  };
 
   const alignX = (): number =>
     p.align === 'start'
@@ -774,7 +853,7 @@ function drawKpiCanvas(surface: Surface, kpi: KpiSpec, tokens: ThemeTokens, p: K
   const alignCanvas = textAlignOf(p.align);
 
   if (kpi.label && geom.labelY >= 0) {
-    paintCanvasText(ctx, {
+    paint({
       x: alignX(),
       y: geom.labelY,
       text: kpi.label,
@@ -792,11 +871,13 @@ function drawKpiCanvas(surface: Surface, kpi: KpiSpec, tokens: ThemeTokens, p: K
   const unitFont = kpi.unit ? fontString(unitSize, tokens.font.family, tokens.font.weight.medium) : '';
   ctx.save();
   ctx.font = numberFont;
-  const numberW = ctx.measureText(p.displayText).width;
+  const displayText = ellipsize(p.displayText, p.numberBudget, numberFont);
+  const unitText = kpi.unit ? ellipsize(kpi.unit, p.unitBudget, unitFont) : '';
+  const numberW = measureText(displayText, numberFont).width;
   let unitW = 0;
   if (kpi.unit) {
     ctx.font = unitFont;
-    unitW = ctx.measureText(kpi.unit).width;
+    unitW = measureText(unitText, unitFont).width;
   }
   ctx.restore();
   const unitGap = kpi.unit ? p.valueSize * 0.12 : 0;
@@ -808,32 +889,32 @@ function drawKpiCanvas(surface: Surface, kpi: KpiSpec, tokens: ThemeTokens, p: K
         ? geom.left + geom.contentWidth - totalW
         : geom.left + (geom.contentWidth - totalW) / 2;
   const baselineY = geom.valueY + p.valueSize * 0.82;
-  paintCanvasText(ctx, {
+  paint({
     x: groupX,
     y: baselineY,
-    text: p.displayText,
+    text: displayText,
     font: numberFont,
     color: kpi.color ?? tokens.color.text,
     size: p.valueSize,
     align: 'left',
     baseline: 'alphabetic',
-  });
+  }, p.numberBudget, p.displayText);
   if (kpi.unit) {
-    paintCanvasText(ctx, {
+    paint({
       x: groupX + numberW + unitGap,
       y: baselineY,
-      text: kpi.unit,
+      text: unitText,
       font: unitFont,
       color: tokens.color.textMuted,
       size: unitSize,
       align: 'left',
       baseline: 'alphabetic',
-    });
+    }, p.unitBudget, kpi.unit);
   }
 
   if (p.delta != null && geom.deltaY >= 0) {
     const positive = p.delta >= 0;
-    paintCanvasText(ctx, {
+    paint({
       x: alignX(),
       y: geom.deltaY,
       text: `${positive ? '▲' : '▼'} ${formatDelta(p.delta, kpi.format)}`,
@@ -860,9 +941,10 @@ function drawKpiCanvas(surface: Surface, kpi: KpiSpec, tokens: ThemeTokens, p: K
       const rowY = geom.compStartY + i * geom.compRowH + geom.compRowH / 2;
       ctx.save();
       ctx.font = compFont;
-      const labelW = ctx.measureText(c.label).width;
+      const labelBudget = geom.contentWidth * 0.4;
+      const labelW = measureText(ellipsize(c.label, labelBudget, compFont), compFont).width;
       ctx.restore();
-      paintCanvasText(ctx, {
+      paint({
         x: geom.left,
         y: rowY,
         text: c.label,
@@ -871,8 +953,8 @@ function drawKpiCanvas(surface: Surface, kpi: KpiSpec, tokens: ThemeTokens, p: K
         size: geom.compSize,
         align: 'left',
         baseline: 'middle',
-      });
-      paintCanvasText(ctx, {
+      }, labelBudget);
+      paint({
         x: geom.left + labelW + gap,
         y: rowY,
         text: c.text,
@@ -881,7 +963,7 @@ function drawKpiCanvas(surface: Surface, kpi: KpiSpec, tokens: ThemeTokens, p: K
         size: geom.compSize,
         align: 'left',
         baseline: 'middle',
-      });
+      }, Math.max(0, geom.contentWidth - labelW - gap));
     });
   }
 }

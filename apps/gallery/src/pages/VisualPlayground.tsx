@@ -7,15 +7,18 @@ import {
   type KeyboardEvent as RKeyboardEvent,
   type PointerEvent as RPointerEvent,
 } from 'react';
-import { draft, type ChartSpec, type DraftResult, type ValidationError } from 'graphein';
+import { draft, profileData, type ChartSpec, type DashboardSpec, type DraftResult, type ValidationError } from 'graphein';
 import { ReportPanel } from '../components/chart/ReportPanel';
 import { CodeMirrorEditor } from '../components/editor/CodeMirrorEditor';
 import { CodeBlock } from '../components/ui/CodeBlock';
+import { CopyButton } from '../components/ui/CopyButton';
 import { Button, Card, Chip, Kicker } from '../components/ui/primitives';
-import { applyChartTheme, fullSpecJson } from '../lib/chart';
+import { applyChartTheme, fullSpecJson, summarizeSpecJson } from '../lib/chart';
 import { takePlaygroundHandoff } from '../lib/playground';
+import { buildShotRegistry, playgroundVisuals, visualCaseSpec, visualDataCases, VISUAL_SIZES } from '../lib/shot-registry';
 import { useTheme } from '../state/theme';
-import { DEMOS, GROUP_ORDER, type Variant } from './animDemos';
+import { GROUP_ORDER, type Variant } from './animDemos';
+import type { StressMutationId } from '../../../../packages/core/src/runtime/stress.coverage';
 
 interface EditorState {
   parseError: string | null;
@@ -26,29 +29,40 @@ interface EditorState {
 const CLEAN: EditorState = { parseError: null, errors: [], warnings: [] };
 type RepairLevel = 'safe' | 'data';
 
-const MIN_W = 320;
-const MIN_H = 240;
+const MIN_W = 240;
+const MIN_H = 160;
 const MAX_H = 1100;
 const DEFAULT_H = 440;
 const STEP = 24;
+const VISUALS = playgroundVisuals();
+const VISUAL_GROUPS = [...GROUP_ORDER, 'Controls & dashboards'];
+const REGISTRY = [...buildShotRegistry().values()];
+const initialSpec = () => visualCaseSpec(VISUALS[0]);
 
 const clamp = (v: number, lo: number, hi: number) => Math.min(hi, Math.max(lo, v));
 
 function toDraftJson(result: DraftResult | null): string {
   if (!result) return '{\n  "status": "waiting for first draft() pass"\n}';
-  const { instance: _instance, ...rest } = result;
-  return JSON.stringify({ ...rest, instance: result.instance ? 'ChartInstance' : undefined }, null, 2);
+  const { instance: _instance, dashboardInstance: _dashboardInstance, ...rest } = result;
+  return JSON.stringify({
+    ...rest,
+    spec: result.valid ? JSON.parse(summarizeSpecJson(result.spec as ChartSpec | DashboardSpec)) : result.spec,
+    instance: result.instance ? 'ChartInstance' : undefined,
+    dashboardInstance: result.dashboardInstance ? 'DashboardInstance' : undefined,
+  }, null, 2);
 }
 
 function DraftStage({
   spec,
   repairLevel,
+  quality,
   replayKey,
   className,
   onDraftResult,
 }: {
   spec: unknown;
   repairLevel: RepairLevel;
+  quality: boolean;
   replayKey: number;
   className?: string;
   onDraftResult(result: DraftResult): void;
@@ -57,34 +71,56 @@ function DraftStage({
   const { theme, sketch } = useTheme();
   const themed = useMemo(() => {
     if (typeof spec !== 'object' || spec === null || Array.isArray(spec)) return spec;
-    return applyChartTheme(spec as ChartSpec, theme, sketch);
+    return applyChartTheme(spec as ChartSpec | DashboardSpec, theme, sketch);
   }, [spec, theme, sketch]);
 
   useEffect(() => {
     const el = ref.current;
     if (!el) return;
     el.replaceChildren();
-    const result = draft(themed, { container: el, repairLevel });
+    const result = draft(themed, { container: el, repairLevel, quality });
     onDraftResult(result);
+    let width = el.clientWidth;
+    let height = el.clientHeight;
+    const observer = new ResizeObserver(() => {
+      if (width === el.clientWidth && height === el.clientHeight) return;
+      width = el.clientWidth;
+      height = el.clientHeight;
+      if (result.instance) {
+        result.instance.resize();
+        onDraftResult({ ...result, report: result.instance.report() });
+      } else if (result.dashboardInstance) {
+        result.dashboardInstance.resize();
+        onDraftResult({ ...result, report: result.dashboardInstance.report() });
+      }
+    });
+    observer.observe(el);
     return () => {
+      observer.disconnect();
       result.instance?.destroy();
+      result.dashboardInstance?.destroy();
     };
-  }, [themed, repairLevel, replayKey, onDraftResult]);
+  }, [themed, repairLevel, quality, replayKey, onDraftResult]);
 
   return <div ref={ref} className={className} style={{ width: '100%', height: '100%' }} aria-label="chart" />;
 }
 
 export function VisualPlayground() {
-  const [demoId, setDemoId] = useState(DEMOS[0].id);
+  const [demoId, setDemoId] = useState(VISUALS[0].id);
+  const [exampleId, setExampleId] = useState(VISUALS[0].id);
+  const [dataCase, setDataCase] = useState<StressMutationId>('baseline');
+  const { theme, setTheme } = useTheme();
   const [variant, setVariant] = useState<Variant>(0);
   /** Bumping this remounts the chart, replaying its entrance animation. */
   const [mountKey, setMountKey] = useState(0);
   /** Editor text (the source of truth for the rendered spec once edited). */
-  const [source, setSource] = useState(() => fullSpecJson(DEMOS[0].build(0)));
+  const [source, setSource] = useState(() => fullSpecJson(initialSpec()));
   /** Last object that draft() could repair into a valid single visual. */
-  const [renderInput, setRenderInput] = useState<unknown>(() => DEMOS[0].build(0));
+  const [renderInput, setRenderInput] = useState<unknown>(initialSpec);
   const [draftResult, setDraftResult] = useState<DraftResult | null>(null);
   const [repairLevel, setRepairLevel] = useState<RepairLevel>('safe');
+  const [quality, setQuality] = useState(false);
+  const [showProfile, setShowProfile] = useState(false);
   /** Whether the user has hand-edited away from the picked demo's spec. */
   const [edited, setEdited] = useState(false);
   /** The spec/data editor is hidden until toggled, so the visual gets full width. */
@@ -95,11 +131,15 @@ export function VisualPlayground() {
 
   const cardRef = useRef<HTMLDivElement | null>(null);
   const drag = useRef<{ x: number; y: number; w: number; h: number } | null>(null);
+  const editorBlocked = useRef(false);
 
-  const demo = DEMOS.find((d) => d.id === demoId) ?? DEMOS[0];
+  const demo = VISUALS.find((d) => d.id === demoId) ?? VISUALS[0];
+  const example = REGISTRY.find((entry) => entry.id === exampleId) ?? demo;
+  const dataCases = visualDataCases(demo.type);
 
   /** Load a freshly built demo spec into both the stage and the editor. */
-  const seed = useCallback((spec: ChartSpec) => {
+  const seed = useCallback((spec: ChartSpec | DashboardSpec) => {
+    editorBlocked.current = false;
     setRenderInput(spec);
     setSource(fullSpecJson(spec));
     setEdited(false);
@@ -109,11 +149,13 @@ export function VisualPlayground() {
 
   const pickDemo = useCallback(
     (id: string) => {
-      const next = DEMOS.find((d) => d.id === id) ?? DEMOS[0];
+      const next = VISUALS.find((d) => d.id === id) ?? VISUALS[0];
       setDemoId(id);
+      setExampleId(next.id);
+      setDataCase('baseline');
       setVariant(0);
       setMountKey((k) => k + 1);
-      seed(next.build(0));
+      seed(visualCaseSpec(next));
     },
     [seed],
   );
@@ -123,10 +165,10 @@ export function VisualPlayground() {
   const changeData = useCallback(() => {
     const next: Variant = variant === 0 ? 1 : 0;
     setVariant(next);
-    seed(demo.build(next));
-  }, [demo, variant, seed]);
+    seed(visualCaseSpec(example, dataCase, next));
+  }, [example, dataCase, variant, seed]);
 
-  const reset = useCallback(() => seed(demo.build(variant)), [demo, variant, seed]);
+  const reset = useCallback(() => seed(visualCaseSpec(example, dataCase, variant)), [example, dataCase, variant, seed]);
 
   const maxWidth = useCallback(() => cardRef.current?.parentElement?.clientWidth ?? Infinity, []);
 
@@ -179,6 +221,17 @@ export function VisualPlayground() {
     if (!handoff) return;
     setSource(handoff);
     setEdited(true);
+    try {
+      const type = (JSON.parse(handoff) as { type?: string }).type;
+      const next = VISUALS.find((entry) => entry.type === type);
+      if (next) {
+        setDemoId(next.id);
+        setExampleId(next.id);
+        setDataCase('baseline');
+      }
+    } catch {
+      // The editor reports malformed handoffs without replacing the last valid stage.
+    }
   }, []);
 
   // Parse + validate hand-edits (debounced); keep the last valid spec on the stage.
@@ -187,6 +240,7 @@ export function VisualPlayground() {
     const id = window.setTimeout(() => {
       const trimmed = source.trim();
       if (!trimmed) {
+        editorBlocked.current = true;
         setState({ parseError: 'Enter a ChartSpec JSON object to render a visual.', errors: [], warnings: [] });
         return;
       }
@@ -194,18 +248,12 @@ export function VisualPlayground() {
       try {
         parsed = JSON.parse(trimmed);
       } catch (error) {
+        editorBlocked.current = true;
         setState({ parseError: error instanceof Error ? error.message : 'Invalid JSON.', errors: [], warnings: [] });
         return;
       }
-      if ((parsed as { type?: string })?.type === 'dashboard') {
-        setState({
-          parseError: 'Dashboards are multi-view pages — this playground renders single visuals.',
-          errors: [],
-          warnings: [],
-        });
-        return;
-      }
       const result = draft(parsed, { repairLevel });
+      editorBlocked.current = !result.valid;
       setDraftResult(result);
       if (result.valid) {
         setRenderInput(parsed);
@@ -218,6 +266,7 @@ export function VisualPlayground() {
   }, [source, edited, repairLevel]);
 
   const onDraftResult = useCallback((result: DraftResult) => {
+    if (editorBlocked.current) return;
     setDraftResult(result);
     setState((current) =>
       current.parseError
@@ -236,6 +285,11 @@ export function VisualPlayground() {
 
   const stageKey = useMemo(() => `${demoId}-${mountKey}`, [demoId, mountKey]);
   const draftJson = useMemo(() => toDraftJson(draftResult), [draftResult]);
+  const effectiveSpec = draftResult?.spec as ChartSpec | DashboardSpec | undefined;
+  const profile = useMemo(() => {
+    if (!showProfile || !effectiveSpec || !Array.isArray(effectiveSpec.data)) return null;
+    return profileData(effectiveSpec.data);
+  }, [showProfile, effectiveSpec]);
 
   return (
     <div className="mx-auto w-full max-w-[1280px] px-5 py-8 sm:px-8">
@@ -245,7 +299,7 @@ export function VisualPlayground() {
           See it, then shape it
         </h1>
         <p className="mt-3 text-base leading-relaxed text-muted">
-          Every visual is plain JSON. Pick one and watch it animate on{' '}
+          Every visual — including slicers and dashboards — is plain JSON. Pick one and watch it animate on{' '}
           <span className="font-medium text-text">mount</span> and on{' '}
           <span className="font-medium text-text">data change</span>. Drag the corner to resize it, or toggle the spec
           editor to reshape its data and config live — validation runs as you type and the stage always shows the last
@@ -255,17 +309,18 @@ export function VisualPlayground() {
 
       {/* Grouped visual picker */}
       <div className="mb-6 space-y-4" role="tablist" aria-label="Choose a visual">
-        {GROUP_ORDER.map((group) => (
+        {VISUAL_GROUPS.map((group) => (
           <div key={group}>
             <p className="mb-2 text-xs font-semibold uppercase tracking-wide text-faint">{group}</p>
             <div className="flex flex-wrap gap-2">
-              {DEMOS.filter((d) => d.group === group).map((d) => {
+              {VISUALS.filter((d) => d.group === group).map((d) => {
                 const active = d.id === demoId;
                 return (
                   <button
                     key={d.id}
                     type="button"
                     role="tab"
+                    data-visual-type={d.type}
                     aria-selected={active}
                     onClick={() => pickDemo(d.id)}
                     className={`rounded-full border px-3.5 py-1.5 text-sm font-semibold transition-colors ${
@@ -274,7 +329,7 @@ export function VisualPlayground() {
                         : 'border-border bg-surface text-muted hover:border-accent hover:text-text'
                     }`}
                   >
-                    {d.label}
+                    {d.title}
                   </button>
                 );
               })}
@@ -283,23 +338,93 @@ export function VisualPlayground() {
         ))}
       </div>
 
+      <div className="mb-5 flex flex-wrap items-end gap-4 rounded-xl border border-border bg-surface-2 p-4">
+        <label className="grid gap-1 text-xs font-semibold text-muted">
+          Example
+          <select
+            aria-label="Visual example"
+            value={exampleId}
+            onChange={(event) => {
+              const entry = REGISTRY.find(({ id }) => id === event.target.value)!;
+              setExampleId(entry.id);
+              setDataCase('baseline');
+              seed(visualCaseSpec(entry));
+            }}
+            className="max-w-64 rounded-md border border-border bg-surface p-2 text-text"
+          >
+            {REGISTRY.filter(({ type }) => type === demo.type).map((entry) => <option key={entry.id} value={entry.id}>{entry.title}</option>)}
+          </select>
+        </label>
+        <label className="grid gap-1 text-xs font-semibold text-muted">
+          Data case
+          <select
+            aria-label="Data case"
+            value={dataCase}
+            onChange={(event) => {
+              const next = event.target.value as StressMutationId;
+              setDataCase(next);
+              seed(visualCaseSpec(example, next, variant));
+            }}
+            className="rounded-md border border-border bg-surface p-2 text-text"
+          >
+            {dataCases.map((entry) => <option key={entry.id} value={entry.id}>{entry.label} · {entry.outcome}</option>)}
+          </select>
+        </label>
+        <label className="grid gap-1 text-xs font-semibold text-muted">
+          Chart size
+          <select
+            aria-label="Chart size"
+            value={VISUAL_SIZES.find(({ size: s }) => s.width === size.w && s.height === size.h)?.id ?? 'custom'}
+            onChange={(event) => {
+              const preset = VISUAL_SIZES.find(({ id }) => id === event.target.value);
+              if (preset) setSize({ w: preset.size.width, h: preset.size.height });
+              else resetSize();
+            }}
+            className="rounded-md border border-border bg-surface p-2 text-text"
+          >
+            <option value="custom">Responsive / custom</option>
+            {VISUAL_SIZES.map(({ id, size: s }) => <option key={id} value={id}>{id} · {s.width}×{s.height}</option>)}
+          </select>
+        </label>
+        <label className="grid gap-1 text-xs font-semibold text-muted">
+          Theme
+          <select aria-label="Visual theme" value={theme} onChange={(event) => setTheme(event.target.value === 'dark' ? 'dark' : 'light')} className="rounded-md border border-border bg-surface p-2 text-text">
+            <option value="light">Light</option>
+            <option value="dark">Dark</option>
+          </select>
+        </label>
+        <p className="w-full text-xs font-normal text-faint">
+          {dataCases.find(({ id }) => id === dataCase)?.reason}
+          {dataCase !== 'baseline' && ' Hostile cases use the shared quality-contract fixture; no hidden cleaning or aggregation is applied.'}
+        </p>
+      </div>
+
+      {(state.parseError || state.errors.length > 0) && (
+        <div role="alert" className="mb-5 rounded-xl border border-border bg-surface-2 p-3 text-sm text-err">
+          <p className="font-semibold">Invalid input — no new visual was rendered.</p>
+          <p className="mt-1">{state.parseError ?? state.errors.slice(0, 2).map((error) => `${error.path}: ${error.message}`).join(' ')}</p>
+        </div>
+      )}
+
       <div className="space-y-6">
-        {/* Stage — drag the corner grip to resize width + height */}
-        <div
-          ref={cardRef}
-          className="gx-card relative flex flex-col overflow-hidden"
-          style={{ width: size.w ?? '100%', height: size.h, maxWidth: '100%' }}
-        >
-          <div className="flex shrink-0 flex-wrap items-center justify-between gap-3 border-b border-border px-4 py-3">
+          <div className="flex shrink-0 flex-wrap items-center justify-between gap-3 rounded-xl border border-border px-4 py-3">
             <div className="flex items-center gap-2">
               <Button type="button" variant="spectrum" size="sm" onClick={replayEntrance}>
                 ↻ Replay entrance
               </Button>
-              <Button type="button" variant="outline" size="sm" onClick={changeData}>
+              <Button type="button" variant="outline" size="sm" onClick={changeData} disabled={!example.build || dataCase !== 'baseline'}>
                 ⇄ Change data
               </Button>
             </div>
             <div className="flex flex-wrap items-center gap-3">
+              <label className="flex items-center gap-2 text-xs font-semibold text-muted">
+                <input type="checkbox" checked={quality} onChange={(event) => setQuality(event.target.checked)} />
+                Improve presentation (≤3 passes)
+              </label>
+              <Button type="button" variant="outline" size="sm" onClick={() => setShowProfile((value) => !value)} aria-pressed={showProfile}>
+                Data profile
+              </Button>
+              {effectiveSpec && draftResult?.valid && <CopyButton value={fullSpecJson(effectiveSpec)} label="Copy effective spec" />}
               <div className="flex items-center rounded-full border border-border bg-surface-2 p-0.5">
                 {(['safe', 'data'] as const).map((level) => (
                   <button
@@ -329,11 +454,18 @@ export function VisualPlayground() {
               </Button>
             </div>
           </div>
-          <div className="min-h-0 flex-1 bg-surface p-4">
+        <div
+          ref={cardRef}
+          data-playground-stage
+          className="gx-card relative overflow-hidden"
+          style={{ width: size.w ?? '100%', height: size.h, maxWidth: '100%' }}
+        >
+          <div className="h-full min-h-0 bg-surface">
             <DraftStage
               key={stageKey}
               spec={renderInput}
               repairLevel={repairLevel}
+              quality={quality}
               replayKey={mountKey}
               className="h-full"
               onDraftResult={onDraftResult}
@@ -371,6 +503,26 @@ export function VisualPlayground() {
             </svg>
           </div>
         </div>
+
+        {showProfile && (
+          <div className="gx-card p-4" data-testid="data-profile">
+            <h2 className="mb-2 font-display text-xl font-semibold text-text">Data profile</h2>
+            <p className="mb-3 text-sm text-muted">Missingness, numeric/date evidence, and ambiguity describe the input — they do not change it.</p>
+            <CodeBlock code={JSON.stringify(profile ?? { status: 'No inline dataset to profile.' }, null, 2)} lang="json" title="profileData()" maxHeight={360} />
+          </div>
+        )}
+        {draftResult?.quality && (
+          <div className="gx-card p-4" data-testid="quality-result">
+            <h2 className="font-display text-xl font-semibold text-text">Presentation quality</h2>
+            <p className="mt-2 text-sm text-muted">
+              {draftResult.quality.renderPasses}/{draftResult.quality.maxPasses} render passes · stop: <span className="font-mono text-text">{draftResult.quality.stopReason}</span>
+              {' · '}{draftResult.quality.applied.length} applied · {draftResult.quality.rejected.length} not applied
+            </p>
+            <p className="mt-2 text-xs text-faint">Explicit settings and data semantics remain yours. Unresolved diagnostics are shown below.</p>
+            <p className="mt-1 text-xs text-faint">Counts describe the last draft invocation. After resizing, Replay entrance reruns the quality check at the new size.</p>
+            <CodeBlock code={JSON.stringify(draftResult.quality, null, 2)} lang="json" title="Quality decisions" maxHeight={320} />
+          </div>
+        )}
 
         {/* Spec & data editor */}
         {showEditor && (
@@ -454,7 +606,7 @@ export function VisualPlayground() {
                   name to see inferred fixes and rationales.
                 </p>
               )}
-              <CodeBlock code={draftJson} lang="json" title="DraftResult" maxHeight={520} />
+              <CodeBlock code={draftJson} lang="json" title="DraftResult preview · use Copy effective spec for complete data" copy={false} maxHeight={520} />
             </div>
           </Card>
 

@@ -14,12 +14,19 @@ import type { SetSelection } from '../../spec/selection';
 import type { RenderContext } from '../index';
 import { drawTitleBlock } from '../chrome';
 import { makeOptionRow, makeTextInput, mountSlicerShell } from '../../render/controls';
-import { fontString } from '../../render/text';
-import { paintCanvasText } from '../../render/overlayText';
+import { ellipsize, fontString } from '../../render/text';
 import { roundedRect } from '../../shape';
 import { formatValue } from '../../format';
 import { toKey } from '../../util/data';
-import { currentValue, publish, slicerLabel, slicerOptions } from './common';
+import { parseColor, readableTextColor, rgbaToCss } from '../../color';
+import {
+  currentValue,
+  publish,
+  slicerLabel,
+  slicerOptions,
+  observeSlicer,
+  paintSlicerText,
+} from './common';
 
 export function drawList(
   surface: Surface,
@@ -28,6 +35,7 @@ export function drawList(
   size: Size,
   context?: RenderContext,
 ): void {
+  surface.evidence?.begin('control');
   const s = spec as ListSlicerSpec;
   if (surface.headless) {
     drawListCanvas(surface, s, tokens, size, context);
@@ -47,6 +55,15 @@ export function drawList(
     const values = options.filter((o) => selected.has(toKey(o)));
     publish(s, context, values.length ? { kind: 'set', field: s.field, values } : null);
     shell.setClear(selected.size ? clearAll : null);
+    observeSlicer(
+      surface,
+      shell.host,
+      optionRows,
+      tokens,
+      size,
+      s.title,
+      listEl,
+    );
   };
 
   const clearAll = (): void => {
@@ -84,12 +101,16 @@ export function drawList(
   Object.assign(listEl.style, {
     flex: '1 1 auto',
     minHeight: '0',
+    minWidth: '0',
     overflowY: 'auto',
     border: `1px solid ${tokens.color.border}`,
     borderRadius: `${tokens.radius.md}px`,
     padding: `${tokens.spacing.xs}px`,
   } as Partial<CSSStyleDeclaration>);
   shell.body.appendChild(listEl);
+  let hasOptions = false;
+  const optionRows = (): ArrayLike<HTMLElement> =>
+    hasOptions ? (listEl.children as HTMLCollectionOf<HTMLElement>) : [];
 
   const visible = (): unknown[] =>
     query ? options.filter((o) => display(o).toLowerCase().includes(query)) : options;
@@ -137,7 +158,8 @@ export function drawList(
     }
 
     listEl.replaceChildren();
-    if (items.length === 0) {
+    hasOptions = items.length > 0;
+    if (!hasOptions) {
       const none = document.createElement('div');
       none.textContent = 'No matches';
       none.style.color = tokens.color.textMuted;
@@ -161,6 +183,13 @@ export function drawList(
           }
         },
       });
+      row.title = display(opt);
+      row.style.minWidth = '0';
+      const text = row.querySelector('span');
+      if (text) {
+        text.style.minWidth = '0';
+        text.style.flex = '1 1 auto';
+      }
       listEl.appendChild(row);
     }
   };
@@ -168,6 +197,15 @@ export function drawList(
   // Subtle hover is handled by makeOptionRow.
   rebuild();
   shell.setClear(selected.size ? clearAll : null);
+  observeSlicer(
+    surface,
+    shell.host,
+    optionRows,
+    tokens,
+    size,
+    s.title,
+    listEl,
+  );
 }
 
 function drawListCanvas(
@@ -185,7 +223,17 @@ function drawListCanvas(
   const selected = new Set((current?.kind === 'set' ? current.values : []).map((v) => toKey(v)));
   const rowH = Math.max(24, tokens.font.size.base + tokens.spacing.sm + 2);
   const pad = tokens.spacing.xs;
-  const visibleRows = Math.max(1, Math.floor((rect.height - pad * 2) / rowH));
+  const capacity = Math.max(0, Math.floor((rect.height - pad * 2) / rowH));
+  const cueHeight =
+    options.length > capacity ? Math.ceil(tokens.font.size.small * 1.2) + pad * 2 : 0;
+  const visibleRows = Math.max(0, Math.floor((rect.height - pad * 2 - cueHeight) / rowH));
+  surface.labels?.omit({
+    role: 'data-label',
+    reason: 'static-viewport',
+    required: true,
+    count: Math.max(0, options.length - visibleRows),
+    path: '/dimensions',
+  });
 
   ctx.save();
   ctx.beginPath();
@@ -199,10 +247,22 @@ function drawListCanvas(
 
   const font = fontString(tokens.font.size.base, tokens.font.family, tokens.font.weight.normal);
   const checkSize = 12;
+  const checkFill = parseColor(tokens.color.accent);
+  const checkColor = checkFill ? rgbaToCss(readableTextColor(checkFill)) : tokens.color.text;
   options.slice(0, visibleRows).forEach((opt, i) => {
     const y = rect.y + pad + i * rowH;
     const key = toKey(opt);
     const active = selected.has(key);
+    surface.evidence?.mark(
+      'control',
+      rect.x + pad,
+      y,
+      Math.max(0, rect.width - pad * 2),
+      rowH,
+      tokens.color.text,
+      1,
+      rect,
+    );
     if (active) {
       ctx.beginPath();
       roundedRect(ctx, rect.x + pad, y + 1, rect.width - pad * 2, rowH - 2, tokens.radius.sm);
@@ -219,43 +279,76 @@ function drawListCanvas(
     ctx.strokeStyle = active ? tokens.color.accent : tokens.color.border;
     ctx.stroke();
     if (active) {
-      paintCanvasText(ctx, {
-        x: bx + checkSize / 2,
-        y: y + rowH / 2,
-        text: '✓',
-        font: fontString(tokens.font.size.small, tokens.font.family, tokens.font.weight.bold),
-        color: tokens.color.surface,
-        size: tokens.font.size.small,
-        align: 'center',
-        baseline: 'middle',
-      });
+      paintSlicerText(
+        surface,
+        {
+          x: bx + checkSize / 2,
+          y: y + rowH / 2,
+          text: '✓',
+          font: fontString(tokens.font.size.small, tokens.font.family, tokens.font.weight.bold),
+          color: checkColor,
+          size: tokens.font.size.small,
+          align: 'center',
+          baseline: 'middle',
+        },
+        { background: tokens.color.accent },
+      );
     }
     ctx.save();
     ctx.beginPath();
-    ctx.rect(bx + checkSize + tokens.spacing.sm, y, Math.max(0, rect.width - checkSize - tokens.spacing.sm * 4), rowH);
+    ctx.rect(
+      bx + checkSize + tokens.spacing.sm,
+      y,
+      Math.max(0, rect.width - checkSize - tokens.spacing.sm * 4),
+      rowH,
+    );
     ctx.clip();
-    paintCanvasText(ctx, {
-      x: bx + checkSize + tokens.spacing.sm,
-      y: y + rowH / 2,
-      text: display(opt),
-      font,
-      color: tokens.color.text,
-      size: tokens.font.size.base,
-      baseline: 'middle',
-    });
+    const fullText = display(opt);
+    const budget = Math.max(0, rect.width - checkSize - tokens.spacing.sm * 4);
+    const text = ellipsize(fullText, budget, font);
+    if (!text && fullText)
+      surface.labels?.omit({
+        role: 'data-label',
+        reason: 'space',
+        required: true,
+        example: fullText,
+        path: '/field',
+      });
+    paintSlicerText(
+      surface,
+      {
+        x: bx + checkSize + tokens.spacing.sm,
+        y: y + rowH / 2,
+        text,
+        font,
+        color: tokens.color.text,
+        size: tokens.font.size.base,
+        baseline: 'middle',
+      },
+      {
+        background: active ? tokens.color.background : tokens.color.surface,
+        fullText,
+        budget,
+        clip: { x: bx + checkSize + tokens.spacing.sm, y, width: budget, height: rowH },
+      },
+    );
     ctx.restore();
   });
   if (options.length > visibleRows) {
-    paintCanvasText(ctx, {
-      x: rect.x + rect.width - tokens.spacing.sm,
-      y: rect.y + rect.height - tokens.spacing.xs,
-      text: `+${options.length - visibleRows} more`,
-      font: fontString(tokens.font.size.small, tokens.font.family, tokens.font.weight.medium),
-      color: tokens.color.textMuted,
-      size: tokens.font.size.small,
-      align: 'right',
-      baseline: 'alphabetic',
-    });
+    paintSlicerText(
+      surface,
+      {
+        x: rect.x + rect.width - tokens.spacing.sm,
+        y: rect.y + rect.height - tokens.spacing.xs,
+        text: `+${options.length - visibleRows} more`,
+        font: fontString(tokens.font.size.small, tokens.font.family, tokens.font.weight.medium),
+        color: tokens.color.textMuted,
+        size: tokens.font.size.small,
+        align: 'right',
+        baseline: 'alphabetic',
+      },
+      { background: tokens.color.surface },
+    );
   }
   ctx.restore();
 }

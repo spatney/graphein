@@ -1,5 +1,46 @@
 import type { ChartSpec, ChartType } from './types';
 import { CHART_TYPES } from './types';
+import type { FieldType } from '../types';
+
+export interface FieldRoleInfo {
+  /** Spec path, including [] for repeated definitions. */
+  path: string;
+  role: 'position' | 'measure' | 'category' | 'series' | 'size' | 'time' | 'target' | 'geography' | 'filter' | 'text';
+  types: FieldType[];
+  required: boolean;
+}
+
+export interface DataRequirement {
+  code: string;
+  fields: string[];
+  description: string;
+}
+
+export interface CardinalityGuidance {
+  fields: string[];
+  minimum?: number;
+  maximum?: number;
+  recommendedMaximum?: number;
+  unique?: boolean;
+  description: string;
+}
+
+export interface AggregationCapability {
+  mode: 'rows' | 'aggregate' | 'bin' | 'distribution' | 'value' | 'pivot' | 'lookup' | 'filter-domain' | 'running-total';
+  by: string[];
+  defaultOp?: string;
+  /** Spec path controlling the operation, only when the renderer consumes it. */
+  operationPath?: string;
+  caveats: string[];
+}
+
+export interface ChartCapabilities {
+  fieldRoles: FieldRoleInfo[];
+  requirements: DataRequirement[];
+  cardinality: CardinalityGuidance[];
+  aggregation: AggregationCapability;
+  features: string[];
+}
 
 /** Agent-facing metadata for one chart family and its starter template. */
 export interface ChartTypeInfo {
@@ -11,6 +52,8 @@ export interface ChartTypeInfo {
   requiredChannels: string[];
   /** A minimal valid starter spec for this chart type. */
   example: ChartSpec;
+  /** Additive machine-readable authoring guidance, populated by listChartTypes. */
+  capabilities?: ChartCapabilities;
 }
 
 const STARTER_SPECS = {
@@ -361,65 +404,180 @@ const STARTER_SPECS = {
   },
 } satisfies Record<ChartType, ChartSpec>;
 
-const CHART_TYPE_PURPOSES = {
-  line: 'Trend over time',
-  area: 'Part-to-whole or filled trend over time',
-  bar: 'Compare categories',
-  scatter: 'Correlation or distribution across two measures',
-  combo: 'Two measures or mark types on a shared axis',
-  histogram: 'Distribution of one quantitative measure',
-  pie: 'Composition of a total',
-  heatmap: 'Density across two categories',
-  funnel: 'Conversion through stages',
-  kpi: 'Single headline value or compact scorecard',
-  treemap: 'Hierarchical or categorical part-to-whole',
-  gauge: 'Single value against a scale',
-  bullet: 'Compact KPI versus a target',
-  calendarHeatmap: 'Daily values over a year',
-  waterfall: 'Running total or bridge of signed deltas',
-  slope: 'Before/after change across series',
-  dumbbell: 'Gap between two groups by category',
-  table: 'Tabular detail',
-  matrix: 'Pivot or cross-tab summary',
-  box: 'Spread and distribution by group',
-  sankey: 'Flows between nodes',
-  choropleth: 'Values over map regions',
-  dropdown: 'Single- or multi-select field filter',
-  search: 'Text search filter for a field',
-  list: 'Checkbox list filter for a field',
-  range: 'Numeric range filter for a field',
-  dateRange: 'Temporal range filter for a field',
-} satisfies Record<ChartType, string>;
+const ALL_FIELD_TYPES: FieldType[] = ['quantitative', 'temporal', 'nominal', 'ordinal'];
+const CATEGORY_TYPES: FieldType[] = ['nominal', 'ordinal'];
+const role = (path: string, name: FieldRoleInfo['role'], types = ALL_FIELD_TYPES, required = true): FieldRoleInfo =>
+  ({ path, role: name, types, required });
+const measure = (path: string, required = true) => role(path, 'measure', ['quantitative'], required);
+const category = (path: string, required = true) => role(path, 'category', CATEGORY_TYPES, required);
+const requirement = (code: string, fields: string[], description: string): DataRequirement => ({ code, fields, description });
+const guidance = (fields: string[], description: string, extra: Omit<CardinalityGuidance, 'fields' | 'description'> = {}): CardinalityGuidance =>
+  ({ fields, description, ...extra });
+const rows = (caveat = 'Rows are plotted as-is. FieldDef.aggregate does not group them; use an explicit aggregate transform when appropriate.'): AggregationCapability =>
+  ({ mode: 'rows', by: [], caveats: [caveat] });
+const aggregate = (by: string[], caveat: string, operationPath?: string): AggregationCapability =>
+  ({ mode: 'aggregate', by, defaultOp: 'sum', ...(operationPath ? { operationPath } : {}), caveats: [caveat] });
+const valueAggregation: AggregationCapability = {
+  mode: 'value', by: [], defaultOp: 'sum', operationPath: 'value.aggregate',
+  caveats: ['A literal is used directly. A field reference aggregates the rows, defaulting to sum; value, target, and comparison references choose their operations independently.'],
+};
+const finiteMeasure = (field: string) => requirement('finite-measure', [field], 'Use finite numeric values; supported numeric strings, booleans, and Date epochs retain their existing coercion.');
+const cartesianRoles = () => [
+  role('encoding.x', 'position'), measure('encoding.y'),
+  role('encoding.series', 'series', ALL_FIELD_TYPES, false),
+];
+const orderedKeys = () => guidance(
+  ['encoding.x', 'encoding.series'], 'Prefer one observation at each position within a series. Repeated keys need an explicit decision.', { unique: true },
+);
+const seriesGuidance = () => guidance(['encoding.series'], 'Legibility depends on the target size; no series are grouped automatically.', { recommendedMaximum: 12 });
+const metadata = (
+  purpose: string, requiredChannels: string[], fieldRoles: FieldRoleInfo[], aggregation: AggregationCapability,
+  requirements: DataRequirement[], cardinality: CardinalityGuidance[], features: string[],
+) => ({
+  purpose, requiredChannels,
+  capabilities: { fieldRoles, aggregation, requirements, cardinality, features: ['transform', ...features] },
+});
+const slicer = (purpose: string, type: FieldType | undefined, features: string[]) => metadata(
+  purpose, ['field'], [role('field', 'filter', type ? [type] : ALL_FIELD_TYPES)],
+  {
+    mode: 'filter-domain', by: ['field'], defaultOp: type === 'quantitative' || type === 'temporal' ? 'extent' : 'distinct',
+    caveats: ['Builds an option/range domain and publishes a selection; does not aggregate measures. Browser interaction and static headless snapshots differ.'],
+  },
+  [requirement('field-values', ['field'], type === 'temporal' ? 'Use supported dates; local calendar strings retain local-date semantics.'
+    : type === 'quantitative' ? 'Use finite numeric values for the range.' : 'Use field values suitable for display and selection.')],
+  [guidance(['field'], type ? 'A constant field has no nonzero selectable interval.' : 'For many distinct options prefer search or dropdown over a long checkbox list.')],
+  ['selection-param', 'browser-interaction', 'static-snapshot', ...features],
+);
 
-const REQUIRED_TEMPLATE_CHANNELS = {
-  line: ['x', 'y'],
-  area: ['x', 'y'],
-  bar: ['x', 'y'],
-  scatter: ['x', 'y'],
-  combo: ['x', 'layers[].mark', 'layers[].encoding.y'],
-  histogram: ['x'],
-  pie: ['theta', 'color'],
-  heatmap: ['x', 'y', 'color'],
-  funnel: ['stage', 'value'],
-  kpi: ['value'],
-  treemap: ['category', 'value'],
-  gauge: ['value', 'max'],
-  bullet: ['value'],
-  calendarHeatmap: ['date', 'color'],
-  waterfall: ['stage', 'value'],
-  slope: ['x', 'y', 'series'],
-  dumbbell: ['category', 'value', 'group'],
-  table: [],
-  matrix: ['rows', 'values'],
-  box: ['x', 'y'],
-  sankey: ['source', 'target', 'value'],
-  choropleth: ['geo', 'key', 'color', 'featureId'],
-  dropdown: ['field'],
-  search: ['field'],
-  list: ['field'],
-  range: ['field'],
-  dateRange: ['field'],
-} satisfies Record<ChartType, readonly string[]>;
+// One exhaustive metadata record, driven by the same CHART_TYPES/starter contract.
+const CHART_METADATA = {
+  line: metadata('Trend over time', ['x', 'y'], cartesianRoles(), rows(),
+    [finiteMeasure('encoding.y')],
+    [orderedKeys(), seriesGuidance()],
+    ['series', 'area-fill', 'facet', 'trendline', 'insights', 'data-labels']),
+  area: metadata('Part-to-whole or filled trend over time', ['x', 'y'],
+    [...cartesianRoles(), measure('encoding.y2', false)], rows(),
+    [finiteMeasure('encoding.y'), requirement('stack-semantics', ['stack'], 'Choose stacking explicitly; gaps do not establish zero observations.')],
+    [orderedKeys(), seriesGuidance()],
+    ['series', 'stack', 'range-band', 'facet', 'trendline', 'insights']),
+  bar: metadata('Compare categories', ['x', 'y'], cartesianRoles(), rows(),
+    [finiteMeasure('encoding.y'), requirement('zero-baseline', ['encoding.y.scale'], 'Bar length needs a zero baseline unless the caller explicitly chooses a truncated scale.')],
+    [orderedKeys(), guidance(['encoding.x'], 'More categories need more space or an explicit alternative; no top-N filtering is automatic.', { recommendedMaximum: 30 }), seriesGuidance()],
+    ['series', 'stack', 'horizontal', 'facet', 'insights', 'data-labels']),
+  scatter: metadata('Correlation or distribution across two measures', ['x', 'y'],
+    [role('encoding.x', 'position'), measure('encoding.y'), role('encoding.size', 'size', ['quantitative'], false), role('encoding.color', 'category', ALL_FIELD_TYPES, false)],
+    rows('Observations remain separate; overlapping points may be draw-side reduced at high density, not aggregated into new data.'),
+    [finiteMeasure('encoding.y'), requirement('nonnegative-size', ['encoding.size'], 'When supplied, size needs nonnegative finite values.')],
+    [guidance(['encoding.x', 'encoding.y'], 'Dense point clouds may overlap; inspect render evidence rather than assuming every point is distinguishable.')],
+    ['bubble-size', 'continuous-color', 'series', 'facet', 'trendline', 'density-reduction']),
+  combo: metadata('Two measures or mark types on a shared axis', ['x', 'layers[].mark', 'layers[].encoding.y'],
+    [role('encoding.x', 'position'), measure('layers[].encoding.y')], rows(),
+    [finiteMeasure('layers[].encoding.y'), requirement('explicit-units', ['layers[].axis'], 'A right axis is an explicit choice; different units are never inferred.')],
+    [guidance(['layers'], 'Use a small number of distinct, clearly labeled measures.', { minimum: 1, recommendedMaximum: 3 })],
+    ['layered-marks', 'shared-x', 'dual-axis']),
+  histogram: metadata('Distribution of one quantitative measure', ['x'], [measure('encoding.x')],
+    { mode: 'bin', by: ['encoding.x'], defaultOp: 'count', caveats: ['Bins finite observations and counts them; density changes normalization. FieldDef.aggregate is not a bin operation.'] },
+    [finiteMeasure('encoding.x')],
+    [guidance(['encoding.x'], 'Constant or singleton inputs have limited distribution evidence.', { minimum: 1 })],
+    ['automatic-bins', 'bin-controls', 'density']),
+  pie: metadata('Composition of a total', ['theta', 'color'],
+    [measure('encoding.theta'), category('encoding.color')],
+    aggregate(['encoding.color'], 'Repeated categories aggregate theta (sum by default). Nonpositive slice results cannot express a signed composition.', 'encoding.theta.aggregate'),
+    [requirement('nonnegative-composition', ['encoding.theta'], 'A meaningful part-to-whole view needs nonnegative shares and a positive total; do not silently discard negative shares.')],
+    [guidance(['encoding.color'], 'Prefer bars or an explicit alternative for many slices; small shares may need callouts.', { recommendedMaximum: 7 })],
+    ['donut', 'callout-labels', 'percent-labels']),
+  heatmap: metadata('Density across two categories', ['x', 'y', 'color'],
+    [category('encoding.x'), category('encoding.y'), measure('encoding.color')],
+    { mode: 'lookup', by: ['encoding.x', 'encoding.y'], defaultOp: 'last', caveats: ['Repeated cells overpaint in input order; the last finite value is visible. No cell aggregation or gap filling is implied.'] },
+    [finiteMeasure('encoding.color')],
+    [guidance(['encoding.x', 'encoding.y'], 'Prefer unique cells. Absent combinations remain absent; cell-label legibility depends on both axis counts and size.', { unique: true })],
+    ['cell-labels', 'continuous-color']),
+  funnel: metadata('Conversion through stages', ['stage', 'value'],
+    [category('encoding.stage'), measure('encoding.value')],
+    aggregate(['encoding.stage'], 'Sums values per stage in first-seen order; FieldDef.aggregate does not change this operation.'),
+    [requirement('ordered-stages', ['encoding.stage', 'encoding.value'], 'Choose meaningful stage order and nonnegative counts; decreasing values support conversion interpretation.')],
+    [guidance(['encoding.stage'], 'Keep stages few enough to compare and label.', { recommendedMaximum: 12 })],
+    ['conversion-percent', 'stage-order']),
+  kpi: metadata('Single headline value or compact scorecard', ['value'],
+    [measure('value'), role('delta', 'measure', ['quantitative'], false)], valueAggregation,
+    [requirement('literal-or-aggregate', ['value'], 'Supply a finite literal or explicitly choose a field aggregation; summing rates/identifiers is not justified by their numeric type.')],
+    [guidance(['value'], 'A headline resolves to one value, even when source data has many rows.')],
+    ['literal-value', 'delta', 'sparkline', 'comparisons', 'unit']),
+  treemap: metadata('Hierarchical or categorical part-to-whole', ['category', 'value'],
+    [category('encoding.category'), measure('encoding.value'), category('encoding.group', false), role('encoding.color', 'category', ALL_FIELD_TYPES, false)],
+    aggregate(['encoding.group', 'encoding.category'], 'Sums positive finite values within each group/category; nonpositive rows do not produce area and FieldDef.aggregate is not consumed.'),
+    [requirement('positive-area', ['encoding.value'], 'Area requires positive finite weights. Signed composition needs an explicit alternative.')],
+    [guidance(['encoding.category'], 'Many or highly skewed weights create small unlabeled tiles; inspect label omissions.')],
+    ['group-hierarchy', 'tile-labels', 'continuous-color']),
+  gauge: metadata('Single value against a scale', ['value', 'max'],
+    [measure('value'), role('max', 'target', ['quantitative']), role('target', 'target', ['quantitative'], false)], valueAggregation,
+    [requirement('bounded-scale', ['min', 'max'], 'Choose a finite maximum greater than the minimum; a target alone does not establish a maximum.')],
+    [guidance(['value'], 'One resolved value per gauge; use multiple views for independent KPIs.')],
+    ['literal-value', 'target', 'compare', 'bands', 'legend']),
+  bullet: metadata('Compact KPI versus a target', ['value'],
+    [measure('value'), role('target', 'target', ['quantitative'], false)], valueAggregation,
+    [requirement('comparable-target', ['value', 'target', 'ranges'], 'Targets and qualitative ranges must use the same caller-defined units as the value.')],
+    [guidance(['value'], 'One resolved KPI per bullet graph.')],
+    ['literal-value', 'target', 'qualitative-ranges']),
+  calendarHeatmap: metadata('Daily values over a year', ['date', 'color'],
+    [role('encoding.date', 'time', ['temporal']), measure('encoding.color')],
+    aggregate(['encoding.date'], 'Sums finite values within each local calendar day. Missing days are not zero and daily aggregation must be meaningful.'),
+    [requirement('valid-calendar-date', ['encoding.date'], 'Use valid dates; explicit offsets and local bare calendar dates keep their existing parsing semantics.'), finiteMeasure('encoding.color')],
+    [guidance(['encoding.date'], 'Dense daily data over roughly a year fits the calendar idiom; long spans need more space.')],
+    ['local-calendar', 'continuous-color']),
+  waterfall: metadata('Running total or bridge of signed deltas', ['stage', 'value'],
+    [category('encoding.stage'), measure('encoding.value')],
+    { mode: 'running-total', by: [], defaultOp: 'sum', caveats: ['Each row is an ordered signed step. Repeated stage labels are not grouped; totals/subtotals are explicit configuration.'] },
+    [finiteMeasure('encoding.value'), requirement('ordered-deltas', ['encoding.stage'], 'The row order and whether values are deltas are caller decisions, not consequences of numeric signs.')],
+    [guidance(['encoding.stage'], 'A short bridge is easier to label and audit.', { recommendedMaximum: 20 })],
+    ['signed-deltas', 'total', 'subtotals']),
+  slope: metadata('Before/after change across series', ['x', 'y', 'series'],
+    [role('encoding.x', 'position'), measure('encoding.y'), role('encoding.series', 'series')],
+    { mode: 'lookup', by: ['encoding.series', 'encoding.x'], defaultOp: 'first', caveats: ['Uses the first usable value at each series/position; repeated keys are not summed. Missing endpoints are not invented.'] },
+    [finiteMeasure('encoding.y'), requirement('comparable-endpoints', ['encoding.x', 'encoding.series'], 'Before/after interpretation requires comparable positions for each series.')],
+    [guidance(['encoding.x'], 'Two positions support before/after comparison; additional positions are supported but change the interpretation.', { minimum: 2, recommendedMaximum: 2 }), orderedKeys(), seriesGuidance()],
+    ['endpoint-labels', 'color-by-change']),
+  dumbbell: metadata('Gap between two groups by category', ['category', 'value', 'group'],
+    [category('encoding.category'), measure('encoding.value'), role('encoding.group', 'series')],
+    rows('Retains finite dots per category/group without aggregating duplicates. More than two groups are supported, but do not imply a single before/after pair.'),
+    [finiteMeasure('encoding.value'), requirement('comparable-groups', ['encoding.group'], 'Choose comparable group meanings; missing pairs remain missing.')],
+    [guidance(['encoding.group'], 'Two groups make one gap easiest to interpret.', { minimum: 2, recommendedMaximum: 2 }), guidance(['encoding.category', 'encoding.group'], 'Prefer one value per comparison endpoint.', { unique: true })],
+    ['gap-sort', 'multiple-groups', 'dot-labels']),
+  table: metadata('Tabular detail', [], [role('columns[].field', 'text', ALL_FIELD_TYPES, false)],
+    rows('Displays individual rows. Optional totals aggregate columns separately; they do not replace the detail rows.'),
+    [requirement('column-discovery', ['columns'], 'Declare columns for intentional ordering and explicit heterogeneous/nested field visibility.')],
+    [guidance(['columns'], 'Browser tables support scrolling; static headless output can only display rows/columns that fit.')],
+    ['sorting', 'scrolling', 'totals', 'groups', 'conditional-format', 'static-snapshot']),
+  matrix: metadata('Pivot or cross-tab summary', ['rows', 'values'],
+    [category('rows[]'), category('columns[]', false), measure('values[].field')],
+    { mode: 'pivot', by: ['rows[]', 'columns[]'], defaultOp: 'sum', operationPath: 'values[].op', caveats: ['Aggregates records at each pivot cell with an explicit operation (sum by default). showAs computes percentages from leaf-cell denominators.'] },
+    [requirement('aggregation-choice', ['values[].op'], 'Choose the aggregation and denominator deliberately; numeric type alone does not justify summation.')],
+    [guidance(['rows[]', 'columns[]'], 'Cell count grows with the product of distinct keys; sparse cells do not establish zero observations.')],
+    ['pivot', 'totals', 'show-as-percent', 'conditional-format', 'scrolling', 'static-snapshot']),
+  box: metadata('Spread and distribution by group', ['x', 'y'],
+    [category('encoding.x'), measure('encoding.y'), role('encoding.series', 'series', ALL_FIELD_TYPES, false)],
+    { mode: 'distribution', by: ['encoding.x', 'encoding.series'], defaultOp: 'quartiles', caveats: ['Summarizes finite raw observations as quartiles/whiskers/outliers; do not pass precomputed means as though they were a distribution.'] },
+    [finiteMeasure('encoding.y')],
+    [guidance(['encoding.x', 'encoding.series'], 'Multiple observations per group are needed to convey a meaningful spread; singleton/constant groups are degenerate.')],
+    ['quartiles', 'whiskers', 'outliers', 'series']),
+  sankey: metadata('Flows between nodes', ['source', 'target', 'value'],
+    [role('encoding.source', 'category'), role('encoding.target', 'category'), measure('encoding.value')],
+    rows('Each positive finite row is a link; repeated links remain separate. Node magnitude is derived from incident flows.'),
+    [requirement('acyclic-positive-flow', ['encoding.source', 'encoding.target', 'encoding.value'], 'Use nonempty distinct endpoints and positive weights. Self-links and feedback/cyclic links cannot all be represented.')],
+    [guidance(['encoding.source', 'encoding.target'], 'Many nodes or links need more space; omitted labels and feedback links require review.')],
+    ['flow-width', 'node-labels']),
+  choropleth: metadata('Values over map regions', ['geo', 'key', 'color', 'featureId'],
+    [role('encoding.key', 'geography'), measure('encoding.color')],
+    { mode: 'lookup', by: ['encoding.key'], defaultOp: 'last', caveats: ['The last finite value for each nonempty join key is used. Unmatched data/geometry is not a zero observation; repeated keys are not summed.'] },
+    [requirement('geojson-join', ['geo', 'featureId', 'encoding.key'], 'Supply geometry and an explicit matching feature property; neither geometry nor geographic meaning is inferred from names.'), finiteMeasure('encoding.color')],
+    [guidance(['encoding.key'], 'Prefer one measure per feature key and review join coverage.', { unique: true })],
+    ['geojson', 'projection', 'continuous-color']),
+  dropdown: slicer('Single- or multi-select field filter', undefined, ['single-select', 'multiple-select']),
+  search: slicer('Text search filter for a field', undefined, ['text-search']),
+  list: slicer('Checkbox list filter for a field', undefined, ['multiple-select']),
+  range: slicer('Numeric range filter for a field', 'quantitative', ['numeric-range']),
+  dateRange: slicer('Temporal range filter for a field', 'temporal', ['date-range', 'presets']),
+} satisfies Record<ChartType, Omit<ChartTypeInfo, 'type' | 'example'> & { capabilities: ChartCapabilities }>;
 
 function cloneSpec(spec: ChartSpec): ChartSpec {
   return JSON.parse(JSON.stringify(spec)) as ChartSpec;
@@ -434,14 +592,15 @@ export function starterSpec(type: ChartType): ChartSpec {
 }
 
 /**
- * List every chart type with its purpose, required channels/properties, and a
- * ready-to-render starter spec.
+ * List every registered chart/slicer type, machine-readable data requirements
+ * and capabilities, and a ready-to-render starter. Guidance never transforms data.
  */
-export function listChartTypes(): ChartTypeInfo[] {
+export function listChartTypes(): (ChartTypeInfo & { capabilities: ChartCapabilities })[] {
   return CHART_TYPES.map((type) => ({
     type,
-    purpose: CHART_TYPE_PURPOSES[type],
-    requiredChannels: [...REQUIRED_TEMPLATE_CHANNELS[type]],
+    purpose: CHART_METADATA[type].purpose,
+    requiredChannels: [...CHART_METADATA[type].requiredChannels],
     example: starterSpec(type),
+    capabilities: JSON.parse(JSON.stringify(CHART_METADATA[type].capabilities)) as ChartCapabilities,
   }));
 }

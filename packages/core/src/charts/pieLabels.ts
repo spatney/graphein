@@ -207,25 +207,6 @@ export function planPieLabels(options: PlanPieLabelsOptions): PieLabelPlan {
       goesInside = fitsTangential && fitsRadial;
     }
 
-    if (outsideSlices.length > 0) {
-      const top = area.y + lineHeight * 1.25;
-      const bottom = area.y + area.height - lineHeight * 1.25;
-      const capacity = Math.max(1, Math.floor((bottom - top + lineHeight) / lineHeight));
-      for (const side of ['left', 'right'] as const) {
-        const group = outsideSlices.filter((o) => o.side === side);
-        if (group.length <= capacity) continue;
-        const keep = new Set(
-          [...group]
-            .sort((a, b) => b.slice.value - a.slice.value || a.slice.index - b.slice.index)
-            .slice(0, capacity)
-            .map((o) => o.slice.index),
-        );
-        for (let i = outsideSlices.length - 1; i >= 0; i -= 1) {
-          if (outsideSlices[i].side === side && !keep.has(outsideSlices[i].slice.index)) outsideSlices.splice(i, 1);
-        }
-      }
-    }
-
     if (goesInside) {
       insideSlices.push({ slice, mid, text: labelText(slice, 'inside', options, percents) });
     } else {
@@ -236,6 +217,20 @@ export function planPieLabels(options: PlanPieLabelsOptions): PieLabelPlan {
         text: labelText(slice, 'outside', options, percents),
         side: dir.x >= 0 ? 'right' : 'left',
       });
+    }
+  }
+
+  const columnTop = area.y + lineHeight * 1.25;
+  const columnBottom = area.y + area.height - lineHeight * 1.25;
+  const capacity = Math.max(1, Math.floor((columnBottom - columnTop + lineHeight) / lineHeight));
+  for (const side of ['left', 'right'] as const) {
+    const group = outsideSlices.filter((label) => label.side === side);
+    if (group.length <= capacity) continue;
+    const keep = new Set([...group]
+      .sort((a, b) => b.slice.value - a.slice.value || a.slice.index - b.slice.index)
+      .slice(0, capacity).map((label) => label.slice.index));
+    for (let i = outsideSlices.length - 1; i >= 0; i--) {
+      if (outsideSlices[i].side === side && !keep.has(outsideSlices[i].slice.index)) outsideSlices.splice(i, 1);
     }
   }
 

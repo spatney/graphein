@@ -35,10 +35,44 @@ export interface ThemeColors {
   negative: string;
 }
 
+export interface ThemeFontSizes {
+  tiny: number;
+  small: number;
+  base: number;
+  large: number;
+  title: number;
+}
+
+export interface ThemeFontWeights {
+  normal: number;
+  medium: number;
+  bold: number;
+}
+
 export interface ThemeFont {
   family: string;
-  size: { tiny: number; small: number; base: number; large: number; title: number };
-  weight: { normal: number; medium: number; bold: number };
+  size: ThemeFontSizes;
+  weight: ThemeFontWeights;
+}
+
+export interface ThemeSpacing {
+  xs: number;
+  sm: number;
+  md: number;
+  lg: number;
+  xl: number;
+}
+
+export interface ThemeRadii {
+  sm: number;
+  md: number;
+  lg: number;
+}
+
+export interface ThemeStrokes {
+  thin: number;
+  base: number;
+  thick: number;
 }
 
 export interface ThemeTokens {
@@ -46,9 +80,9 @@ export interface ThemeTokens {
   dark: boolean;
   color: ThemeColors;
   font: ThemeFont;
-  spacing: { xs: number; sm: number; md: number; lg: number; xl: number };
-  radius: { sm: number; md: number; lg: number };
-  stroke: { thin: number; base: number; thick: number };
+  spacing: ThemeSpacing;
+  radius: ThemeRadii;
+  stroke: ThemeStrokes;
 }
 
 /** Non-fatal theme resolution warning. */
@@ -163,14 +197,25 @@ function deepMerge<T>(base: T, override: unknown): T {
   return out as T;
 }
 
-export type ThemeInput = string | (Partial<ThemeTokens> & { base?: string });
+type TokenOverrides<T> = {
+  [K in keyof T]?: T[K] extends readonly unknown[]
+    ? T[K]
+    : T[K] extends object
+      ? TokenOverrides<T[K]>
+      : T[K];
+};
+
+/** Named theme or nested token overrides; unspecified tokens retain their base values. */
+export type ThemeInput = string | (TokenOverrides<ThemeTokens> & { base?: string });
 
 function addInvalidColorWarning(warnings: ThemeWarning[], path: string): void {
   warnings.push({ path, message: `Invalid color token at ${path}; using the base theme value.` });
 }
 
 function fallbackPaletteColor(base: ThemeTokens, index: number): string {
-  return base.color.palette[index] ?? base.color.palette[index % base.color.palette.length] ?? '#000000';
+  return (
+    base.color.palette[index] ?? base.color.palette[index % base.color.palette.length] ?? '#000000'
+  );
 }
 
 function sanitizeThemeOverride(
@@ -196,7 +241,7 @@ function sanitizeThemeOverride(
   }
   if ('palette' in color) {
     const palette = color.palette;
-    if (Array.isArray(palette)) {
+    if (Array.isArray(palette) && palette.length > 0) {
       colorOut.palette = palette.map((value, index) => {
         if (typeof value === 'string' && parseColor(value)) return value;
         addInvalidColorWarning(warnings, `color.palette.${index}`);

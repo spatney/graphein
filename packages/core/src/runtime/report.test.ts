@@ -3,7 +3,8 @@ import { describe, it, expect, beforeAll } from 'vitest';
 import { resolveTheme, type ThemeTokens } from '../theme';
 import type { BarSpec, LineSpec } from '../spec/types';
 import { buildCartesianModel, type CartesianModel } from './cartesian';
-import { buildRenderReport } from './report';
+import { buildRenderReport, repairReport } from './report';
+import { EvidenceLedger } from '../render/evidence';
 
 // Stub canvas so measureText falls back to its deterministic heuristic
 // (length × size × 0.55) — label-overlap geometry is then reproducible.
@@ -53,14 +54,15 @@ describe('buildRenderReport — facts', () => {
     encoding: { x: { field: 'cat' }, y: { field: 'v' } },
   };
 
-  it('reports mark count, series, colors, and plot for a clean chart', () => {
+  it('preserves model facts but cannot infer a successful draw from them', () => {
     const r = buildRenderReport({ type: 'bar', spec, data: spec.data!, tokens: tokens(), size: SIZE, model: barModel(spec) });
     expect(r.markCount).toBe(4);
     expect(r.seriesCount).toBe(1);
     expect(r.colorCount).toBe(1);
     expect(r.plot).toBeDefined();
-    expect(r.ok).toBe(true);
-    expect(r.diagnostics).toEqual([]);
+    expect(r.ok).toBe(false);
+    expect(codes(r)).toEqual(['render-evidence-incomplete']);
+    expect(r.evidence?.coverage.marks).toBe('none');
   });
 
   it('sums marks across series', () => {
@@ -180,6 +182,24 @@ describe('buildRenderReport — axis label overlap', () => {
     const r = buildRenderReport({ type: 'bar', spec, data: spec.data!, tokens: tokens(), size: SIZE, model: barModel(spec) });
     expect(codes(r)).not.toContain('axis-label-overlap');
   });
+
+  it('offers a concrete default-only rotation without replacing absent axes branches', () => {
+    const spec: BarSpec = {
+      type: 'bar', data: [{ category: 'One long category', value: 1 }, { category: 'Another long category', value: 2 }],
+      encoding: { x: { field: 'category' }, y: { field: 'value' } },
+    };
+    const model = barModel(spec);
+    model.frame.xLabelAngle = 0;
+    model.xTicks[1].pos = model.xTicks[0].pos + 1;
+    const r = buildRenderReport({ type: 'bar', spec, data: spec.data!, model, tokens: tokens(), size: SIZE });
+    const finding = r.diagnostics.find((d) => d.code === 'axis-label-overlap');
+    expect(finding?.fix).toEqual([{ op: 'add', path: '/axes', value: { x: { labelAngle: 45 } } }]);
+    expect(finding?.action).toMatchObject({ kind: 'presentation', safety: 'default-only' });
+    const once = repairReport(spec, r);
+    expect(once.spec.axes?.x?.labelAngle).toBe(45);
+    expect(repairReport(once.spec, r).spec).toEqual(once.spec);
+    expect(spec.axes).toBeUndefined();
+  });
 });
 
 // --- Legend overflow ------------------------------------------------------
@@ -217,7 +237,8 @@ describe('buildRenderReport — legend overflow', () => {
     expect(codes(r)).not.toContain('legend-overflow');
     // 10 distinct colors → the "too many colors" advisory (info, doesn't flip ok).
     expect(codes(r)).toContain('too-many-colors');
-    expect(r.ok).toBe(true);
+    expect(r.ok).toBe(false); // model-only introspection has no draw evidence
+    expect(codes(r)).toContain('render-evidence-incomplete');
   });
 });
 
@@ -330,16 +351,22 @@ describe('buildRenderReport — annotation overflow', () => {
 
 describe('buildRenderReport — contrast', () => {
   it('warns about a near-invisible mark color', () => {
+    const evidence = new EvidenceLedger();
+    evidence.reset(SIZE, 1, '#ffffff');
+    evidence.begin('aggregate');
+    evidence.mark('slice', 10, 10, 30, 30, '#fefefe');
     const r = buildRenderReport({
       type: 'pie',
       spec: { type: 'pie', color: '#fefefe', data: [{ c: 'a', v: 1 }], encoding: { theta: { field: 'v' }, color: { field: 'c' } } } as never,
       data: [{ c: 'a', v: 1 }],
       tokens: tokens(), // light theme, white background
       size: SIZE,
+      evidence: evidence.snapshot(),
     });
     const d = r.diagnostics.find((x) => x.code === 'low-contrast-mark');
     expect(d).toBeDefined();
     expect(d?.severity).toBe('warning');
+    expect(d?.details).toMatchObject({ count: 1, paintStyles: 1 });
   });
 
   it('does not flag the default palette against the default background', () => {
@@ -367,8 +394,23 @@ describe('buildRenderReport — contrast', () => {
       data: [{ c: 'a', v: 1 }],
       tokens: faded,
       size: SIZE,
+      labels: [{
+        role: 'legend', text: 'A', fullText: 'A', truncated: false,
+        box: { x: 10, y: 10, width: 8, height: 14 }, angle: 0, size: 12,
+        color: faded.color.textMuted, background: '#ffffff', opacity: 1,
+      }],
     });
     expect(codes(r)).toContain('low-contrast-text');
+  });
+
+  it('does not claim contrast coverage for text that was never recorded', () => {
+    const t = tokens();
+    const report = buildRenderReport({
+      type: 'kpi', spec: { type: 'kpi', value: 1 }, data: [],
+      tokens: { ...t, color: { ...t.color, textMuted: '#ffffff' } }, size: SIZE,
+    });
+    expect(codes(report)).not.toContain('low-contrast-text');
+    expect(report.evidence?.coverage.textContrast).toBe('none');
   });
 });
 

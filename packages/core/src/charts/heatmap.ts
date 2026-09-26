@@ -14,6 +14,7 @@ import type { InteractionModel } from '../interaction/types';
 import type { RenderContext } from './index';
 import { rowAlpha } from './emphasis';
 import { addOverlayText, CHROME_PAD, drawTitleBlock } from './chrome';
+import { drawCellBoundary } from './boundary';
 
 const MIN_GRID_SIZE = 8;
 /** Above this cell count, sketch mode keeps clean cells (rough fills get too dense/slow). */
@@ -56,8 +57,16 @@ export function heatmapColorDomain(rows: readonly Datum[], field: string): [numb
   return min === Infinity ? null : [min, max];
 }
 
-function drawRoundedCell(ctx: CanvasRenderingContext2D, x: number, y: number, width: number, height: number, radius: number): void {
-  if (!finite(x) || !finite(y) || !finite(width) || !finite(height) || width <= 0 || height <= 0) return;
+function drawRoundedCell(
+  ctx: CanvasRenderingContext2D,
+  x: number,
+  y: number,
+  width: number,
+  height: number,
+  radius: number,
+): void {
+  if (!finite(x) || !finite(y) || !finite(width) || !finite(height) || width <= 0 || height <= 0)
+    return;
   ctx.beginPath();
   roundedRect(ctx, x, y, width, height, Math.min(radius, width / 2, height / 2));
   ctx.fill();
@@ -75,7 +84,9 @@ function drawLegend(
 
   const ctx = surface.marks.ctx;
   const interp = sequential(spec.scheme ?? 'teal');
-  const barWidth = Math.floor(clamp(legend.width * 0.48, Math.min(legend.width, 120), Math.min(legend.width, 220)));
+  const barWidth = Math.floor(
+    clamp(legend.width * 0.48, Math.min(legend.width, 120), Math.min(legend.width, 220)),
+  );
   const barHeight = 10;
   const barX = Math.round(legend.x + (legend.width - barWidth) / 2);
   const barY = Math.round(legend.y + 4);
@@ -93,31 +104,51 @@ function drawLegend(
 
   const labelTop = barY + barHeight + 3;
   const labelBudget = Math.max(0, barWidth / 2 - 4);
-  const labelFont = fontString(tokens.font.size.small, tokens.font.family, tokens.font.weight.normal);
+  const labelFont = fontString(
+    tokens.font.size.small,
+    tokens.font.family,
+    tokens.font.weight.normal,
+  );
   const minLabel = formatValue(min, spec.encoding.color.format);
   const maxLabel = formatValue(max, spec.encoding.color.format);
   if (readableWithin(minLabel, labelBudget, labelFont)) {
-  addOverlayText(surface, tokens, {
-    left: barX,
-    top: labelTop,
-    text: minLabel,
-    color: tokens.color.textMuted,
-    size: tokens.font.size.small,
-    maxWidth: labelBudget,
-    role: 'legend',
-  });
+    addOverlayText(surface, tokens, {
+      left: barX,
+      top: labelTop,
+      text: minLabel,
+      color: tokens.color.textMuted,
+      size: tokens.font.size.small,
+      maxWidth: labelBudget,
+      role: 'legend',
+    });
+  } else {
+    surface.labels?.omit({
+      role: 'legend',
+      reason: 'unreadable',
+      required: true,
+      example: minLabel,
+      path: '/encoding/color',
+    });
   }
   if (readableWithin(maxLabel, labelBudget, labelFont)) {
-  addOverlayText(surface, tokens, {
-    left: barX + barWidth,
-    top: labelTop,
-    text: maxLabel,
-    color: tokens.color.textMuted,
-    size: tokens.font.size.small,
-    transform: 'translateX(-100%)',
-    maxWidth: labelBudget,
-    role: 'legend',
-  });
+    addOverlayText(surface, tokens, {
+      left: barX + barWidth,
+      top: labelTop,
+      text: maxLabel,
+      color: tokens.color.textMuted,
+      size: tokens.font.size.small,
+      transform: 'translateX(-100%)',
+      maxWidth: labelBudget,
+      role: 'legend',
+    });
+  } else {
+    surface.labels?.omit({
+      role: 'legend',
+      reason: 'unreadable',
+      required: true,
+      example: maxLabel,
+      path: '/encoding/color',
+    });
   }
 }
 
@@ -128,6 +159,8 @@ export function drawHeatmap(
   size: Size,
   context?: RenderContext,
 ): InteractionModel | void {
+  surface.evidence?.begin('rows');
+  surface.evidence?.data(0);
   const heatmap = spec as HeatmapSpec;
   const emphasis = context?.emphasis ?? null;
   const content = drawTitleBlock(surface, tokens, size, heatmap.title);
@@ -137,12 +170,21 @@ export function drawHeatmap(
   const yCats = uniqueStrings(rows, y.field);
   const colorDomain = heatmapColorDomain(rows, color.field);
 
-  if (xCats.length === 0 || yCats.length === 0 || !colorDomain || content.width <= 0 || content.height <= 0) return;
+  if (
+    xCats.length === 0 ||
+    yCats.length === 0 ||
+    !colorDomain ||
+    content.width <= 0 ||
+    content.height <= 0
+  )
+    return;
 
   const labelSize = tokens.font.size.small;
   const labelFont = fontString(labelSize, tokens.font.family, tokens.font.weight.normal);
   const yLabelWidth = measureMax(yCats, labelFont);
-  const leftGutter = Math.ceil(clamp(yLabelWidth + tokens.spacing.sm, 28, Math.min(110, content.width * 0.32)));
+  const leftGutter = Math.ceil(
+    clamp(yLabelWidth + tokens.spacing.sm, 28, Math.min(110, content.width * 0.32)),
+  );
   const xLabelHeight = Math.ceil(labelSize * 1.7);
   const legendHeight = Math.ceil(labelSize + 24);
   const gridTop = content.y + Math.min(tokens.spacing.xs, CHROME_PAD.top);
@@ -150,13 +192,26 @@ export function drawHeatmap(
     x: content.x + leftGutter,
     y: gridTop,
     width: Math.max(0, content.width - leftGutter),
-    height: Math.max(0, content.y + content.height - gridTop - xLabelHeight - legendHeight - tokens.spacing.sm),
+    height: Math.max(
+      0,
+      content.y + content.height - gridTop - xLabelHeight - legendHeight - tokens.spacing.sm,
+    ),
   };
 
   if (grid.width < MIN_GRID_SIZE || grid.height < MIN_GRID_SIZE) return;
 
-  const xScale = bandScale({ domain: xCats, range: [grid.x, grid.x + grid.width], paddingInner: 0.06, paddingOuter: 0.02 });
-  const yScale = bandScale({ domain: yCats, range: [grid.y, grid.y + grid.height], paddingInner: 0.06, paddingOuter: 0.02 });
+  const xScale = bandScale({
+    domain: xCats,
+    range: [grid.x, grid.x + grid.width],
+    paddingInner: 0.06,
+    paddingOuter: 0.02,
+  });
+  const yScale = bandScale({
+    domain: yCats,
+    range: [grid.y, grid.y + grid.height],
+    paddingInner: 0.06,
+    paddingOuter: 0.02,
+  });
   const interp = sequential(heatmap.scheme ?? 'teal');
   const cscale = sequentialColorScale({ domain: colorDomain, interpolator: interp });
   const readX = accessor(x.field);
@@ -166,7 +221,9 @@ export function drawHeatmap(
   const cellRadius = Math.min(2, tokens.radius.sm);
   const cellValue = new Map<string, number>();
   const sketch = resolveSketch(spec);
-  const pen = sketch && xCats.length * yCats.length <= MAX_ROUGH_CELLS ? new RoughPen(ctx, sketch) : null;
+  const pen =
+    sketch && xCats.length * yCats.length <= MAX_ROUGH_CELLS ? new RoughPen(ctx, sketch) : null;
+  let represented = 0;
 
   ctx.save();
   ctx.beginPath();
@@ -186,17 +243,44 @@ export function drawHeatmap(
     cellValue.set(`${xk}\u0000${yk}`, value);
     const fill = rgbaToCss(cscale.map(value));
     const alpha = rowAlpha(emphasis, row);
-    if (alpha !== 1) ctx.globalAlpha = alpha;
+    represented++;
+    ctx.globalAlpha = alpha;
     if (pen) {
       pen.rect(sx, sy, xScale.bandwidth, yScale.bandwidth, { fill, fillStyle: 'solid' });
     } else {
       ctx.fillStyle = fill;
       drawRoundedCell(ctx, sx, sy, xScale.bandwidth, yScale.bandwidth, cellRadius);
     }
-    if (alpha !== 1) ctx.globalAlpha = 1;
+    const boundary = drawCellBoundary(
+      ctx,
+      sx,
+      sy,
+      xScale.bandwidth,
+      yScale.bandwidth,
+      cellRadius,
+      tokens,
+      alpha,
+      pen,
+    );
+    surface.evidence?.mark(
+      'cell',
+      sx,
+      sy,
+      xScale.bandwidth,
+      yScale.bandwidth,
+      fill,
+      alpha,
+      grid,
+      1,
+      undefined,
+      alpha < 1,
+      boundary,
+    );
+    ctx.globalAlpha = 1;
   }
 
   ctx.restore();
+  surface.evidence?.data(represented);
 
   if (pen) {
     pen.rect(grid.x, grid.y, grid.width, grid.height, {
@@ -206,7 +290,12 @@ export function drawHeatmap(
   } else {
     ctx.strokeStyle = tokens.color.border;
     ctx.lineWidth = 1;
-    ctx.strokeRect(grid.x + 0.5, grid.y + 0.5, Math.max(0, grid.width - 1), Math.max(0, grid.height - 1));
+    ctx.strokeRect(
+      grid.x + 0.5,
+      grid.y + 0.5,
+      Math.max(0, grid.width - 1),
+      Math.max(0, grid.height - 1),
+    );
   }
 
   const yLabelBudget = Math.max(0, leftGutter - tokens.spacing.sm);
@@ -216,8 +305,28 @@ export function drawHeatmap(
     const sy = yScale.map(cat);
     if (sy === undefined) continue;
     const mid = sy + yScale.bandwidth / 2;
-    if (mid - lastYLabelMid < yLabelMinGap) continue;
-    if (!readableWithin(cat, yLabelBudget, labelFont)) continue;
+    if (mid - lastYLabelMid < yLabelMinGap) {
+      surface.labels?.omit({
+        role: 'axis-label',
+        reason: 'collision',
+        required: true,
+        example: cat,
+        axis: 'y',
+        path: '/encoding/y',
+      });
+      continue;
+    }
+    if (!readableWithin(cat, yLabelBudget, labelFont)) {
+      surface.labels?.omit({
+        role: 'axis-label',
+        reason: 'unreadable',
+        required: true,
+        example: cat,
+        axis: 'y',
+        path: '/encoding/y',
+      });
+      continue;
+    }
     addOverlayText(surface, tokens, {
       left: content.x,
       top: mid,
@@ -229,6 +338,8 @@ export function drawHeatmap(
       transform: 'translateY(-50%)',
       maxWidth: yLabelBudget,
       role: 'axis-label',
+      axis: 'y',
+      path: '/encoding/y',
     });
     lastYLabelMid = mid;
   }
@@ -237,11 +348,31 @@ export function drawHeatmap(
   const every = Math.max(1, Math.ceil((widestX + tokens.spacing.md) / Math.max(1, xScale.step)));
   const xLabelTop = grid.y + grid.height + 6;
   xCats.forEach((cat, index) => {
-    if (index % every !== 0) return;
+    if (index % every !== 0) {
+      surface.labels?.omit({
+        role: 'axis-label',
+        reason: 'collision',
+        required: true,
+        example: cat,
+        axis: 'x',
+        path: '/encoding/x',
+      });
+      return;
+    }
     const sx = xScale.map(cat);
     if (sx === undefined) return;
     const maxWidth = Math.max(0, Math.min(xScale.step - tokens.spacing.xs, size.width - 4));
-    if (!readableWithin(cat, maxWidth, labelFont)) return;
+    if (!readableWithin(cat, maxWidth, labelFont)) {
+      surface.labels?.omit({
+        role: 'axis-label',
+        reason: 'unreadable',
+        required: true,
+        example: cat,
+        axis: 'x',
+        path: '/encoding/x',
+      });
+      return;
+    }
     addOverlayText(surface, tokens, {
       left: sx + xScale.bandwidth / 2,
       top: xLabelTop,
@@ -251,6 +382,8 @@ export function drawHeatmap(
       transform: 'translateX(-50%)',
       maxWidth,
       role: 'axis-label',
+      axis: 'x',
+      path: '/encoding/x',
     });
   });
 
@@ -273,8 +406,12 @@ export function drawHeatmap(
 
   const bw = xScale.bandwidth;
   const bh = yScale.bandwidth;
-  const xPos = xCats.map((cat) => ({ cat, s: xScale.map(cat) })).filter((p) => p.s !== undefined) as { cat: string; s: number }[];
-  const yPos = yCats.map((cat) => ({ cat, s: yScale.map(cat) })).filter((p) => p.s !== undefined) as { cat: string; s: number }[];
+  const xPos = xCats
+    .map((cat) => ({ cat, s: xScale.map(cat) }))
+    .filter((p) => p.s !== undefined) as { cat: string; s: number }[];
+  const yPos = yCats
+    .map((cat) => ({ cat, s: yScale.map(cat) }))
+    .filter((p) => p.s !== undefined) as { cat: string; s: number }[];
   const colorLabel = color.title ?? color.field;
 
   return {
@@ -292,7 +429,11 @@ export function drawHeatmap(
         content: {
           title: `${xc.cat} · ${yc.cat}`,
           rows: [
-            { swatch: rgbaToCss(cscale.map(value)), label: colorLabel, value: formatValue(value, color.format) },
+            {
+              swatch: rgbaToCss(cscale.map(value)),
+              label: colorLabel,
+              value: formatValue(value, color.format),
+            },
           ],
         },
         draw: (ictx) => {

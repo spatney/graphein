@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 import { describe, it, expect, beforeAll } from 'vitest';
 import { resolveTheme, type ThemeTokens } from '../theme';
-import { buildCartesianModel, type CartesianChartSpec } from './cartesian';
+import { buildCartesianModel, seriesColorDomain, type CartesianChartSpec } from './cartesian';
 import type { BarSpec, LineSpec, ScatterSpec } from '../spec/types';
 import { categorical, parseColor, rgbaToCss } from '../color';
 
@@ -264,7 +264,9 @@ describe('cartesian palette assignment', () => {
 
   it('uses a named colorblind palette in series order', () => {
     const model = build(seriesSpec('colorblind'));
-    expect(model.series.map((s) => s.color)).toEqual(categorical('colorblind').slice(0, 3).map(css));
+    expect(model.series.map((s) => s.color)).toEqual(
+      categorical('colorblind').slice(0, 3).map(css),
+    );
   });
 
   it('uses an explicit palette array verbatim and cycles it', () => {
@@ -275,6 +277,45 @@ describe('cartesian palette assignment', () => {
   it('uses the graphein default when palette is absent', () => {
     const model = build(seriesSpec());
     expect(model.series.map((s) => s.color)).toEqual(categorical('graphein').slice(0, 3).map(css));
+  });
+
+  it('preserves category colors through filtering and reordered updates', () => {
+    const spec = seriesSpec();
+    const initial = build(spec);
+    const filtered = buildCartesianModel({ ...spec, data: spec.data!.slice(1) }, tokens(), {
+      ...SIZE,
+      colorDomain: seriesColorDomain(spec),
+    });
+    expect(filtered.series[0].color).toBe(initial.series[1].color);
+    const reordered = buildCartesianModel({ ...spec, data: [...spec.data!].reverse() }, tokens(), {
+      ...SIZE,
+      colorDomain: initial.colorDomain,
+    });
+    for (const series of reordered.series) {
+      expect(series.color).toBe(
+        initial.series.find((candidate) => candidate.key === series.key)?.color,
+      );
+    }
+  });
+
+  it('gives an explicit series color domain priority over retained keys', () => {
+    const spec = seriesSpec();
+    spec.encoding.series = { field: 'series', scale: { domain: ['C', 'B', 'A'] } };
+    const model = buildCartesianModel(spec, tokens(), { ...SIZE, colorDomain: ['A', 'B', 'C'] });
+    expect(model.series[0].color).toBe(css(categorical()[2]));
+    expect(model.series[2].color).toBe(css(categorical()[0]));
+  });
+
+  it('retains the unfiltered tail of a partial explicit color domain', () => {
+    const spec = seriesSpec();
+    spec.encoding.series = { field: 'series', scale: { domain: ['A'] } };
+    const initial = build(spec);
+    const filtered = buildCartesianModel({ ...spec, data: spec.data!.slice(2) }, tokens(), {
+      ...SIZE,
+      colorDomain: initial.colorDomain,
+    });
+    expect(filtered.colorDomain).toEqual(['A', 'B', 'C']);
+    expect(filtered.series[0].color).toBe(initial.series[2].color);
   });
 });
 
@@ -287,7 +328,9 @@ describe('cartesian annotation scale insets', () => {
       { x: 'Mar', y: 100 },
     ],
     encoding: { x: { field: 'x' }, y: { field: 'y' } },
-    ...(annotated ? { annotations: [{ type: 'point' as const, x: 'Mar', y: 100, label: 'Peak' }] } : {}),
+    ...(annotated
+      ? { annotations: [{ type: 'point' as const, x: 'Mar', y: 100, label: 'Peak' }] }
+      : {}),
   });
 
   it('keeps the value range flush to the plot when no annotations are present', () => {
@@ -305,5 +348,102 @@ describe('cartesian annotation scale insets', () => {
     expect(annotated.y.scale.map(100)).toBeGreaterThan(plain.y.scale.map(100));
     expect(annotated.y.scale.map(100)).toBeGreaterThan(annotated.plot.y);
     expect(annotated.y.scale.map(0)).toBeCloseTo(plain.y.scale.map(0), 6);
+  });
+});
+
+describe('cartesian difficult numeric and temporal data', () => {
+  it.each([1e-9, 5, -5, 1e9])('centers an implicit constant line domain at %s', (value) => {
+    const model = build({
+      type: 'line',
+      data: [
+        { x: 'A', y: value },
+        { x: 'B', y: value },
+      ],
+      encoding: { x: { field: 'x' }, y: { field: 'y' } },
+    });
+    const domain = model.y.scale.domain;
+    expect(domain[0]).toBeLessThan(value);
+    expect(domain[domain.length - 1]).toBeGreaterThan(value);
+    expect(model.y.pixel(value)).toBeGreaterThan(model.plot.y);
+    expect(model.y.pixel(value)).toBeLessThan(model.plot.y + model.plot.height);
+  });
+
+  it('does not collapse distinct tiny default tick labels to zero', () => {
+    const model = build({
+      type: 'line',
+      data: [
+        { x: 'A', y: 1e-8 },
+        { x: 'B', y: 5e-8 },
+      ],
+      encoding: { x: { field: 'x' }, y: { field: 'y' } },
+    });
+    expect(new Set(model.yTicks.map((tick) => tick.label)).size).toBe(model.yTicks.length);
+    expect(model.yTicks.every((tick) => tick.label !== '0')).toBe(true);
+  });
+
+  it('keeps nearby billion-scale ticks distinct while honoring explicit formats', () => {
+    const spec: LineSpec = {
+      type: 'line',
+      data: [
+        { x: 'A', y: 1e9 },
+        { x: 'B', y: 1e9 + 5 },
+      ],
+      encoding: { x: { field: 'x' }, y: { field: 'y' } },
+    };
+    const model = build(spec);
+    expect(new Set(model.yTicks.map((tick) => tick.label)).size).toBe(model.yTicks.length);
+    const formatted = build({
+      ...spec,
+      encoding: { ...spec.encoding, y: { field: 'y', format: 's' } },
+    });
+    expect(formatted.yTicks.every((tick) => tick.label === '1B')).toBe(true);
+  });
+
+  it('honors an explicit temporal domain and centers a singleton date', () => {
+    const spec: LineSpec = {
+      type: 'line',
+      data: [{ x: '2024-02-01', y: 10 }],
+      encoding: { x: { field: 'x', type: 'temporal' }, y: { field: 'y' } },
+    };
+    const single = build(spec);
+    expect(single.x.pixel('2024-02-01')).toBeCloseTo(single.plot.x + single.plot.width / 2);
+    const explicit = build({
+      ...spec,
+      encoding: {
+        ...spec.encoding,
+        x: { ...spec.encoding.x, scale: { domain: ['2024-01-01', '2024-03-01'] } },
+      },
+    });
+    expect(explicit.x.continuous?.domain).toEqual([
+      new Date(2024, 0, 1).getTime(),
+      new Date(2024, 2, 1).getTime(),
+    ]);
+    const clamped = build({
+      ...spec,
+      encoding: {
+        ...spec.encoding,
+        x: { ...spec.encoding.x, scale: { domain: ['2024-01-01', '2024-03-01'], clamp: true } },
+      },
+    });
+    expect(clamped.x.pixel('2023-12-01')).toBe(clamped.x.pixel('2024-01-01'));
+    expect(clamped.x.pixel('2024-04-01')).toBe(clamped.x.pixel('2024-03-01'));
+  });
+
+  it('builds large temporal and log datasets without spread-argument limits', () => {
+    const data = Array.from({ length: 150_000 }, (_, i) => ({
+      x: new Date(2024, 0, 1).getTime() + i * 60_000,
+      y: i + 1,
+    }));
+    const model = build({
+      type: 'line',
+      data,
+      encoding: {
+        x: { field: 'x', type: 'temporal' },
+        y: { field: 'y', scale: { type: 'log', domain: [0, 150_000] } },
+      },
+    });
+    expect(model.x.continuous?.domain).toEqual([data[0].x, data[data.length - 1].x]);
+    expect(model.y.scale.domain[0]).toBe(1);
+    expect(model.xTicks.every((tick) => Number.isFinite(tick.pos))).toBe(true);
   });
 });

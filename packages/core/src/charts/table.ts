@@ -21,6 +21,8 @@ const BUFFER_ROWS = 8;
 
 export function drawTable(surface: Surface, spec: ChartSpec, tokens: ThemeTokens, size: Size): void {
   if (spec.type !== 'table') return;
+  surface.evidence?.begin('rows');
+  surface.evidence?.data(0);
   if (surface.headless) {
     drawTableCanvas(surface, spec, tokens, size);
     return;
@@ -44,6 +46,9 @@ function drawTableCanvas(surface: Surface, spec: TableSpec, tokens: ThemeTokens,
 
   paintTableCanvas({
     ctx: surface.marks.ctx,
+    evidence: surface.evidence,
+    labels: surface.labels,
+    dataRepresentation: 'rows',
     tokens,
     rect,
     columns,
@@ -85,6 +90,11 @@ function renderTable(surface: Surface, spec: TableSpec, tokens: ThemeTokens, siz
 
   let frame = 0;
   const renderWindow = (): void => {
+    surface.evidence?.reset(size, data.length, spec.background ?? tokens.color.background);
+    surface.evidence?.begin('rows');
+    // Keep title chrome once; windowed body labels are replaced, not accumulated on scroll.
+    if (surface.labels) surface.labels.records.splice(0, surface.labels.records.length,
+      ...surface.labels.records.filter((l) => l.role === 'title' || l.role === 'subtitle'));
     const scrollTop = host.scrollTop || 0;
     const rowHeight = densityRowHeight(spec.density);
     const start = Math.max(0, Math.floor(scrollTop / rowHeight) - BUFFER_ROWS);
@@ -93,6 +103,9 @@ function renderTable(surface: Surface, spec: TableSpec, tokens: ThemeTokens, siz
     const footerRow = buildTotalsRow(sortedRows, columns, read, spec);
     const buildOpts: BuildTableOptions = {
       container: host,
+      evidence: surface.evidence,
+      labels: surface.labels,
+      dataRepresentation: 'rows',
       tokens,
       rect,
       columns,
@@ -121,6 +134,13 @@ function renderTable(surface: Surface, spec: TableSpec, tokens: ThemeTokens, siz
       sketch,
     };
     buildTable(buildOpts);
+    surface.collectEvidence = () => {
+      surface.evidence?.reset(size, data.length, spec.background ?? tokens.color.background);
+      surface.evidence?.begin('rows');
+      if (surface.labels) surface.labels.records.splice(0, surface.labels.records.length,
+        ...surface.labels.records.filter((l) => l.role === 'title' || l.role === 'subtitle'));
+      buildOpts.refreshEvidence?.();
+    };
     if (sketch && overlay?.ctx) {
       paintSketchGridOverlay(overlay.ctx, {
         sketch,

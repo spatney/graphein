@@ -99,7 +99,9 @@ describe('palettes', () => {
     }
   });
   it('returns every named categorical scheme and falls back for unknown names', () => {
-    expect(categoricalSchemes).toEqual(expect.arrayContaining(['graphein', 'colorblind', 'bright', 'muted']));
+    expect(categoricalSchemes).toEqual(
+      expect.arrayContaining(['graphein', 'colorblind', 'bright', 'muted']),
+    );
     for (const name of categoricalSchemes) expect(categorical(name).length).toBeGreaterThan(0);
     expect(categorical('not-a-scheme')).toEqual(categorical('graphein'));
   });
@@ -131,6 +133,25 @@ describe('color scales', () => {
     const a2 = oc.map('a');
     expect(a1).toEqual(a2);
     expect(oc.map('b')).not.toEqual(a1);
+  });
+
+  it('uses unique first-seen domain positions without color collisions from duplicate keys', () => {
+    const palette = ['#ff0000', '#00ff00', '#0000ff'];
+    const scale = ordinalColorScale({ domain: ['a', 'a', 'b'], palette });
+    expect(scale.map('a')).toEqual(parseColor(palette[0]));
+    expect(scale.map('b')).toEqual(parseColor(palette[1]));
+    expect(scale.map('c')).toEqual(parseColor(palette[2]));
+  });
+
+  it('rejects an empty palette explicitly', () => {
+    expect(() => ordinalColorScale({ palette: [] })).toThrow('at least one color');
+  });
+
+  it('maps extreme finite domains to finite ramp colors', () => {
+    const ramp = sequential('blues');
+    const scale = sequentialColorScale({ domain: [-1e308, 1e308], interpolator: ramp });
+    expect(scale.map(0)).toEqual(ramp(0.5));
+    expect(scale.map(1e308)).toEqual(ramp(1));
   });
 });
 

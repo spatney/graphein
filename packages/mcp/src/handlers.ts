@@ -11,17 +11,19 @@
  */
 import {
   validateSpec,
+  draft,
   repairSpec,
   recommendChart,
+  profileData,
   listChartTypes,
   summarize,
-  type ChartSpec,
+  type AnySpec,
+  type QualityOptions,
   type RecommendOptions,
   type RepairOptions,
   type ValidationError,
 } from 'graphein';
-import { renderChart } from '@graphein/node';
-import type { JsonPatchOp } from './types.js';
+import { NodeRenderError, renderChart } from '@graphein/node';
 import { parseInlineData, parseTabularText } from './tabular.js';
 
 /** A subset of MCP content blocks the handlers emit. */
@@ -35,6 +37,7 @@ export type McpContent =
  */
 export interface ToolResult {
   content: McpContent[];
+  structuredContent?: Record<string, unknown>;
   isError?: boolean;
   [key: string]: unknown;
 }
@@ -47,6 +50,10 @@ export interface RenderArgs {
   dpr?: number;
   /** Auto-apply safe repairs before rendering when the spec is invalid. Default true. */
   repair?: boolean;
+  /** Independent structural/data repair policy; defaults to safe. */
+  repairLevel?: RepairOptions['level'];
+  /** Opt-in presentation-default improvement, capped at three whole-visual renders. */
+  quality?: boolean | QualityOptions;
 }
 
 /** Options accepted by {@link critiqueChartHandler}. */
@@ -56,6 +63,8 @@ export interface RecommendChartArgs {
   data: Record<string, unknown>[] | string;
   intent?: string;
   maxResults?: number;
+  /** Layout guidance only; never filters/groups the supplied rows to fit. */
+  targetSize?: RecommendOptions['targetSize'];
 }
 
 /** Options accepted by {@link repairChartHandler}. */
@@ -90,16 +99,18 @@ function isRecommendIntent(value: string | undefined): value is RecommendOptions
   );
 }
 
-function parseErrorResult(e: unknown): ToolResult {
+function parseErrorResult(e: unknown, quality?: RenderArgs['quality']): ToolResult {
+  const payload = {
+    ok: false,
+    stage: 'parse-data',
+    message: e instanceof Error ? e.message : String(e),
+    ...(quality ? {
+      rendered: false,
+      quality: draft(undefined, { repair: false, quality }).quality,
+    } : {}),
+  };
   return {
-    isError: true,
-    content: [
-      json({
-        ok: false,
-        stage: 'parse-data',
-        message: e instanceof Error ? e.message : String(e),
-      }),
-    ],
+    isError: true, content: [json(payload)], structuredContent: payload,
   };
 }
 
@@ -118,7 +129,28 @@ function tidyError(e: ValidationError) {
   if (e.severity) out.severity = e.severity;
   if (e.fix) out.fix = e.fix;
   if (e.suggestion) out.suggestion = e.suggestion;
+  if (e.evidence) out.evidence = e.evidence;
+  if (e.requiresDecision !== undefined) out.requiresDecision = e.requiresDecision;
   return out;
+}
+
+function authoringMetadata(spec: AnySpec) {
+  const types = listChartTypes();
+  const capabilities = (type: AnySpec['type']) => types.find((t) => t.type === type)?.capabilities;
+  if (spec.type !== 'dashboard') {
+    return { profile: profileData(spec.data ?? []), capabilities: capabilities(spec.type) };
+  }
+  return {
+    ...(spec.data ? { profile: profileData(spec.data) } : {}),
+    capabilities: capabilities(spec.type),
+    views: spec.views.map((view) => ({
+      id: view.id,
+      capabilities: capabilities(view.spec.type),
+      ...(view.spec.data
+        ? { profile: profileData(view.spec.data) }
+        : { inheritsSharedData: true }),
+    })),
+  };
 }
 
 /**
@@ -129,87 +161,7 @@ function tidyError(e: ValidationError) {
  * so the agent corrects in one step rather than regenerating.
  */
 export function renderChartHandler(args: RenderArgs): ToolResult {
-  const { spec, width, height, dpr, repair = true } = args;
-
-  let working: unknown;
-  try {
-    working = specWithParsedData(spec);
-  } catch (e) {
-    return parseErrorResult(e);
-  }
-  let validation = validateSpec(working);
-  let repairs: JsonPatchOp[] = [];
-
-  if (!validation.valid && repair) {
-    const repaired = repairSpec(working);
-    if (repaired.applied.length > 0) {
-      working = repaired.spec;
-      repairs = repaired.applied;
-      validation = validateSpec(working);
-    }
-  }
-
-  if (!validation.valid) {
-    return {
-      isError: true,
-      content: [
-        json({
-          ok: false,
-          rendered: false,
-          stage: 'validate',
-          type: specType(working),
-          errors: validation.errors.map(tidyError),
-          lint: validation.warnings.map(tidyError),
-          repairsApplied: repairs,
-          hint: 'Apply each error.fix JSON Patch (or the repair_chart tool), then call render_chart again. See the graphein://agent-guide and graphein://schema resources.',
-        }),
-      ],
-    };
-  }
-
-  const type = specType(working);
-
-  try {
-    const { png, report, width: pxW, height: pxH } = renderChart(working as ChartSpec, {
-      width,
-      height,
-      dpr,
-    });
-    return {
-      isError: false,
-      content: [
-        { type: 'image', data: png.toString('base64'), mimeType: 'image/png' },
-        json({
-          ok: report.ok,
-          rendered: true,
-          type,
-          pixelSize: { width: pxW, height: pxH },
-          summary: report.summary,
-          marks: report.markCount,
-          series: report.seriesCount,
-          colors: report.colorCount,
-          diagnostics: report.diagnostics,
-          lint: validation.warnings.map(tidyError),
-          repairsApplied: repairs,
-        }),
-      ],
-    };
-  } catch (e) {
-    return {
-      isError: true,
-      content: [
-        json({
-          ok: false,
-          rendered: false,
-          stage: 'render',
-          type,
-          message: e instanceof Error ? e.message : String(e),
-          summary: summarize(working as ChartSpec) || undefined,
-          repairsApplied: repairs,
-        }),
-      ],
-    };
-  }
+  return renderOrCritique(args, true);
 }
 
 /**
@@ -218,77 +170,77 @@ export function renderChartHandler(args: RenderArgs): ToolResult {
  * needs diagnostics.
  */
 export function critiqueChartHandler(args: CritiqueArgs): ToolResult {
-  const { spec, width, height, dpr, repair = true } = args;
+  return renderOrCritique(args, false);
+}
 
+function renderOrCritique(args: RenderArgs, includeImage: boolean): ToolResult {
+  const { spec, width, height, dpr, repair = true, repairLevel, quality } = args;
   let working: unknown;
   try {
     working = specWithParsedData(spec);
   } catch (e) {
-    return parseErrorResult(e);
+    return parseErrorResult(e, quality);
   }
-  let validation = validateSpec(working);
-  let repairs: JsonPatchOp[] = [];
-
-  if (!validation.valid && repair) {
-    const repaired = repairSpec(working);
-    if (repaired.applied.length > 0) {
-      working = repaired.spec;
-      repairs = repaired.applied;
-      validation = validateSpec(working);
-    }
-  }
-
-  if (!validation.valid) {
+  const prepared = draft(working, { repair, repairLevel, quality });
+  const type = specType(prepared.spec);
+  if (!prepared.valid) {
+    const payload = {
+      ok: false, rendered: false, stage: 'validate', type,
+      errors: prepared.errors.map(tidyError),
+      lint: prepared.warnings.map(tidyError),
+      repairsApplied: prepared.patches,
+      repairDetails: prepared.repairs,
+      ...(quality ? { effectiveSpec: prepared.spec, quality: prepared.quality } : {}),
+      hint: `Apply each error.fix JSON Patch (or the repair_chart tool), then call ${includeImage ? 'render_chart' : 'critique_chart'} again. See the graphein://agent-guide and graphein://schema resources.`,
+    };
     return {
-      isError: true,
-      content: [
-        json({
-          ok: false,
-          rendered: false,
-          stage: 'validate',
-          type: specType(working),
-          errors: validation.errors.map(tidyError),
-          lint: validation.warnings.map(tidyError),
-          repairsApplied: repairs,
-          hint: 'Apply each error.fix JSON Patch (or the repair_chart tool), then call critique_chart again.',
-        }),
-      ],
+      isError: true, content: [json(payload)], structuredContent: payload,
     };
   }
 
-  const type = specType(working);
-
   try {
-    const { report, width: pxW, height: pxH } = renderChart(working as ChartSpec, { width, height, dpr });
+    const rendered = renderChart(prepared.spec as AnySpec, { width, height, dpr, quality });
+    const { report } = rendered;
+    const payload = {
+      ok: report.ok, rendered: true, type,
+      pixelSize: { width: rendered.width, height: rendered.height },
+      summary: report.summary,
+      ...(includeImage ? {
+        marks: report.markCount, series: report.seriesCount, colors: report.colorCount,
+        diagnostics: report.diagnostics,
+      } : {}),
+      report,
+      lint: validateSpec(rendered.spec).warnings.map(tidyError),
+      repairsApplied: prepared.patches,
+      repairDetails: prepared.repairs,
+      ...(quality ? {
+        effectiveSpec: rendered.spec, quality: rendered.quality,
+        authoring: authoringMetadata(rendered.spec),
+      } : {}),
+    };
     return {
       isError: false,
       content: [
-        json({
-          ok: report.ok,
-          rendered: true,
-          type,
-          pixelSize: { width: pxW, height: pxH },
-          summary: report.summary,
-          report,
-          lint: validation.warnings.map(tidyError),
-          repairsApplied: repairs,
-        }),
+        ...(includeImage ? [{ type: 'image' as const, data: rendered.png.toString('base64'), mimeType: 'image/png' }] : []),
+        json(payload),
       ],
+      structuredContent: payload,
     };
   } catch (e) {
+    const failed = e instanceof NodeRenderError ? e.result : undefined;
+    const payload = {
+      ok: false, rendered: false, stage: 'render', type,
+      message: e instanceof Error ? e.message : String(e),
+      summary: prepared.summary,
+      repairsApplied: prepared.patches,
+      repairDetails: prepared.repairs,
+      ...(quality ? {
+        effectiveSpec: failed?.spec ?? prepared.spec,
+        quality: failed?.quality ?? { ...prepared.quality, stopReason: 'render-failed' },
+      } : {}),
+    };
     return {
-      isError: true,
-      content: [
-        json({
-          ok: false,
-          rendered: false,
-          stage: 'render',
-          type,
-          message: e instanceof Error ? e.message : String(e),
-          summary: summarize(working as ChartSpec) || undefined,
-          repairsApplied: repairs,
-        }),
-      ],
+      isError: true, content: [json(payload)], structuredContent: payload,
     };
   }
 }
@@ -338,15 +290,11 @@ export function recommendChartHandler(args: RecommendChartArgs): ToolResult {
   } catch (e) {
     return parseErrorResult(e);
   }
-  return {
-    isError: false,
-    content: [
-      json({
-        ok: true,
-        recommendations: recommendChart(data, { intent: args.intent, maxResults: args.maxResults }),
-      }),
-    ],
-  };
+  const recommendations = recommendChart(data, {
+    intent: args.intent, maxResults: args.maxResults, targetSize: args.targetSize, detailed: true,
+  });
+  const payload = { ok: true, ...recommendations };
+  return { isError: false, content: [json(payload)], structuredContent: payload };
 }
 
 /**
@@ -354,15 +302,8 @@ export function recommendChartHandler(args: RecommendChartArgs): ToolResult {
  * minimal runnable starter spec.
  */
 export function listChartTypesHandler(): ToolResult {
-  return {
-    isError: false,
-    content: [
-      json({
-        ok: true,
-        chartTypes: listChartTypes(),
-      }),
-    ],
-  };
+  const payload = { ok: true, chartTypes: listChartTypes() };
+  return { isError: false, content: [json(payload)], structuredContent: payload };
 }
 
 /**
@@ -416,7 +357,8 @@ export function summarizeChartHandler(args: { spec: unknown }): ToolResult {
       ],
     };
   }
-  const summary = summarize(spec as ChartSpec);
+  const validSpec = spec as AnySpec;
+  const summary = validSpec.type === 'dashboard' ? undefined : summarize(validSpec);
   return {
     isError: false,
     content: [

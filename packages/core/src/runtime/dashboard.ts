@@ -18,8 +18,12 @@ import { render, type ChartInstance, type SelectionChangeListener } from './rend
 import { createInspector, type Inspector } from './inspect';
 import { validateSpec } from '../spec/validate';
 import { wireViews, isSlicerType } from './wire';
+import { aggregateDashboardReports, type RenderReport, type RenderDiagnostic, type DashboardRenderReport } from './report';
+import { LabelLedger, recordDomLabels, type LabelRole } from '../render/labelLedger';
 
 export interface RenderDashboardOptions {
+  /** Forward a dynamically scoped final-frame animation override to every child. */
+  synchronous?: boolean;
   /** Share a bus with charts/dashboards outside this one. */
   store?: SelectionStore;
   /**
@@ -44,6 +48,8 @@ export interface DashboardInstance {
   readonly store: SelectionStore;
   /** The mounted chart instances, in view order. */
   readonly views: ChartInstance[];
+  /** Aggregate current child diagnostics/evidence, with original view IDs and scoped patches. */
+  report(): DashboardRenderReport;
   getSelection(name?: string): SelectionValue | null | Record<string, SelectionValue | null>;
   setSelection(name: string, value: SelectionValue | null): void;
   clearSelection(name?: string): void;
@@ -128,6 +134,8 @@ export type DashboardCell = {
   w: number;
   h: number;
   baseCols: number;
+  /** Responsive hidden views do not reserve a grid footprint. */
+  hidden?: boolean;
 };
 type Cell = DashboardCell;
 export type { WiredView };
@@ -187,65 +195,125 @@ export function inheritInto(spec: ChartSpec, dash: DashboardSpec, tokens: ThemeT
 }
 
 function hasExplicitPlacement(view: DashboardView): boolean {
-  return view.x != null || view.y != null || view.w != null || view.h != null;
+  return view.x != null || view.y != null;
 }
 
-export function placeViews(views: WiredView[], cols: number, preset: DashboardLayout['preset']): Cell[] {
-  if (!preset || preset === 'auto') {
-    return views.map((view) => {
-      const span = defaultSpan(view.spec, cols);
-      return { el: undefined as unknown as HTMLElement, view, x: view.x, y: view.y, w: view.w ?? span.w, h: view.h ?? span.h, baseCols: cols };
-    });
-  }
+export interface DashboardPlacementOptions {
+  /** Effective responsive columns; defaults to the full-width `cols`. */
+  columns?: number;
+  /** Grid width for per-view responsive rules. Omit to resolve base placement. */
+  width?: number;
+}
 
-  const cells: Cell[] = [];
-  const cursor = { x: 1, y: 1, rowH: 0 };
-  const pack = (view: WiredView, forced?: { x?: number; y?: number; w?: number; h?: number }): Cell => {
+/** Resolve grid positions once for browser and headless, keeping spans distinct from coordinates. */
+export function placeViews(
+  views: readonly WiredView[], cols: number, preset: DashboardLayout['preset'],
+  options: DashboardPlacementOptions = {},
+): Cell[] {
+  const columns = Math.max(1, options.columns ?? cols);
+  // Narrow grids reflow in source order; caller coordinates return at full width.
+  const fullWidth = columns === cols;
+  const sideW = Math.min(3, cols);
+  const isSidebar = (view: WiredView) =>
+    isSlicerType(view.spec.type) || view.spec.type === 'table' || view.spec.type === 'matrix';
+  const cells: Cell[] = views.map((view) => {
     const span = defaultSpan(view.spec, cols);
-    const w = forced?.w ?? view.w ?? span.w;
-    const h = forced?.h ?? view.h ?? span.h;
-    if (forced?.x != null || forced?.y != null || view.x != null || view.y != null) {
-      return { el: undefined as unknown as HTMLElement, view, x: forced?.x ?? view.x, y: forced?.y ?? view.y, w, h, baseCols: cols };
+    const sidebarDefault = preset === 'sidebar' && !hasExplicitPlacement(view);
+    const baseW = view.w ?? (sidebarDefault ? isSidebar(view) ? sideW : Math.max(1, cols - sideW) : span.w);
+    const responsive = options.width === undefined ? undefined : matchingResponsive(view, options.width);
+    const w = responsive?.w ?? baseW;
+    return {
+      el: undefined as unknown as HTMLElement, view,
+      x: fullWidth ? view.x : undefined, y: fullWidth ? view.y : undefined,
+      w: clamp(fullWidth ? w : Math.round(w * columns / cols), 1, columns),
+      h: responsive?.h ?? view.h ?? span.h, baseCols: cols,
+      ...(responsive?.hidden ? { hidden: true } : {}),
+    };
+  });
+  type Slot = { x: number; y: number; w: number; h: number };
+  const occupied: Slot[] = [];
+  const overlaps = (a: Slot, b: Slot): boolean =>
+    a.x < b.x + b.w && b.x < a.x + a.w && a.y < b.y + b.h && b.y < a.y + a.h;
+  const reserve = (cell: Cell, x: number, y: number): void => {
+    if (![x, y, cell.w, cell.h, x + cell.w, y + cell.h].every(Number.isFinite)) {
+      throw new Error('Graphein: dashboard positions and spans must have finite grid bounds.');
     }
-    if (cursor.x + w - 1 > cols) {
-      cursor.x = 1;
-      cursor.y += Math.max(1, cursor.rowH);
-      cursor.rowH = 0;
-    }
-    const cell = { el: undefined as unknown as HTMLElement, view, x: cursor.x, y: cursor.y, w, h, baseCols: cols };
-    cursor.x += w;
-    cursor.rowH = Math.max(cursor.rowH, h);
-    return cell;
+    cell.x = x;
+    cell.y = y;
+    occupied.push({ x, y, w: cell.w, h: cell.h });
   };
-
-  const explicit = views.filter(hasExplicitPlacement);
-  const unplaced = views.filter((v) => !hasExplicitPlacement(v));
-  for (const view of explicit) cells.push(pack(view));
-
-  if (preset === 'kpi-first') {
-    const ordered = [...unplaced].sort((a, b) => (b.spec.type === 'kpi' ? 1 : 0) - (a.spec.type === 'kpi' ? 1 : 0));
-    for (const view of ordered) cells.push(pack(view));
-  } else {
-    const sidebar = unplaced.filter((v) => isSlicerType(v.spec.type) || v.spec.type === 'table' || v.spec.type === 'matrix');
-    const content = unplaced.filter((v) => !sidebar.includes(v));
-    const sideW = Math.min(3, cols);
-    let sideY = 1;
-    let contentY = 1;
-    for (const view of sidebar) {
-      const span = defaultSpan(view.spec, cols);
-      const h = view.h ?? span.h;
-      cells.push(pack(view, { x: 1, y: sideY, w: view.w ?? sideW, h }));
-      sideY += h;
+  const atColumn = (cell: Cell, x: number, startY = 1): number => {
+    let y = startY;
+    for (;;) {
+      const hits = occupied.filter((slot) => overlaps({ x, y, w: cell.w, h: cell.h }, slot));
+      if (!hits.length) return y;
+      y = hits.reduce((next, slot) => Math.max(next, slot.y + slot.h), y);
     }
-    for (const view of content) {
-      const span = defaultSpan(view.spec, cols);
-      const h = view.h ?? span.h;
-      cells.push(pack(view, { x: sideW + 1, y: contentY, w: view.w ?? Math.max(1, cols - sideW), h }));
-      contentY += h;
+  };
+  const visible = cells.filter((cell) => !cell.hidden);
+  // Reserve fixed cells first, including ones later in source order. Explicit
+  // overlaps remain caller intent; automatic cells must avoid those footprints.
+  for (const cell of visible) {
+    if (cell.x != null && cell.y != null) reserve(cell, cell.x, cell.y);
+  }
+  // Fixed rows are reserved before column-only views choose their free row.
+  for (const cell of visible) {
+    if (cell.y != null && cell.x == null) {
+      let x = 1;
+      for (;;) {
+        const hits = occupied.filter((slot) => overlaps({ x, y: cell.y!, w: cell.w, h: cell.h }, slot));
+        if (!hits.length) break;
+        x = hits.reduce((next, slot) => Math.max(next, slot.x + slot.w), x);
+      }
+      reserve(cell, x, cell.y);
     }
   }
+  for (const cell of visible) {
+    if (cell.x != null && cell.y == null) reserve(cell, cell.x, atColumn(cell, cell.x));
+  }
+  const automatic = visible.filter((cell) => cell.x == null && cell.y == null);
+  if (fullWidth && preset === 'sidebar') {
+    let sideY = 1;
+    for (const cell of automatic.filter((item) => isSidebar(item.view))) {
+      const y = atColumn(cell, 1, sideY);
+      reserve(cell, 1, y);
+      sideY = y + cell.h;
+    }
+    let contentY = 1;
+    for (const cell of automatic.filter((item) => !isSidebar(item.view))) {
+      const x = sideW < columns && cell.w <= columns - sideW ? sideW + 1 : 1;
+      const y = atColumn(cell, x, contentY);
+      reserve(cell, x, y);
+      contentY = y + cell.h;
+    }
+    return cells;
+  }
 
-  return cells.sort((a, b) => views.indexOf(a.view) - views.indexOf(b.view));
+  const ordered = fullWidth && preset === 'kpi-first'
+    ? [...automatic].sort((a, b) => Number(b.view.spec.type === 'kpi') - Number(a.view.spec.type === 'kpi'))
+    : automatic;
+  const cursor = { x: 1, y: 1 };
+  for (const cell of ordered) {
+    let x = cursor.x, y = cursor.y;
+    let fullRow = x === 1;
+    let nextRow = Infinity;
+    for (;;) {
+      if (x + cell.w - 1 > columns) {
+        y = fullRow && Number.isFinite(nextRow) ? Math.max(y + 1, nextRow) : y + 1;
+        x = 1;
+        fullRow = true;
+        nextRow = Infinity;
+      }
+      const hits = occupied.filter((slot) => overlaps({ x, y, w: cell.w, h: cell.h }, slot));
+      if (!hits.length) break;
+      for (const slot of hits) nextRow = Math.min(nextRow, slot.y + slot.h);
+      x = hits.reduce((next, slot) => Math.max(next, slot.x + slot.w), x + 1);
+    }
+    reserve(cell, x, y);
+    cursor.x = x + cell.w;
+    cursor.y = y;
+  }
+  return cells;
 }
 
 export function resolveDashboardSections(
@@ -293,6 +361,9 @@ export function renderDashboard(
 
   let currentSpec = spec;
   const instances: ChartInstance[] = [];
+  const mounted: Array<{ instance: ChartInstance; id: string; index: number; host: HTMLElement }> = [];
+  const mountErrors: Array<{ host: HTMLElement; diagnostic: RenderDiagnostic }> = [];
+  const chrome: Array<{ el: HTMLElement; role: LabelRole; path: string; background: string }> = [];
   const hostListeners = new Set<SelectionChangeListener>();
   let root: HTMLElement | undefined;
   let resizeObs: ResizeObserver | undefined;
@@ -301,6 +372,12 @@ export function renderDashboard(
   let dashboardInspector: Inspector | undefined;
   let destroyed = false;
   let sourceCells = new Map<string, HTMLElement>();
+  const visible = (element: HTMLElement): boolean => {
+    for (let el: HTMLElement | null = element; el && el !== root; el = el.parentElement) {
+      if (el.style.display === 'none' || el.style.visibility === 'hidden') return false;
+    }
+    return true;
+  };
 
   const syncSourceCell = (name: string, value: SelectionValue | null): void => {
     const cell = sourceCells.get(name);
@@ -381,6 +458,7 @@ export function renderDashboard(
           lineHeight: '1.15',
         } as Partial<CSSStyleDeclaration>);
         titles.appendChild(h);
+        chrome.push({ el: h, role: 'title', path: '/title', background: currentSpec.background ?? tokens.color.background });
       }
       if (currentSpec.subtitle) {
         const sub = document.createElement('div');
@@ -390,6 +468,7 @@ export function renderDashboard(
           color: tokens.color.textMuted,
         } as Partial<CSSStyleDeclaration>);
         titles.appendChild(sub);
+        chrome.push({ el: sub, role: 'subtitle', path: '/subtitle', background: currentSpec.background ?? tokens.color.background });
       }
       header.appendChild(titles);
       root.appendChild(header);
@@ -408,10 +487,21 @@ export function renderDashboard(
 
     const mount = (host: HTMLElement, view: WiredView): void => {
       const finalSpec = inheritInto(view.spec, currentSpec, tokens, !!(view.title || view.subtitle));
+      const index = currentSpec.views.findIndex((v) => v.id === view.id);
       try {
-        instances.push(render(host, finalSpec, { store, frame: view.frame ?? true, inspect: options?.inspect }));
+        const instance = render(host, finalSpec, {
+          store, frame: view.frame ?? true, inspect: options?.inspect,
+          get synchronous() { return options?.synchronous; },
+        });
+        instances.push(instance);
+        mounted.push({ instance, id: view.id, index, host });
       } catch (err) {
         host.textContent = String(err);
+        mountErrors.push({ host, diagnostic: {
+          code: 'view-render-error', severity: 'error', viewId: view.id, path: `/views/${index}`,
+          message: `View "${view.id}" failed to render: ${String(err)}`,
+          details: { viewId: view.id, viewType: view.spec.type },
+        } });
       }
     };
 
@@ -477,6 +567,8 @@ export function renderDashboard(
             letterSpacing: '-0.01em',
           } as Partial<CSSStyleDeclaration>);
           header.appendChild(title);
+          chrome.push({ el: title, role: 'title', path: `/views/${currentSpec.views.findIndex((v) => v.id === view.id)}/title`,
+            background: view.background ?? tokens.color.surface });
         }
         if (view.subtitle) {
           const subtitle = document.createElement('div');
@@ -486,6 +578,8 @@ export function renderDashboard(
             color: tokens.color.textMuted,
           } as Partial<CSSStyleDeclaration>);
           header.appendChild(subtitle);
+          chrome.push({ el: subtitle, role: 'subtitle', path: `/views/${currentSpec.views.findIndex((v) => v.id === view.id)}/subtitle`,
+            background: view.background ?? tokens.color.surface });
         }
         cell.appendChild(header);
       }
@@ -601,12 +695,16 @@ export function renderDashboard(
             textTransform: 'uppercase',
           } as Partial<CSSStyleDeclaration>);
           titles.appendChild(title);
+          chrome.push({ el: title, role: 'title', path: `/layout/sections/${layout.sections?.indexOf(plan.section)}/title`,
+            background: plan.section.background ?? currentSpec.background ?? tokens.color.background });
         }
         if (plan.section?.subtitle) {
           const subtitle = document.createElement('span');
           subtitle.textContent = plan.section.subtitle;
           Object.assign(subtitle.style, { color: tokens.color.textMuted, fontSize: `${tokens.font.size.small}px` } as Partial<CSSStyleDeclaration>);
           titles.appendChild(subtitle);
+          chrome.push({ el: subtitle, role: 'subtitle', path: `/layout/sections/${layout.sections?.indexOf(plan.section)}/subtitle`,
+            background: plan.section.background ?? currentSpec.background ?? tokens.color.background });
         }
         if (!plan.section?.title && !plan.section?.subtitle) {
           const spacer = document.createElement('span');
@@ -676,17 +774,16 @@ export function renderDashboard(
         const gridWidth = Math.round(group.grid.getBoundingClientRect().width || width);
         const effCols = effectiveCols(gridWidth, group.baseCols);
         group.grid.style.gridTemplateColumns = `repeat(${effCols}, minmax(0, 1fr))`;
-        const fullWidth = effCols === group.baseCols;
+        const placements = placeViews(group.cells.map((cell) => cell.view), group.baseCols, layout.preset, {
+          columns: effCols, width: gridWidth,
+        });
+        const byView = new Map(placements.map((cell) => [cell.view.id, cell]));
         for (const c of group.cells) {
-          const resp = matchingResponsive(c.view, gridWidth);
-          c.el.style.display = resp?.hidden ? 'none' : (c.el.dataset.cardDisplay ?? '');
-          if (resp?.hidden) continue;
-          const w = resp?.w ?? c.w;
-          const h = resp?.h ?? c.h;
-          const scaledW = clamp(Math.round((w * effCols) / group.baseCols), 1, effCols);
-          c.el.style.gridColumn =
-            fullWidth && c.x != null ? `${c.x} / span ${Math.min(w, group.baseCols)}` : `span ${scaledW}`;
-          c.el.style.gridRow = fullWidth && c.y != null ? `${c.y} / span ${h}` : `span ${h}`;
+          const placed = byView.get(c.view.id)!;
+          c.el.style.display = placed.hidden ? 'none' : (c.el.dataset.cardDisplay ?? '');
+          if (placed.hidden) continue;
+          c.el.style.gridColumn = `${placed.x} / span ${placed.w}`;
+          c.el.style.gridRow = `${placed.y} / span ${placed.h}`;
         }
       }
     };
@@ -762,6 +859,9 @@ export function renderDashboard(
     }
     for (const inst of instances) inst.destroy();
     instances.length = 0;
+    mounted.length = 0;
+    mountErrors.length = 0;
+    chrome.length = 0;
     if (root && root.parentNode) root.parentNode.removeChild(root);
     root = undefined;
     sourceCells = new Map();
@@ -780,6 +880,57 @@ export function renderDashboard(
     },
     store,
     views: instances,
+    report(): DashboardRenderReport {
+      const rect = root?.getBoundingClientRect();
+      const size = {
+        width: rect?.width || currentSpec.dimensions?.width || container.clientWidth || 640,
+        height: rect?.height || currentSpec.dimensions?.height || container.clientHeight || 400,
+      };
+      const ledger = new LabelLedger();
+      let measured = true;
+      for (const item of chrome) {
+        if (!visible(item.el)) continue;
+        if (!recordDomLabels(ledger, item.el, { x: rect?.left ?? 0, y: rect?.top ?? 0 },
+          item.background, item.role, item.path)) measured = false;
+      }
+      const diagnostics = mountErrors.filter((e) => visible(e.host)).map((e) => e.diagnostic);
+      const reports: NonNullable<RenderReport['views']> = [];
+      for (const mountedView of mounted) {
+        if (!visible(mountedView.host)) continue;
+        let report = mountedView.instance.report();
+        if (rect && rect.width > 0 && rect.height > 0) {
+          const viewport = mountedView.instance.surface.root.getBoundingClientRect();
+          const card = mountedView.host.closest(`.${DASHBOARD_CELL_CLASS}`)?.getBoundingClientRect();
+          const availableW = card ? Math.max(0, Math.min(viewport.right, card.right) - Math.max(viewport.left, card.left)) : viewport.width;
+          const availableH = card ? Math.max(0, Math.min(viewport.bottom, card.bottom) - Math.max(viewport.top, card.top)) : viewport.height;
+          const collapsed = availableW <= 1 || availableH <= 1;
+          if (collapsed || availableW + 1 < report.size.width || availableH + 1 < report.size.height) {
+            diagnostics.push({
+              code: collapsed ? 'empty-view' : 'view-clipped',
+              severity: collapsed ? 'error' : 'warning',
+              viewId: mountedView.id, path: `/views/${mountedView.index}`,
+              message: `View "${mountedView.id}" has only ${roundPx(availableW)}×${roundPx(availableH)}px of visible card content for its ${report.size.width}×${report.size.height}px render.`,
+              details: { viewId: mountedView.id, visibleWidth: availableW, visibleHeight: availableH },
+            });
+            if (report.evidence) {
+              const evidence = report.evidence;
+              report = { ...report, evidence: { ...evidence,
+                marks: collapsed ? { ...evidence.marks, visible: 0,
+                  byKind: Object.fromEntries(Object.entries(evidence.marks.byKind).map(([kind, count]) => [kind, { ...count, visible: 0 }])) } : evidence.marks,
+                coverage: { ...evidence.coverage, geometry: 'partial', marks: collapsed ? evidence.coverage.marks : 'partial' },
+              } };
+            }
+          }
+        }
+        reports.push({ id: mountedView.id, index: mountedView.index, report });
+      }
+      return aggregateDashboardReports({
+        spec: currentSpec, size,
+        views: reports,
+        labels: ledger.records, chromeMeasured: measured,
+        diagnostics,
+      });
+    },
     getSelection(name?: string) {
       return name === undefined ? store.all() : store.get(name);
     },
@@ -812,4 +963,8 @@ export function renderDashboard(
       teardown();
     },
   };
+}
+
+function roundPx(value: number): number {
+  return Math.round(value * 100) / 100;
 }

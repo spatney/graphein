@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest';
-import type { ChartSpec } from 'graphein';
+import type { ChartSpec, DashboardSpec } from 'graphein';
 import { renderChart, renderToPNG } from './index';
 
 const PNG_SIGNATURE = [0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a];
@@ -216,16 +216,21 @@ describe('@graphein/node — renderToPNG', () => {
 });
 
 describe('@graphein/node — font registration', () => {
-  it('ignores an unreadable font path and still renders', () => {
+  it('reports an unreadable font path and still renders', () => {
     // registerFromPath throws on a missing file; the result is non-fatal (napi
     // falls back to a system sans), so the render must still succeed.
-    const { png, report } = renderChart(SPECS.bar, {
+    const { png, report, fontRegistrations } = renderChart(SPECS.bar, {
       width: 400,
       height: 300,
-      fonts: [{ path: '/definitely/not/a/real/font.ttf', family: 'Nope' }],
+      fonts: [{ path: 'C:\\missing-graphein-test-font.ttf', family: 'Nope' }],
     });
     expect(isPng(png)).toBe(true);
     expect(report.markCount).toBeGreaterThan(0);
+    expect(report.ok).toBe(false);
+    expect(report.diagnostics).toContainEqual(expect.objectContaining({
+      code: 'font-fallback', severity: 'warning', details: expect.objectContaining({ family: 'Nope' }),
+    }));
+    expect(fontRegistrations).toEqual([expect.objectContaining({ family: 'Nope', registered: false })]);
   });
 });
 
@@ -243,11 +248,11 @@ describe('@graphein/node — formerly DOM-only kinds', () => {
     } as ChartSpec;
     expect(renderToPNG(table).length).toBeGreaterThan(2000);
 
-    const dash = {
+    const dash: DashboardSpec = {
       type: 'dashboard',
       data: [{ region: 'East', v: 1 }, { region: 'West', v: 2 }],
       views: [{ id: 'k', spec: { type: 'kpi', value: { field: 'v', aggregate: 'sum' } } }],
-    } as unknown as ChartSpec;
+    };
     const d = renderChart(dash, { width: 600, height: 300 });
     expect(d.report.type).toBe('dashboard');
     expect(d.png.length).toBeGreaterThan(2000);

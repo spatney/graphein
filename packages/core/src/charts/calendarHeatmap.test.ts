@@ -69,6 +69,15 @@ describe('buildCalendarGrid', () => {
     expect(grid.byIsoDate.get('2024-06-09')).toMatchObject({ week: 1, weekday: 0, present: true, value: 3 });
     expect(grid.byIsoDate.get('2024-06-02')).toMatchObject({ week: 0, weekday: 0, present: false });
   });
+
+  it('rejects invalid Date objects and nonfinite values without inventing calendar cells', () => {
+    const grid = buildCalendarGrid([
+      { isoDate: 'invalid', date: new Date(NaN), value: 1 },
+      { isoDate: '2024-01-01', date: new Date(2024, 0, 1), value: Infinity },
+    ]);
+    expect(grid.weeks).toBe(0);
+    expect(grid.cells).toEqual([]);
+  });
 });
 
 function fakeContext(): { ctx: CanvasRenderingContext2D; calls: () => number; alphas: number[] } {

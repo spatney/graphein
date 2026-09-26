@@ -19,7 +19,12 @@
  */
 
 import { createCanvas, GlobalFonts } from '@napi-rs/canvas';
-import { renderToContext, setMeasureContext, type ChartSpec, type RenderReport } from 'graphein';
+import {
+  draft, renderDashboardToContext, renderToContext, setMeasureContext,
+  type AnySpec, type ChartSpec, type DashboardSpec, type DraftResult,
+  type AnyRenderReport, type DashboardRenderReport, type QualityOptions, type QualityResult, type RenderReport,
+  type ValidationError,
+} from 'graphein';
 
 /** A font file to register before rendering, improving text fidelity. */
 export interface FontFace {
@@ -45,10 +50,20 @@ export interface RenderImageOptions {
   dpr?: number;
   /** Extra fonts to register before rendering. */
   fonts?: FontFace[];
+  /** Opt in to core's presentation-default loop (at most three whole-visual render attempts). */
+  quality?: boolean | QualityOptions;
+}
+
+/** Registration evidence for a caller-supplied font; failure is non-fatal. */
+export interface FontRegistration {
+  path: string;
+  family: string;
+  registered: boolean;
+  message?: string;
 }
 
 /** The result of a headless render: the PNG bytes plus the render report. */
-export interface NodeRenderResult {
+export interface NodeRenderResult<R extends AnyRenderReport = RenderReport> {
   /** PNG-encoded image bytes. */
   png: Buffer;
   /**
@@ -56,26 +71,62 @@ export interface NodeRenderResult {
    * browser — `ok`, mark/series/color counts, and any clipping / overlap /
    * contrast warnings. Lets an agent critique the chart with no vision model.
    */
-  report: RenderReport;
+  report: R;
   /** Pixel width of the PNG (`width * dpr`, rounded). */
   width: number;
   /** Pixel height of the PNG (`height * dpr`, rounded). */
   height: number;
+  /** Effective spec corresponding to the final PNG and report. Input data is never transformed by quality mode. */
+  spec: AnySpec;
+  /** Core quality-loop evidence, present only when opted in. */
+  quality?: QualityResult;
+  /** Validation advisories retained when quality mode validates the spec; absent on the direct default path. */
+  warnings?: ValidationError[];
+  /** Outcome of each explicitly requested font registration. */
+  fontRegistrations: FontRegistration[];
+}
+
+/** Opt-in validation/rendering failed, so no potentially mismatched PNG was encoded. */
+export class NodeRenderError extends Error {
+  constructor(readonly result: DraftResult) {
+    super((result.renderError ?? result.errors.map((e) => `${e.path}: ${e.message}`).join('; ')) ||
+      'Graphein: no final render report is available.');
+    this.name = 'NodeRenderError';
+  }
 }
 
 const DEFAULT_WIDTH = 800;
 const DEFAULT_HEIGHT = 500;
 const DEFAULT_DPR = 2;
 
-function registerFonts(fonts: FontFace[] | undefined): void {
-  if (!fonts) return;
-  for (const f of fonts) {
+function registerFonts(fonts: FontFace[] | undefined): FontRegistration[] {
+  return (fonts ?? []).map((f) => {
     try {
-      GlobalFonts.registerFromPath(f.path, f.family);
-    } catch {
-      // An unreadable font path is non-fatal — napi falls back to a system sans.
+      const registered = !!GlobalFonts.registerFromPath(f.path, f.family);
+      return { ...f, registered, ...(registered ? {} : { message: 'Font registration returned no font.' }) };
+    } catch (error) {
+      return { ...f, registered: false, message: error instanceof Error ? error.message : String(error) };
     }
-  }
+  });
+}
+
+function withFontFindings<R extends AnyRenderReport>(report: R, fonts: FontRegistration[]): R {
+  const failed = fonts.filter((f) => !f.registered);
+  if (!failed.length) return report;
+  return {
+    ...report,
+    ok: false,
+    diagnostics: [
+      ...report.diagnostics.filter((d) => d.severity === 'error'),
+      ...failed.map((f) => ({
+        code: 'font-fallback', severity: 'warning' as const,
+        message: `Could not register "${f.family}"; text may use an available fallback font.`,
+        details: { family: f.family, path: f.path, reason: f.message },
+        hint: 'Supply a readable font file and register it under the family used by the theme.',
+      })),
+      ...report.diagnostics.filter((d) => d.severity !== 'error'),
+    ],
+  };
 }
 
 /**
@@ -85,12 +136,15 @@ function registerFonts(fonts: FontFace[] | undefined): void {
  * sankey, choropleth, combo, histogram, funnel, and the formerly DOM-only kpi,
  * table, matrix, slicers and dashboard (painted as a static canvas snapshot).
  */
-export function renderChart(spec: ChartSpec, options: RenderImageOptions = {}): NodeRenderResult {
+export function renderChart(spec: DashboardSpec, options?: RenderImageOptions): NodeRenderResult<DashboardRenderReport>;
+export function renderChart(spec: ChartSpec, options?: RenderImageOptions): NodeRenderResult;
+export function renderChart(spec: AnySpec, options?: RenderImageOptions): NodeRenderResult<AnyRenderReport>;
+export function renderChart(spec: AnySpec, options: RenderImageOptions = {}): NodeRenderResult<AnyRenderReport> {
   const width = options.width ?? DEFAULT_WIDTH;
   const height = options.height ?? DEFAULT_HEIGHT;
   const dpr = options.dpr ?? DEFAULT_DPR;
 
-  registerFonts(options.fonts);
+  const fontRegistrations = registerFonts(options.fonts);
 
   const pxW = Math.max(1, Math.round(width * dpr));
   const pxH = Math.max(1, Math.round(height * dpr));
@@ -109,33 +163,62 @@ export function renderChart(spec: ChartSpec, options: RenderImageOptions = {}): 
   interactionCtx.scale(dpr, dpr);
 
   setMeasureContext(measureCtx as unknown as CanvasRenderingContext2D);
-  let report: RenderReport;
+  let report: AnyRenderReport;
+  let effectiveSpec = spec;
+  let quality: QualityResult | undefined;
+  let warnings: ValidationError[] | undefined;
   try {
-    report = renderToContext(
-      {
-        marks: ctx as unknown as CanvasRenderingContext2D,
-        interaction: interactionCtx as unknown as CanvasRenderingContext2D,
-        width,
-        height,
-      },
-      spec,
-    );
+    const target = {
+      marks: ctx as unknown as CanvasRenderingContext2D,
+      interaction: interactionCtx as unknown as CanvasRenderingContext2D,
+      width,
+      height,
+    };
+    if (options.quality) {
+      const selected = draft(spec, { target, repair: false, quality: options.quality });
+      if (!selected.report) throw new NodeRenderError(selected);
+      report = selected.report;
+      effectiveSpec = selected.spec as AnySpec;
+      quality = selected.quality;
+      warnings = selected.warnings;
+    } else {
+      report = spec.type === 'dashboard'
+        ? renderDashboardToContext(target, spec)
+        : renderToContext(target, spec);
+    }
   } finally {
     setMeasureContext(null);
   }
 
-  return { png: canvas.toBuffer('image/png'), report, width: pxW, height: pxH };
+  if (quality) {
+    for (const iteration of quality.iterations) {
+      if (iteration.report) iteration.report = withFontFindings(iteration.report, fontRegistrations);
+    }
+    report = quality.iterations.find((i) => i.pass === quality.selectedPass)?.report ?? report;
+    if (!report.ok && quality.stopReason === 'satisfied') quality.stopReason = 'no-actions';
+  } else {
+    report = withFontFindings(report, fontRegistrations);
+  }
+  return {
+    png: canvas.toBuffer('image/png'), report, spec: effectiveSpec, quality,
+    ...(warnings ? { warnings } : {}),
+    fontRegistrations, width: pxW, height: pxH,
+  };
 }
 
 /**
  * Convenience wrapper around {@link renderChart} that returns only the PNG bytes.
  */
-export function renderToPNG(spec: ChartSpec, options?: RenderImageOptions): Buffer {
+export function renderToPNG(spec: AnySpec, options?: RenderImageOptions): Buffer {
   return renderChart(spec, options).png;
 }
 
 /** Re-exported so callers can register fonts globally without a second dep. */
 export { GlobalFonts };
-export type { ChartSpec, RenderReport } from 'graphein';
+export type {
+  AnySpec, ChartSpec, DashboardSpec, QualityOptions, QualityResult,
+  AnyRenderReport, DashboardRenderReport, RenderReport,
+  ValidationError,
+} from 'graphein';
 
 export const VERSION = '0.7.0';

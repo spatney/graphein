@@ -15,19 +15,29 @@
 
 import type { ChartSpec, ChartType } from '../spec/types';
 import { listChartTypes, starterSpec } from '../spec/templates';
-import { validateSpec } from '../spec/validate';
 import type { Datum, Size } from '../types';
+import {
+  mutationApplicability,
+  stressExpectation,
+  STRESS_MUTATION_IDS,
+  STRESS_VARIANT_IDS,
+  STRESS_VARIANT_MUTATIONS,
+  typeCoverage,
+  type StressExpectation,
+  type StressMutationId,
+  type StressVariantId,
+} from './stress.coverage';
 
 /** One named transformation of a starter spec into a harder case. */
 export interface StressMutator {
-  id: string;
+  id: StressMutationId;
   /** Returns null when the mutation doesn't apply to this spec's shape. */
   apply(spec: ChartSpec): ChartSpec | null;
 }
 
 /** One named configuration-path permutation for a stress spec. */
 export interface StressVariant {
-  id: string;
+  id: StressVariantId;
   /** Returns null when the variant does not apply to this chart type/data shape. */
   apply(spec: ChartSpec): ChartSpec | null;
 }
@@ -60,11 +70,103 @@ function mapCells(rows: Datum[], fn: (value: unknown, key: string, index: number
   });
 }
 
-const mapNumbers = (rows: Datum[], fn: (n: number, i: number) => number): Datum[] =>
-  mapCells(rows, (v, _k, i) => (typeof v === 'number' ? fn(v, i) : v));
+function measures(spec: ChartSpec, fn: (value: number, i: number) => unknown): ChartSpec {
+  const fields = typeCoverage(spec.type).numeric;
+  return withRows(spec, mapCells(rowsOf(spec) ?? [], (value, key, i) => fields.includes(key) ? fn(Number(value), i) : value));
+}
 
-const mapStrings = (rows: Datum[], fn: (s: string, i: number) => string): Datum[] =>
-  mapCells(rows, (v, _k, i) => (typeof v === 'string' ? fn(v, i) : v));
+function labels(spec: ChartSpec, fn: (value: string) => string): ChartSpec {
+  const fields = typeCoverage(spec.type).nominal;
+  const out = {
+    ...withRows(spec, mapCells(rowsOf(spec) ?? [], (value, key) => fields.includes(key) ? fn(String(value)) : value)),
+    title: fn(typeof spec.title === 'string' ? spec.title : spec.title?.text ?? spec.type),
+  } as ChartSpec;
+  if (out.type === 'choropleth') {
+    const featureId = out.featureId ?? 'id';
+    out.geo = {
+      ...out.geo,
+      features: out.geo.features.map((feature) => ({
+        ...feature,
+        properties: { ...feature.properties, [featureId]: fn(String(feature.properties?.[featureId])) },
+      })),
+    };
+  }
+  return out;
+}
+
+/** Deterministic distributions with type-specific keys, preserving topology and date validity. */
+function repeatedRows(spec: ChartSpec, count: number): ChartSpec {
+  const source = rowsOf(spec)!;
+  const profile = typeCoverage(spec.type);
+  const data = Array.from({ length: count }, (_, i) => {
+    const row = { ...source[i % source.length] } as Record<string, unknown>;
+    for (const field of profile.numeric) {
+      const base = Number(row[field]);
+      row[field] = Math.abs(base) * (0.65 + ((i * 17) % 37) / 40);
+    }
+    for (const [index, field] of profile.nominal.entries()) {
+      if ((spec.type === 'slope' && field === 'period') || (spec.type === 'dumbbell' && field === 'group')) continue;
+      if (spec.type === 'heatmap') row[field] = `${index ? 'Hour' : 'Day'} ${index ? i % 25 : Math.floor(i / 25)}`;
+      else if (spec.type === 'matrix') row[field] = `${index ? 'Segment' : 'Region'} ${index ? i % 8 : Math.floor(i / 8)}`;
+      else if (profile.kind === 'pair') row[field] = `Group ${Math.floor(i / 2)}`;
+      else if (spec.type === 'sankey') row[field] = `${row[field]} ${Math.floor(i / source.length)}`;
+      else row[field] = `${row[field]} ${i}`;
+    }
+    for (const field of profile.temporal) {
+      const calendarDates = spec.type === 'calendarHeatmap' || spec.type === 'dateRange';
+      const iso = new Date(Date.UTC(2024, 0, 1) + i * (calendarDates ? 86_400_000 : 3_600_000)).toISOString();
+      row[field] = calendarDates ? iso.slice(0, 10) : iso;
+    }
+    if (spec.type === 'scatter') {
+      row.price = i % 240 + Math.sin(i * 0.17);
+      row.demand = 40 + (i % 120) * 0.4 + Math.cos(i * 0.13) * 15;
+    }
+    if (spec.type === 'histogram') row.value = 10 + Math.log1p((i * 13) % 997) * 8;
+    return row as Datum;
+  });
+  return withRows(spec, data);
+}
+
+function ordinarySpec(spec: ChartSpec): ChartSpec {
+  if (spec.type === 'line' || spec.type === 'area') {
+    const field = typeCoverage(spec.type).numeric[0];
+    return withRows(spec, Array.from({ length: 12 }, (_, i) => ({
+      month: `2024-${String(i + 1).padStart(2, '0')}`,
+      [field]: 120 + i * 8 + Math.round(Math.sin(i) * 12),
+    })));
+  }
+  if (spec.type === 'bar') return withRows(spec, ['North', 'South', 'West', 'East', 'Central', 'International'].map((region, i) => ({ region, sales: [120, 95, 140, 160, 83, 112][i] })));
+  if (spec.type === 'combo') return withRows(spec, ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun'].map((month, i) => ({ month, revenue: 120 + i * 12, margin: 0.25 + i * 0.01 })));
+  if (spec.type === 'pie') return withRows(spec, ['Direct', 'Partner', 'Search', 'Social', 'Email'].map((channel, i) => ({ channel, share: [45, 25, 18, 8, 4][i] })));
+  if (spec.type === 'heatmap') return withRows(spec, ['Mon', 'Tue', 'Wed', 'Thu', 'Fri'].flatMap((day, d) =>
+    ['09:00', '12:00', '15:00', '18:00'].map((hour, h) => ({ day, hour, activity: 8 + d * 3 + h * 2 }))));
+  if (spec.type === 'funnel') return withRows(spec, ['Visitors', 'Trials', 'Activated', 'Subscribed', 'Retained'].map((stage, i) => ({ stage, users: [1000, 600, 350, 210, 150][i] })));
+  if (spec.type === 'treemap') return withRows(spec, ['Cloud', 'Devices', 'Support', 'Services', 'Licensing', 'Training', 'Partners', 'Other'].map((category, i) => ({ category, value: [55, 30, 21, 18, 13, 10, 5, 3][i] })));
+  if (spec.type === 'calendarHeatmap') return withRows(spec, Array.from({ length: 12 }, (_, i) => ({ date: `2024-${String(i + 1).padStart(2, '0')}-15`, value: 3 + (i * 7) % 11 })));
+  if (spec.type === 'waterfall') return withRows(spec, [
+    { stage: 'Opening', change: 120 }, { stage: 'New sales', change: 54 },
+    { stage: 'Expansion', change: 32 }, { stage: 'Churn', change: -18 },
+    { stage: 'Refunds', change: -9 }, { stage: 'Operating cost', change: -26 },
+  ]);
+  if (spec.type === 'matrix') return withRows(spec, ['North', 'South'].flatMap((region, r) =>
+    ['Consumer', 'Business', 'Enterprise'].map((segment, s) => ({ region, segment, sales: 90 + r * 25 + s * 18 }))));
+  if (spec.type === 'box') {
+    const source = rowsOf(spec)!;
+    return withRows(spec, (repeatedRows(spec, 12).data as Datum[]).map((row, i) => ({ ...row, tier: source[i % source.length].tier })));
+  }
+  if (spec.type === 'choropleth') return measures(spec, (value, i) => value + i * 5);
+  if (typeCoverage(spec.type).kind === 'value') return measures(spec, (value, i) => value * (i ? 1.08 : 0.92));
+  return repeatedRows(spec, spec.type === 'sankey' ? 6 : typeCoverage(spec.type).kind === 'pair' ? 8 : 12);
+}
+
+function missingValues(spec: ChartSpec, value: unknown): ChartSpec {
+  const profile = typeCoverage(spec.type);
+  const fields = profile.numeric.length ? profile.numeric : [...profile.nominal, ...profile.temporal];
+  const rows = rowsOf(spec)!;
+  return withRows(spec, rows.map((row, i) => i === rows.length - 1
+    ? Object.fromEntries(Object.entries(row).map(([key, cell]) => [key, fields.includes(key) ? value : cell]))
+    : { ...row }));
+}
 
 function yFieldOf(spec: ChartSpec): string | null {
   const field = (spec as { encoding?: { y?: { field?: unknown } } }).encoding?.y?.field;
@@ -74,14 +176,6 @@ function yFieldOf(spec: ChartSpec): string | null {
 function xFieldOf(spec: ChartSpec): string | null {
   const field = (spec as { encoding?: { x?: { field?: unknown } } }).encoding?.x?.field;
   return typeof field === 'string' ? field : null;
-}
-
-function positiveRows(spec: ChartSpec, field: string): boolean {
-  const rows = rowsOf(spec);
-  return !!rows?.length && rows.every((row) => {
-    const value = (row as Record<string, unknown>)[field];
-    return typeof value === 'number' && Number.isFinite(value) && value > 0;
-  });
 }
 
 function compactCartesianRows(spec: ChartSpec): boolean {
@@ -180,7 +274,7 @@ function withPointAnnotation(spec: ChartSpec): ChartSpec | null {
 function withLogY(spec: ChartSpec): ChartSpec | null {
   if (spec.type !== 'line' && spec.type !== 'area' && spec.type !== 'bar' && spec.type !== 'scatter') return null;
   const yField = yFieldOf(spec);
-  if (!yField || !compactCartesianRows(spec) || !positiveRows(spec, yField)) return null;
+  if (!yField || !compactCartesianRows(spec)) return null;
   return {
     ...spec,
     encoding: {
@@ -190,45 +284,24 @@ function withLogY(spec: ChartSpec): ChartSpec | null {
   } as ChartSpec;
 }
 
-function validVariant(spec: ChartSpec | null): ChartSpec | null {
-  if (!spec) return null;
-  return validateSpec(spec).errors.length === 0 ? spec : null;
-}
-
 /**
  * The permutation set. Each is a distinct way real data breaks a chart, not a
  * random fuzz — a failure here names the exact condition that broke.
  */
 export const STRESS_MUTATORS: StressMutator[] = [
   { id: 'baseline', apply: (s) => s },
+  { id: 'ordinary', apply: ordinarySpec },
   {
     id: 'long-labels',
-    apply: (s) => {
-      const rows = rowsOf(s);
-      return rows ? withRows(s, mapStrings(rows, (v) => `${LONG_LABEL} ${v}`)) : null;
-    },
+    apply: (s) => labels(s, (v) => `${LONG_LABEL} ${v}`),
   },
   {
     id: 'unicode-labels',
-    apply: (s) => {
-      const rows = rowsOf(s);
-      return rows ? withRows(s, mapStrings(rows, (v) => `${CJK_LABEL}${v}`)) : null;
-    },
+    apply: (s) => labels(s, (v) => `${CJK_LABEL}e\u0301 👩🏽‍💻 ${v}`),
   },
   {
     id: 'many-categories',
-    apply: (s) => {
-      const rows = rowsOf(s);
-      if (!rows) return null;
-      // Repeat the shape with distinct string keys so joins/graphs stay valid.
-      const out: Datum[] = [];
-      for (let rep = 0; rep < Math.ceil(44 / rows.length); rep += 1) {
-        for (const row of rows) {
-          out.push(mapStrings([row], (v) => `${v}-${rep}`)[0]);
-        }
-      }
-      return withRows(s, out);
-    },
+    apply: (s) => repeatedRows(s, 44),
   },
   {
     id: 'single-row',
@@ -238,41 +311,53 @@ export const STRESS_MUTATORS: StressMutator[] = [
     },
   },
   { id: 'empty-data', apply: (s) => (rowsOf(s) ? withRows(s, []) : null) },
+  { id: 'all-equal', apply: (s) => measures(s, () => 42) },
+  { id: 'zero', apply: (s) => measures(s, () => 0) },
+  { id: 'negatives', apply: (s) => measures(s, (n) => -Math.abs(n)) },
+  { id: 'mixed-sign', apply: (s) => measures(s, (n, i) => i % 2 === 0 ? n : -n) },
+  { id: 'huge-numbers', apply: (s) => measures(s, (n) => n * 1.23456789e9) },
+  { id: 'tiny-numbers', apply: (s) => measures(s, (n) => n * 1e-7) },
+  { id: 'null-values', apply: (s) => missingValues(s, null) },
+  { id: 'blank-values', apply: (s) => missingValues(s, ' ') },
   {
-    id: 'all-equal',
+    id: 'heterogeneous-rows',
+    apply: (s) => withRows(s, [{ note: 'A heterogeneous first row carries no encoded fields.' }, ...rowsOf(s)!]),
+  },
+  { id: 'partially-invalid', apply: (s) => missingValues(s, 'not-a-number') },
+  { id: 'non-finite-strings', apply: (s) => missingValues(s, '1e309') },
+  { id: 'all-unusable', apply: (s) => measures(s, () => 'not-a-number') },
+  { id: 'numeric-strings', apply: (s) => measures(s, (n) => String(n)) },
+  { id: 'skew', apply: (s) => measures(s, (n, i) => i === 0 ? Math.abs(n) * 100 : Math.abs(n) / 100) },
+  { id: 'outlier', apply: (s) => measures(s, (n, i) => i === 0 ? Math.abs(n) * 1000 : n) },
+  {
+    id: 'duplicate-keys',
+    apply: (s) => withRows(s, [...rowsOf(s)!, { ...rowsOf(s)![0] }]),
+  },
+  {
+    id: 'sparse',
     apply: (s) => {
-      const rows = rowsOf(s);
-      return rows ? withRows(s, mapNumbers(rows, () => 42)) : null;
+      const base = s.type === 'line' || s.type === 'area' ? repeatedRows(s, 12) : s;
+      return withRows(base, rowsOf(base)!.filter((_row, i) => i !== 1 && i !== 4 && i !== 5));
+    },
+  },
+  { id: 'dense-1k', apply: (s) => repeatedRows(s, 1000) },
+  { id: 'dense-10k', apply: (s) => repeatedRows(s, 10000) },
+  { id: 'dense-100k', apply: (s) => repeatedRows(s, 100000) },
+  {
+    id: 'time-boundaries',
+    apply: (s) => {
+      const dates = ['2024-02-28', '2024-02-29', '2024-03-10T01:30:00-08:00', '2024-03-10T03:30:00-07:00', '2024-11-03T01:30:00-07:00', '2024-11-03T01:30:00-08:00', '2024-12-31'];
+      const rows = repeatedRows(s, dates.length).data as Datum[];
+      return withRows(s, rows.map((row, i) => ({ ...row, ...Object.fromEntries(typeCoverage(s.type).temporal.map((field) => [field, dates[i]])) })));
     },
   },
   {
-    id: 'negatives',
-    apply: (s) => {
-      const rows = rowsOf(s);
-      return rows ? withRows(s, mapNumbers(rows, (n) => -Math.abs(n))) : null;
-    },
+    id: 'invalid-dates',
+    apply: (s) => withRows(s, rowsOf(s)!.map((row, i) => i === 1
+      ? { ...row, ...Object.fromEntries(typeCoverage(s.type).temporal.map((field) => [field, 'not-a-date'])) }
+      : row)),
   },
-  {
-    id: 'mixed-sign',
-    apply: (s) => {
-      const rows = rowsOf(s);
-      return rows ? withRows(s, mapNumbers(rows, (n, i) => (i % 2 === 0 ? n : -n))) : null;
-    },
-  },
-  {
-    id: 'huge-numbers',
-    apply: (s) => {
-      const rows = rowsOf(s);
-      return rows ? withRows(s, mapNumbers(rows, (n) => n * 1.23456789e9)) : null;
-    },
-  },
-  {
-    id: 'tiny-numbers',
-    apply: (s) => {
-      const rows = rowsOf(s);
-      return rows ? withRows(s, mapNumbers(rows, (n) => n * 1e-7)) : null;
-    },
-  },
+  { id: 'invalid-config', apply: (s) => ({ ...s, data: 'not-an-array' }) as unknown as ChartSpec },
 ];
 
 /**
@@ -353,6 +438,22 @@ export const STRESS_VARIANTS: StressVariant[] = [
         : ({ ...s, sketch: true } as ChartSpec),
   },
   { id: 'annotations', apply: withPointAnnotation },
+  {
+    id: 'manual-domain',
+    apply: (s) => {
+      if (s.type !== 'line' && s.type !== 'area' && s.type !== 'bar' && s.type !== 'scatter') return null;
+      const yField = yFieldOf(s)!;
+      const values = rowsOf(s)!.map((row) => Number(row[yField]));
+      const maximum = Math.max(...values);
+      return { ...s, encoding: { ...s.encoding, y: { ...s.encoding.y, scale: { domain: [0, maximum * 0.75], nice: false } } } } as ChartSpec;
+    },
+  },
+  {
+    id: 'literal-value',
+    apply: (s) => s.type === 'kpi' || s.type === 'gauge' || s.type === 'bullet'
+      ? { ...s, data: [], value: 0 }
+      : null,
+  },
 ];
 
 /** Container shapes: a dashboard tile, a card, a full chart, and a wide banner. */
@@ -365,47 +466,88 @@ export const STRESS_SIZES: { id: string; size: Size }[] = [
 
 export const STRESS_THEMES = ['light', 'dark'] as const;
 
-const STRESS_VARIANT_SIZES = new Set(['full']);
-const STRESS_VARIANT_THEMES = new Set<(typeof STRESS_THEMES)[number]>(['light']);
+export const STRESS_ORTHOGONAL_PAIRS = [
+  { sizeId: 'tile', theme: 'dark' },
+  { sizeId: 'full', theme: 'light' },
+] as const;
+
+export function stressPairs(mutation: StressMutationId, variant: StressVariantId) {
+  if (mutation === 'invalid-config' || mutation === 'dense-100k') {
+    return [{ sizeId: 'full', theme: 'light' as const }];
+  }
+  if (variant !== 'default' || mutation.startsWith('dense-')) return [...STRESS_ORTHOGONAL_PAIRS];
+  return STRESS_SIZES.flatMap(({ id: sizeId }) => STRESS_THEMES.map((theme) => ({ sizeId, theme })));
+}
 
 export interface StressCase {
   type: ChartType;
-  mutation: string;
-  variant: string;
+  mutation: StressMutationId;
+  variant: StressVariantId;
   sizeId: string;
   size: Size;
   theme: (typeof STRESS_THEMES)[number];
   spec: ChartSpec;
+  expected: StressExpectation;
 }
 
-/** Expand the matrix: chart type × data mutator × config variant × size/theme subset. */
+export interface StressCoverageEntry {
+  type: ChartType;
+  mutation: StressMutationId;
+  applicable: boolean;
+  reason: string;
+  variants: { id: StressVariantId; pairs: (ReturnType<typeof stressPairs>[number] & { expected: StressExpectation })[] }[];
+  variantExclusions: { id: StressVariantId; reason: string }[];
+}
+
+/** All type/condition decisions, including explicit reasons for inapplicable cases. */
+export function stressCoverageManifest(): StressCoverageEntry[] {
+  return listChartTypes().flatMap(({ type }) => STRESS_MUTATION_IDS.map((mutation) => {
+    const applicability = mutationApplicability(type, mutation);
+    const variants: StressVariantId[] = ['default', ...typeCoverage(type).variants];
+    const selected = applicability.applicable
+      ? variants.filter((variant) => STRESS_VARIANT_MUTATIONS[variant].includes(mutation))
+      : [];
+    return {
+      type,
+      mutation,
+      ...applicability,
+      variants: selected.map((id) => ({ id, pairs: stressPairs(mutation, id).map((pair) => ({ ...pair, expected: stressExpectation(type, mutation, id, pair.sizeId) })) })),
+      variantExclusions: STRESS_VARIANT_IDS.filter((id) => !selected.includes(id)).map((id) => ({
+        id,
+        reason: !applicability.applicable
+          ? applicability.reason
+          : !variants.includes(id)
+            ? 'Outside this type’s declared representative configuration subset; its default data/size/theme coverage is still required.'
+            : `Bounded orthogonal coverage: this configuration is exercised with ${STRESS_VARIANT_MUTATIONS[id].join(', ')}, not every data mutation.`,
+      })),
+    };
+  }));
+}
+
+/** Expand declared coverage. Invalid specs are retained for validation, never silently dropped. */
 export function stressCases(): StressCase[] {
   const cases: StressCase[] = [];
-  for (const info of listChartTypes()) {
-    const base = starterSpec(info.type);
-    for (const mutator of STRESS_MUTATORS) {
-      const mutated = mutator.apply(base);
-      if (!mutated) continue;
-      for (const variant of STRESS_VARIANTS) {
-        const varied = validVariant(variant.apply(mutated));
-        if (!varied) continue;
-        for (const { id: sizeId, size } of STRESS_SIZES) {
-          if (variant.id !== 'default' && !STRESS_VARIANT_SIZES.has(sizeId)) continue;
-          for (const theme of STRESS_THEMES) {
-            if (variant.id !== 'default' && !STRESS_VARIANT_THEMES.has(theme)) continue;
-            cases.push({
-              type: info.type,
-              mutation: mutator.id,
-              variant: variant.id,
-              sizeId,
-              size,
-              theme,
-              // Title + legend compete for the same space as the marks, so keep
-              // them on: chrome pressure is exactly what we want to stress.
-              spec: { ...varied, theme, title: info.type } as ChartSpec,
-            });
-          }
-        }
+  for (const entry of stressCoverageManifest()) {
+    if (!entry.applicable) continue;
+    const mutator = STRESS_MUTATORS.find(({ id }) => id === entry.mutation);
+    if (!mutator) throw new Error(`Missing stress mutator ${entry.mutation}`);
+    const mutated = mutator.apply(starterSpec(entry.type));
+    if (!mutated) throw new Error(`Declared stress case disappeared: ${entry.type}/${entry.mutation}`);
+    for (const variant of entry.variants) {
+      const varied = STRESS_VARIANTS.find(({ id }) => id === variant.id)?.apply(mutated);
+      if (!varied) throw new Error(`Declared stress variant disappeared: ${entry.type}/${entry.mutation}/${variant.id}`);
+      for (const { sizeId, theme, expected } of variant.pairs) {
+        const size = STRESS_SIZES.find(({ id }) => id === sizeId)!.size;
+        cases.push({
+          type: entry.type,
+          mutation: entry.mutation,
+          variant: variant.id,
+          sizeId,
+          size,
+          theme,
+          spec: { ...varied, theme } as ChartSpec,
+          expected,
+        });
       }
     }
   }

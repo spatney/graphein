@@ -76,6 +76,8 @@ export function drawBullet(
 ): InteractionModel | void {
   void context;
   const bullet = spec as BulletSpec;
+  surface.evidence?.begin(typeof bullet.value === 'number' ? 'literal' : 'aggregate');
+  if (typeof bullet.value === 'number') surface.evidence?.data(0, 'literal');
   const ctx = surface.marks.ctx;
   const content = drawTitleBlock(surface, tokens, size, bullet.title);
   const data = bullet.data ?? [];
@@ -178,6 +180,8 @@ export function drawBullet(
   const valueText = formatValue(value, fmt);
   const valueLabelW = measureText(valueText, valueFont).width + 14;
   const valueLeft = clamp(xOf(value) - valueLabelW / 2, content.x, content.x + content.width - valueLabelW);
+  surface.evidence?.mark('value', valueLeft, Math.max(content.y, barY - tokens.font.size.small - 6),
+    valueLabelW, tokens.font.size.small + 4, accentCss);
   addOverlayText(surface, tokens, {
     left: valueLeft,
     top: Math.max(content.y, barY - tokens.font.size.small - 6),

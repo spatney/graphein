@@ -1,6 +1,14 @@
 // @vitest-environment node
 import { describe, it, expect } from 'vitest';
-import { fitLabel, labelBox, boxesOverlap, LabelLedger, recordLabel } from './labelLedger';
+import {
+  fitLabel,
+  labelBox,
+  boxesOverlap,
+  labelsOverlap,
+  LabelLedger,
+  recordLabel,
+  type LabelRecord,
+} from './labelLedger';
 import { measureText, fontString } from './text';
 
 const FONT = fontString(12, 'Inter', 400);
@@ -63,6 +71,35 @@ describe('boxesOverlap', () => {
 
   it('detects a real overlap', () => {
     expect(boxesOverlap(a, { x: 5, y: 5, width: 10, height: 10 })).toBe(true);
+  });
+
+  describe('rotated label collisions', () => {
+    const label = (left: number, angle = -45): LabelRecord => {
+      const text = 'A long category label';
+      const geometry = labelBox(
+        { left, top: 100, text, size: 12, color: '#000', transform: `rotate(${angle}deg)` },
+        FONT,
+      );
+      return { role: 'axis-label', text, fullText: text, truncated: false, size: 12, ...geometry };
+    };
+
+    it('does not report a collision merely because rotated envelopes intersect', () => {
+      const a = label(100);
+      const b = label(124);
+      expect(boxesOverlap(a.box, b.box, 2)).toBe(true);
+      expect(labelsOverlap(a, b, 2)).toBe(false);
+    });
+
+    it('still detects genuinely colliding rotated and upright labels', () => {
+      expect(labelsOverlap(label(100), label(104), 2)).toBe(true);
+      expect(labelsOverlap(label(100, 0), label(104, 0), 2)).toBe(true);
+      expect(labelsOverlap(label(100, -90), label(104, -90), 2)).toBe(true);
+    });
+
+    it('does not treat an empty fitted label as visible text', () => {
+      const a = label(100);
+      expect(labelsOverlap(a, { ...a, text: '' })).toBe(false);
+    });
   });
 
   it('ignores boxes that only touch', () => {

@@ -1,7 +1,9 @@
 // @vitest-environment jsdom
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
-import { render } from './render';
+import { render, type RenderOptions } from './render';
 import type { BarSpec, LineSpec } from '../spec/types';
+import { cartesianRenderers } from '../charts';
+import { createSelectionStore } from '../interaction/store';
 
 function fakeContext(): CanvasRenderingContext2D {
   const grad = { addColorStop() {} };
@@ -68,11 +70,160 @@ afterAll(() => {
 });
 
 describe('render lifecycle', () => {
+  it('sizes implicit canvases to the host content box, including after resize', () => {
+    const host = mount(342, 156);
+    host.style.padding = '8px';
+    host.style.border = '2px solid black';
+    const chart = render(host, barSpec({ dimensions: undefined }));
+    try {
+      expect(chart.surface.width).toBe(326);
+      expect(chart.surface.height).toBe(140);
+      expect(chart.surface.marks.canvas.style.width).toBe('326px');
+      Object.defineProperty(host, 'clientWidth', { configurable: true, value: 500 });
+      chart.resize();
+      expect(chart.surface.width).toBe(484);
+    } finally {
+      chart.destroy();
+      host.remove();
+    }
+  });
+
+  it('preserves explicit dimensions even when the host has padding', () => {
+    const host = mount(342, 156);
+    host.style.padding = '8px';
+    const chart = render(host, barSpec());
+    try {
+      expect(chart.surface.width).toBe(420);
+      expect(chart.surface.height).toBe(260);
+    } finally {
+      chart.destroy();
+      host.remove();
+    }
+  });
+
+  it('does not replace an exhausted content box with the large detached-host fallback', () => {
+    const host = mount(16, 16);
+    host.style.padding = '8px';
+    const chart = render(host, barSpec({ dimensions: undefined }));
+    try {
+      expect(chart.surface.width).toBe(1);
+      expect(chart.surface.height).toBe(1);
+    } finally {
+      chart.destroy();
+      host.remove();
+    }
+  });
+
+  it('does not leave a mounted root when a canvas context cannot be created', () => {
+    const host = mount();
+    const previous = HTMLCanvasElement.prototype.getContext;
+    HTMLCanvasElement.prototype.getContext = (() =>
+      null) as typeof HTMLCanvasElement.prototype.getContext;
+    try {
+      expect(() => render(host, barSpec())).toThrow();
+      expect(host.querySelector('.graphein-root')).toBeNull();
+    } finally {
+      HTMLCanvasElement.prototype.getContext = previous;
+      host.remove();
+    }
+  });
+
+  it('tears down a failed initial render before an instance can be returned', () => {
+    const host = mount();
+    const sibling = document.createElement('p');
+    sibling.textContent = 'Keep host content';
+    host.appendChild(sibling);
+    const store = createSelectionStore();
+    const subscribe = store.subscribe.bind(store);
+    const unsubscribed = vi.fn();
+    const subscription = vi.spyOn(store, 'subscribe').mockImplementation((listener) => {
+      const off = subscribe(listener);
+      return () => {
+        unsubscribed();
+        off();
+      };
+    });
+    const renderer = cartesianRenderers.bar;
+    cartesianRenderers.bar = () => {
+      throw new Error('Simulated renderer failure');
+    };
+    try {
+      expect(() => render(host, barSpec(), { store })).toThrow('Simulated renderer failure');
+      expect(unsubscribed).toHaveBeenCalledOnce();
+      expect(host.querySelector('.graphein-root')).toBeNull();
+      expect(host.textContent).toBe('Keep host content');
+    } finally {
+      cartesianRenderers.bar = renderer;
+      subscription.mockRestore();
+      host.remove();
+    }
+  });
+
+  it('returns final frames without queuing transitions while the quality animation gate is set', () => {
+    const host = mount();
+    const previous = globalThis.requestAnimationFrame;
+    const request = vi.fn(() => 1);
+    globalThis.requestAnimationFrame = request;
+    const spec = barSpec({ animation: true });
+    let chart: ReturnType<typeof render> | undefined;
+    try {
+      chart = render(host, spec);
+      chart.update({ ...spec, data: [{ category: 'Updated', value: 7 }] });
+      expect(request).not.toHaveBeenCalled();
+      expect(chart.report().evidence?.marks).toMatchObject({ drawn: 1, visible: 1 });
+      expect(chart.surface.root.getAttribute('data-graphein-ready')).toBe('true');
+      expect(chart.surface.root.style.opacity).toBe('');
+      expect(chart.spec.animation).toBe(true);
+    } finally {
+      chart?.destroy();
+      globalThis.requestAnimationFrame = previous;
+      host.remove();
+    }
+  });
+
+  it('scopes synchronous rendering per instance and restores normal update animations', () => {
+    const host = mount();
+    const previousAnimation = globalThis.__GRAPHEIN_DISABLE_ANIM;
+    const previousRequest = globalThis.requestAnimationFrame;
+    const previousCancel = globalThis.cancelAnimationFrame;
+    const request = vi.fn(() => 1);
+    const cancel = vi.fn();
+    globalThis.__GRAPHEIN_DISABLE_ANIM = false;
+    globalThis.requestAnimationFrame = request;
+    globalThis.cancelAnimationFrame = cancel;
+    const options: RenderOptions = { synchronous: true };
+    const spec = barSpec({ animation: true });
+    let chart: ReturnType<typeof render> | undefined;
+    try {
+      chart = render(host, spec, options);
+      chart.update({ ...spec, data: [{ category: 'Updated', value: 7 }] });
+      expect(request).not.toHaveBeenCalled();
+      expect(chart.report().evidence?.marks).toMatchObject({ drawn: 1, visible: 1 });
+      expect(globalThis.__GRAPHEIN_DISABLE_ANIM).toBe(false);
+      expect(chart.spec.animation).toBe(true);
+      options.synchronous = false;
+      chart.update({ ...spec, data: [{ category: 'Updated again', value: 9 }] });
+      expect(request).toHaveBeenCalled();
+    } finally {
+      chart?.destroy();
+      globalThis.__GRAPHEIN_DISABLE_ANIM = previousAnimation;
+      globalThis.requestAnimationFrame = previousRequest;
+      globalThis.cancelAnimationFrame = previousCancel;
+      host.remove();
+    }
+  });
+
   it('mounts a surface, reports diagnostics, and exposes seeded selections', () => {
     const chart = render(
       mount(),
       barSpec({
-        params: [{ name: 'picked', select: { type: 'point', fields: ['category'] }, value: { kind: 'point', fields: ['category'], tuples: [['B']] } }],
+        params: [
+          {
+            name: 'picked',
+            select: { type: 'point', fields: ['category'] },
+            value: { kind: 'point', fields: ['category'], tuples: [['B']] },
+          },
+        ],
         highlight: { param: 'picked' },
       }),
     );
@@ -80,8 +231,14 @@ describe('render lifecycle', () => {
     expect(chart.surface.root.parentElement).toBeTruthy();
     expect(chart.surface.width).toBe(420);
     expect(chart.report()).toMatchObject({ type: 'bar', markCount: 3, ok: true });
-    expect(chart.getSelection('picked')).toEqual({ kind: 'point', fields: ['category'], tuples: [['B']] });
-    expect(chart.getSelection()).toEqual({ picked: { kind: 'point', fields: ['category'], tuples: [['B']] } });
+    expect(chart.getSelection('picked')).toEqual({
+      kind: 'point',
+      fields: ['category'],
+      tuples: [['B']],
+    });
+    expect(chart.getSelection()).toEqual({
+      picked: { kind: 'point', fields: ['category'], tuples: [['B']] },
+    });
     chart.destroy();
   });
 
@@ -91,12 +248,22 @@ describe('render lifecycle', () => {
 
     chart.update({
       ...barSpec({ data: [{ category: 'Only', value: 9 }] }),
-      params: [{ name: 'category', select: { type: 'point', fields: ['category'] }, value: { kind: 'point', fields: ['category'], tuples: [['Only']] } }],
+      params: [
+        {
+          name: 'category',
+          select: { type: 'point', fields: ['category'] },
+          value: { kind: 'point', fields: ['category'], tuples: [['Only']] },
+        },
+      ],
     });
 
     expect(chart.spec.type).toBe('bar');
     expect(chart.report().markCount).toBe(1);
-    expect(chart.getSelection('category')).toEqual({ kind: 'point', fields: ['category'], tuples: [['Only']] });
+    expect(chart.getSelection('category')).toEqual({
+      kind: 'point',
+      fields: ['category'],
+      tuples: [['Only']],
+    });
 
     chart.update(lineSpec());
     expect(chart.spec.type).toBe('line');

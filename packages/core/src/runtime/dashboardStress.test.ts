@@ -10,53 +10,31 @@
 
 import { describe, expect, it } from 'vitest';
 import { validateSpec } from '../spec/validate';
+import { listChartTypes } from '../spec/templates';
 import { renderDashboardToContext } from './dashboardHeadless';
-import { dashboardStressCases, type DashboardStressCase } from './dashboardStress.fixtures';
-import type { RenderReport } from './report';
-
-/** A 2D-context stand-in that tallies draw ops (node env, no DOM). */
-function stubCtx(width: number, height: number) {
-  let ops = 0;
-  const grad = { addColorStop() {} };
-  const data: Record<string, unknown> = {
-    canvas: { width, height },
-    createLinearGradient: () => grad,
-    createRadialGradient: () => grad,
-    createPattern: () => null,
-    measureText: (t: string) => ({ width: String(t).length * 6.2 }),
-    getImageData: () => ({ data: new Uint8ClampedArray(4) }),
-    setLineDash() {},
-  };
-  const ctx = new Proxy(data, {
-    get(t, p: string) {
-      if (p in t) return t[p];
-      return (...args: unknown[]) => {
-        void args;
-        ops += 1;
-        return undefined;
-      };
-    },
-    set() {
-      return true;
-    },
-  }) as unknown as CanvasRenderingContext2D;
-  return { ctx, ops: () => ops };
-}
+import { placeViews, type WiredView } from './dashboard';
+import { dashboardCoverageManifest, dashboardStressCases, type DashboardStressCase } from './dashboardStress.fixtures';
+import type { AnyRenderReport } from './report';
+import { freezeStressData, stressContext } from './stress.context';
+import { consumeExpectedDiagnostic } from './stress.expectations';
 
 interface Outcome {
   c: DashboardStressCase;
   ops: number;
-  report?: RenderReport;
+  report?: AnyRenderReport;
   error?: unknown;
+  invalidGeometry: string[];
 }
 
 function run(c: DashboardStressCase): Outcome {
-  const { ctx, ops } = stubCtx(c.size.width, c.size.height);
+  const { ctx, paints: ops, invalidGeometry } = stressContext(c.size.width, c.size.height);
+  freezeStressData(c.spec);
+  if (!c.expected.valid || !validateSpec(c.spec).valid) return { c, ops: 0, invalidGeometry };
   try {
     const report = renderDashboardToContext({ marks: ctx, width: c.size.width, height: c.size.height }, c.spec);
-    return { c, ops: ops(), report };
+    return { c, ops: ops(), report, invalidGeometry };
   } catch (error) {
-    return { c, ops: ops(), error };
+    return { c, ops: ops(), error, invalidGeometry };
   }
 }
 
@@ -65,9 +43,18 @@ const CASES = dashboardStressCases();
 const OUTCOMES = CASES.map(run);
 
 describe('dashboard stress matrix', () => {
-  it('covers the representative dashboard fidelity subset', () => {
-    expect(CASES).toHaveLength(24);
-    expect(new Set(CASES.map((c) => c.spec.views.length))).toEqual(new Set([1, 3, 6, 12, 13]));
+  it('covers every declared dashboard layout/pair and every registered child type', () => {
+    const expected = dashboardCoverageManifest().flatMap((entry) =>
+      entry.pairs.map(({ sizeId, theme }) => `${entry.id}/${sizeId}/${theme}`),
+    );
+    expect(CASES.map(label).sort()).toEqual(expected.sort());
+    expect(new Set(expected).size).toBe(expected.length);
+    for (const c of CASES) {
+      expect(c.spec.views.map(({ id }) => id), label(c)).toEqual(c.expected.viewIds);
+    }
+    expect(new Set(CASES.filter((c) => c.id.startsWith('catalog-')).flatMap((c) => c.spec.views.map(({ spec }) => spec.type)))).toEqual(
+      new Set(listChartTypes().map(({ type }) => type)),
+    );
     expect(new Set(CASES.map((c) => c.spec.layout?.preset ?? 'auto'))).toEqual(
       new Set(['auto', 'kpi-first', 'sidebar']),
     );
@@ -75,18 +62,42 @@ describe('dashboard stress matrix', () => {
     expect(new Set(CASES.map((c) => c.theme))).toEqual(new Set(['light', 'dark']));
   });
 
-  it('generates only valid dashboard specs', () => {
+  it('validates every fixture, rejecting explicitly invalid children before rendering', () => {
     const invalid = CASES.map((c) => ({ c, result: validateSpec(c.spec) }))
-      .filter(({ result }) => result.errors.length > 0)
+      .filter(({ c, result }) => result.valid !== c.expected.valid)
       .map(({ c, result }) => `${label(c)}: ${result.errors.map((e) => `${e.path} ${e.message}`).join('; ')}`);
     expect(invalid).toEqual([]);
+    for (const o of OUTCOMES.filter(({ c }) => !c.expected.valid)) {
+      expect(o.report, label(o.c)).toBeUndefined();
+      expect(o.ops, label(o.c)).toBe(0);
+      expect(validateSpec(o.c.spec).errors.some((error) => error.path.startsWith('views')), label(o.c)).toBe(true);
+    }
+  });
+
+  it('does not overlap span-only views in an automatic sidebar or KPI-first grid', () => {
+    const layouts = new Map(CASES.filter((c) =>
+      c.expected.valid && ['sidebar', 'kpi-first'].includes(c.spec.layout?.preset ?? '') &&
+      c.spec.views.every((view) => view.x == null && view.y == null),
+    ).map((c) => [c.id, c]));
+    const overlaps: string[] = [];
+    for (const c of layouts.values()) {
+      const cells = placeViews(c.spec.views as WiredView[], c.spec.layout?.cols ?? 12, c.spec.layout?.preset);
+      cells.forEach((a, i) => {
+        for (const b of cells.slice(i + 1)) {
+          if (a.x! < b.x! + b.w && a.x! + a.w > b.x! && a.y! < b.y! + b.h && a.y! + a.h > b.y!) {
+            overlaps.push(`${c.id}: ${a.view.id} (${a.x},${a.y},${a.w},${a.h}) overlaps ${b.view.id} (${b.x},${b.y},${b.w},${b.h})`);
+          }
+        }
+      });
+    }
+    expect(overlaps, overlaps.join('\n')).toEqual([]);
   });
 
   it('never throws, for any permutation', () => {
     const thrown = OUTCOMES.filter((o) => o.error).map(
       (o) => `${label(o.c)}: ${(o.error as Error)?.message ?? o.error}`,
     );
-    expect(thrown).toEqual([]);
+    expect(thrown, thrown.join('\n')).toEqual([]);
   });
 
   it('renders every dashboard view and does not collapse a view to nothing', () => {
@@ -112,10 +123,54 @@ describe('dashboard stress matrix', () => {
   });
 
   it('draws a non-blank page and data marks when data is present', () => {
-    const blank = OUTCOMES.filter((o) => o.ops === 0).map((o) => label(o.c));
-    const silent = OUTCOMES.filter((o) => !o.c.empty && o.report && o.report.markCount === 0).map((o) => label(o.c));
+    const blank = OUTCOMES.filter((o) => o.c.expected.valid && o.ops === 0).map((o) => label(o.c));
+    const silent = OUTCOMES.filter((o) => !o.c.empty && o.report && !(o.report.evidence?.marks.visible ?? 0)).map((o) => label(o.c));
     expect(blank).toEqual([]);
     expect(silent).toEqual([]);
+    expect(OUTCOMES.flatMap((o) => o.invalidGeometry.map((op) => `${label(o.c)}: ${op}`))).toEqual([]);
+  });
+
+  it('aggregates real evidence and preserves expected empty/unusable view identities', () => {
+    const failures: string[] = [];
+    for (const o of OUTCOMES) {
+      if (!o.report) continue;
+      if (o.report.type !== 'dashboard') failures.push(`${label(o.c)}: lost dashboard report discriminator`);
+      const evidence = o.report.evidence;
+      if (!evidence || evidence.coverage.marks !== 'complete') {
+        failures.push(`${label(o.c)}: missing complete aggregate mark evidence`);
+        continue;
+      }
+      if (evidence.marks.visible > evidence.marks.drawn || evidence.geometry.nonFinite > 0) {
+        failures.push(`${label(o.c)}: invalid aggregate mark geometry/accounting`);
+      }
+      const clipped = o.report.diagnostics.filter((d) => d.code === 'view-clipped').map((d) => d.details?.viewId).sort();
+      if (JSON.stringify(clipped) !== JSON.stringify([...o.c.expected.clippedViews].sort())) {
+        failures.push(`${label(o.c)}: static clipped-view inventory changed: ${JSON.stringify(clipped)}`);
+      }
+      for (const viewId of o.c.expected.emptyViews) {
+        if (!o.report.diagnostics.some((d) => d.code === 'empty-data' && d.details?.viewId === viewId)) {
+          failures.push(`${label(o.c)}: empty view ${viewId} was not identified`);
+        }
+      }
+      for (const viewId of o.c.expected.unusableViews) {
+        if (!o.report.diagnostics.some((d) => ['no-visible-marks', 'unrepresented-data'].includes(d.code) && d.details?.viewId === viewId)) {
+          failures.push(`${label(o.c)}: unusable view ${viewId} was not identified`);
+        }
+      }
+    }
+    expect(failures, failures.slice(0, 30).join('\n')).toEqual([]);
+  });
+
+  it('has no unaccounted warning diagnostics in dashboard or child views', () => {
+    const unexpected = OUTCOMES.flatMap((o) => {
+      const allowed = o.c.expected.diagnostics.map((d) => ({ ...d }));
+      return (o.report?.diagnostics ?? []).flatMap((d) => {
+        if (d.severity === 'info') return [];
+        if (consumeExpectedDiagnostic(allowed, d)) return [];
+        return [`${label(o.c)} [${d.code}] ${d.message}`];
+      });
+    });
+    expect(unexpected, unexpected.slice(0, 40).join('\n')).toEqual([]);
   });
 
   it('surfaces dashboard and per-view diagnostics instead of dropping them', () => {

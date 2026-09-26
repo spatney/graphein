@@ -8,7 +8,8 @@ import { resolveTheme } from '../theme';
 import { drawArea } from './area';
 
 beforeAll(() => {
-  HTMLCanvasElement.prototype.getContext = (() => null) as typeof HTMLCanvasElement.prototype.getContext;
+  HTMLCanvasElement.prototype.getContext = (() =>
+    null) as typeof HTMLCanvasElement.prototype.getContext;
 });
 
 const data = [
@@ -94,7 +95,12 @@ function fakeContext(): {
 function makeSurface() {
   const { ctx, calls, methodCalls, alphas, methodAlphas, arcs } = fakeContext();
   return {
-    surface: { marks: { ctx }, overlay: document.createElement('div'), width: 640, height: 400 } as unknown as Surface,
+    surface: {
+      marks: { ctx },
+      overlay: document.createElement('div'),
+      width: 640,
+      height: 400,
+    } as unknown as Surface,
     calls,
     methodCalls,
     alphas,
@@ -114,7 +120,10 @@ describe('drawArea', () => {
 
   it('renders overlapping single-series areas', () => {
     const { surface, calls, methodCalls } = makeSurface();
-    const s = spec({ data: data.filter((d) => d.region === 'North'), encoding: { x: { field: 'month', type: 'temporal' }, y: { field: 'value' } } });
+    const s = spec({
+      data: data.filter((d) => d.region === 'North'),
+      encoding: { x: { field: 'month', type: 'temporal' }, y: { field: 'value' } },
+    });
     drawArea(surface, modelFor(s));
     expect(calls()).toBeGreaterThan(0);
     expect(methodCalls('fill')).toBeGreaterThan(0);
@@ -152,11 +161,16 @@ describe('drawArea', () => {
     drawArea(surface, model);
 
     expect(methodAlphas('fill')).toContain(0.25);
-    expect(arcs().some((arc) => arc.alpha === 1 && Math.abs(arc.x - (selectedX ?? NaN)) < 0.001)).toBe(true);
+    expect(
+      arcs().some((arc) => arc.alpha === 1 && Math.abs(arc.x - (selectedX ?? NaN)) < 0.001),
+    ).toBe(true);
   });
 
   it('uses full fill alpha without emphasis and dim fill alpha when no rows match', () => {
-    const s = spec({ data: data.slice(0, 3), encoding: { x: { field: 'month', type: 'temporal' }, y: { field: 'value' } } });
+    const s = spec({
+      data: data.slice(0, 3),
+      encoding: { x: { field: 'month', type: 'temporal' }, y: { field: 'value' } },
+    });
     const noEmphasis = makeSurface();
     drawArea(noEmphasis.surface, modelFor(s));
     expect(noEmphasis.methodAlphas('fill')).toContain(1);
@@ -172,5 +186,23 @@ describe('drawArea', () => {
     const { surface, calls } = makeSurface();
     drawArea(surface, modelFor(spec({ stack: true, sketch: true })));
     expect(calls()).toBeGreaterThan(0);
+  });
+
+  it('shows isolated observations as markers instead of invisible zero-width areas', () => {
+    const { surface, methodCalls } = makeSurface();
+    drawArea(
+      surface,
+      modelFor(
+        spec({
+          data: [
+            { month: 'A', value: 5 },
+            { month: 'B', value: null },
+            { month: 'C', value: 10 },
+          ],
+          encoding: { x: { field: 'month' }, y: { field: 'value' } },
+        }),
+      ),
+    );
+    expect(methodCalls('arc')).toBe(2);
   });
 });

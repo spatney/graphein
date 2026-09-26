@@ -1,13 +1,16 @@
-import { render, renderDashboard, type ChartSpec, type DashboardSpec } from 'graphein';
+import { render, renderDashboard, validateSpec, type ChartInstance, type ChartSpec, type DashboardInstance, type DashboardSpec } from 'graphein';
 import { applyChartTheme } from './lib/chart';
 import { buildShotRegistry, shotSpec } from './lib/shot-registry';
 import type { ThemeName } from './state/theme';
+import type { StressMutationId } from '../../../packages/core/src/runtime/stress.coverage';
 
 declare global {
   interface Window {
-    __grapheinChart?: unknown;
-    __grapheinDashboard?: unknown;
+    __grapheinChart?: ChartInstance;
+    __grapheinDashboard?: DashboardInstance;
     __grapheinShotIds?: string[];
+    __grapheinVisuals?: { id: string; type: string; canonical: boolean }[];
+    __grapheinEffectiveSpec?: ChartSpec | DashboardSpec;
   }
 }
 
@@ -26,15 +29,20 @@ export async function mountShot(root: HTMLElement, params: URLSearchParams): Pro
   const sketch = params.get('sketch') === '1' || params.get('sketch') === 'true';
 
   root.classList.add('shot-root');
-  window.__grapheinShotIds = [...buildShotRegistry().keys()];
+  const registry = [...buildShotRegistry().values()];
+  window.__grapheinShotIds = registry.filter((entry) => entry.canonical).map(({ id }) => id);
+  window.__grapheinVisuals = registry.map(({ id, type, canonical }) => ({ id, type, canonical }));
   document.documentElement.classList.toggle('theme-dark', theme === 'dark');
   document.body.style.margin = '0';
   document.body.style.background = 'var(--bg)';
 
-  const entry = shotSpec(id);
+  const dataCase = (params.get('dataCase') ?? 'baseline') as StressMutationId;
+  const entry = shotSpec(id, dataCase);
   const host = document.createElement('div');
   host.style.width = `${w}px`;
   host.style.height = `${h}px`;
+  host.dataset.visualCase = dataCase;
+  host.dataset.visualId = id;
   root.innerHTML = '';
   root.appendChild(host);
 
@@ -45,9 +53,19 @@ export async function mountShot(root: HTMLElement, params: URLSearchParams): Pro
   }
 
   const base = applyChartTheme(entry.spec, theme, sketch) as ChartSpec | DashboardSpec;
-  const spec = { ...(base as unknown as Record<string, unknown>), animation: false } as unknown as
+  const animation = params.get('animation') === '1';
+  const spec = { ...(base as unknown as Record<string, unknown>), animation } as unknown as
     | ChartSpec
     | DashboardSpec;
+  window.__grapheinEffectiveSpec = spec;
+  const validation = validateSpec(spec);
+  if (!validation.valid) {
+    host.dataset.validation = 'invalid';
+    host.textContent = validation.errors.map((error) => `${error.path}: ${error.message}`).join('\n');
+    document.body.setAttribute('data-shot-ready', 'true');
+    return;
+  }
+  host.dataset.validation = 'valid';
 
   if (entry.kind === 'dashboard') {
     window.__grapheinDashboard = renderDashboard(host, spec as DashboardSpec);
@@ -60,7 +78,15 @@ export async function mountShot(root: HTMLElement, params: URLSearchParams): Pro
   } catch {
     /* fonts API unavailable — proceed */
   }
-  requestAnimationFrame(() => {
-    document.body.setAttribute('data-shot-ready', 'true');
+  await new Promise<void>((resolve) => {
+    const settled = () => {
+      if (host.querySelector('.graphein-root:not([data-graphein-ready="true"])')) {
+        requestAnimationFrame(settled);
+        return;
+      }
+      document.body.setAttribute('data-shot-ready', 'true');
+      resolve();
+    };
+    requestAnimationFrame(settled);
   });
 }

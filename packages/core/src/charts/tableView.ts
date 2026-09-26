@@ -18,6 +18,9 @@ import { fontString, measureText, ellipsize } from '../render/text';
 import { RoughPen } from '../rough';
 import { roundedRect } from '../shape';
 import { evalRules, iconForValue, toneColor } from './condFormat';
+import type { EvidenceLedger, DataRepresentation } from '../render/evidence';
+import { recordCanvasLabel, recordDomLabels, type LabelLedger, type LabelRole } from '../render/labelLedger';
+import { lerp, unlerp } from '../util/math';
 
 const HEADER_ROW_HEIGHT = 32;
 const MIN_COL_WIDTH = 72;
@@ -80,6 +83,10 @@ export interface BuildTableOptions {
   sketch?: ResolvedSketch | null;
   /** Computed internally by buildTable; column pixel widths fitted to the container. */
   widths?: number[];
+  evidence?: EvidenceLedger;
+  labels?: LabelLedger;
+  dataRepresentation?: DataRepresentation;
+  refreshEvidence?: () => void;
 }
 
 export type CanvasTableOptions = Omit<BuildTableOptions, 'container' | 'onSort'> & {
@@ -167,13 +174,73 @@ export function buildTable(opts: BuildTableOptions): void {
   const footer = buildFooter(opts);
   if (footer) table.appendChild(footer);
   container.appendChild(table);
+  opts.refreshEvidence = () => recordTableDom(opts, table);
+  opts.refreshEvidence();
+}
+
+function recordTableDom(opts: BuildTableOptions, table: HTMLTableElement): void {
+  if (!opts.evidence) return;
+  const metrics = densityMetrics(opts.density);
+  const host = opts.container.getBoundingClientRect();
+  const origin = { x: host.left - opts.rect.x, y: host.top - opts.rect.y };
+  const rowHeight = opts.visibleRange?.rowHeight ?? metrics.rowHeight;
+  const headerHeight = normalizedHeaderRows(opts).length * metrics.headerHeight;
+  const first = opts.visibleRange ? clampInt(opts.visibleRange.start, 0, opts.rowCount) : 0;
+  const last = opts.visibleRange ? clampInt(opts.visibleRange.end, first, opts.rowCount) : opts.rowCount;
+  const bodyRows = table.tBodies[0]?.rows;
+  if (!bodyRows) return;
+  let rowIndex = first;
+  for (let i = 0; i < bodyRows.length; i++) {
+    const tr = bodyRows[i];
+    if (tr.getAttribute('aria-hidden') === 'true') continue;
+    let x = opts.rect.x - opts.container.scrollLeft;
+    for (let colIndex = 0; colIndex < tr.cells.length; colIndex++) {
+      const td = tr.cells[colIndex];
+      const actual = td.getBoundingClientRect();
+      const width = opts.widths?.[colIndex] ?? 0;
+      const measured = actual.width > 0 && actual.height > 0;
+      if (!measured) opts.evidence.partial('geometry', 'text');
+      const box = measured ? { x: actual.left - origin.x, y: actual.top - origin.y, width: actual.width, height: actual.height } :
+        { x, y: opts.rect.y + headerHeight + rowIndex * rowHeight - opts.container.scrollTop, width, height: rowHeight };
+      const color = td.style.color || opts.tokens.color.text;
+      const background = td.style.backgroundColor || opts.tokens.color.background;
+      const value = opts.getCell(rowIndex, colIndex);
+      if (opts.dataRepresentation !== 'aggregate' ||
+        (colIndex >= (opts.rowHeaderSpan ?? 0) && value.raw != null && Number.isFinite(value.raw))) {
+        opts.evidence.mark('cell', box.x, box.y, box.width, box.height, color, 1, opts.rect, 1, background);
+      }
+      if (measured) recordDomLabels(opts.labels, td, origin, background, 'data-label', undefined, opts.rect);
+      x += width;
+    }
+    rowIndex++;
+  }
+  if (opts.dataRepresentation === 'rows') opts.evidence.data(opts.columns.length ? last - first : 0, 'rows', 0,
+    opts.columns.length ? opts.rowCount - (last - first) : 0);
+  for (const th of Array.from(table.querySelectorAll('th'))) {
+    if (!recordDomLabels(opts.labels, th, origin, opts.tokens.color.surface, 'axis-label', '/columns', opts.rect)) opts.evidence.partial('text');
+  }
 }
 
 export function paintTableCanvas(opts: CanvasTableOptions): void {
   const { ctx, rect, tokens } = opts;
   const metrics = densityMetrics(opts.density);
   const available = Math.max(0, rect.width - 2);
-  const widths = computeFittedWidths(opts.columns, available);
+  // Static exports cannot scroll: fit readable columns, then disclose the
+  // remaining viewport instead of painting half-visible cell text.
+  const minimum = Math.min(MIN_COL_WIDTH, Math.max(48, tokens.font.size.small * 3 + metrics.paddingX * 2));
+  let widths = available > FILL_EPS ? computeFittedWidths(opts.columns, available, minimum) : [];
+  if (sumWidths(widths) > available + FILL_EPS) {
+    let used = 0;
+    let visible = 0;
+    for (const width of widths) {
+      const needed = Math.min(width, minimum);
+      if (visible > 0 && used + needed > available) break;
+      used += needed;
+      visible++;
+    }
+    widths = computeFittedWidths(opts.columns.slice(0, visible), available, Math.min(minimum, available));
+  }
+  const hiddenColumns = opts.columns.length - widths.length;
   opts.widths = widths;
   const pen = opts.sketch ? new RoughPen(ctx, opts.sketch) : null;
   const w = Math.max(0, rect.width);
@@ -203,17 +270,23 @@ export function paintTableCanvas(opts: CanvasTableOptions): void {
   const bodyTop = rect.y + headerHeight;
   const bodyBottom = rect.y + rect.height - footerHeight;
   const bodyHeight = Math.max(0, bodyBottom - bodyTop);
-  const visibleRows = Math.max(0, Math.min(opts.rowCount, Math.floor(bodyHeight / metrics.rowHeight)));
-  const clipped = visibleRows < opts.rowCount;
-  const cueReserve = clipped && opts.clippedCue !== false && visibleRows > 0 ? metrics.rowHeight : 0;
-  const rowsToDraw = Math.max(0, visibleRows - (cueReserve > 0 ? 1 : 0));
+  const rowCapacity = Math.max(0, Math.floor(bodyHeight / metrics.rowHeight));
+  const clipped = rowCapacity < opts.rowCount || hiddenColumns > 0;
+  const cueReserve = clipped && opts.clippedCue !== false && rowCapacity > 1 ? metrics.rowHeight : 0;
+  const rowsToDraw = Math.max(0, Math.min(opts.rowCount, rowCapacity - (cueReserve > 0 ? 1 : 0)));
+  opts.labels?.omit({ role: 'data-label', reason: 'static-viewport', required: true,
+    count: (opts.rowCount - rowsToDraw) * opts.columns.length + rowsToDraw * hiddenColumns, path: '/dimensions' });
+  if (opts.dataRepresentation === 'rows') opts.evidence?.data(opts.columns.length ? rowsToDraw : 0);
 
   paintHeaderCanvas(opts, widths, headerRows, metrics, pen);
   for (let rowIndex = 0; rowIndex < rowsToDraw; rowIndex += 1) {
     paintBodyRowCanvas(opts, widths, rowIndex, bodyTop + rowIndex * metrics.rowHeight, metrics, pen);
   }
   if (cueReserve > 0) {
-    paintClippedCueCanvas(opts, bodyTop + rowsToDraw * metrics.rowHeight, metrics, opts.rowCount - rowsToDraw);
+    paintClippedCueCanvas(opts, bodyTop + rowsToDraw * metrics.rowHeight, metrics, opts.rowCount - rowsToDraw, hiddenColumns);
+  } else if (clipped && opts.clippedCue !== false) {
+    opts.labels?.omit({ role: 'other', reason: 'space', required: false,
+      example: 'Additional rows or columns', path: '/dimensions' });
   }
   if (opts.footerRow) {
     paintFooterCanvas(opts, widths, rect.y + rect.height - metrics.rowHeight, metrics, pen);
@@ -253,7 +326,7 @@ function willScrollVertically(opts: BuildTableOptions): boolean {
   return contentHeight(opts) > opts.rect.height + 1;
 }
 
-export function computeFittedWidths(columns: readonly ViewColumn[], available: number): number[] {
+export function computeFittedWidths(columns: readonly ViewColumn[], available: number, minimum = MIN_COL_WIDTH): number[] {
   const natural = columns.map((column) => column.width ?? defaultColumnWidth(column));
   const naturalTotal = natural.reduce((sum, w) => sum + w, 0) || 1;
   if (available <= FILL_EPS) return natural;
@@ -261,7 +334,7 @@ export function computeFittedWidths(columns: readonly ViewColumn[], available: n
     const extra = available - naturalTotal;
     return natural.map((w) => w + extra * (w / naturalTotal));
   }
-  // Shrink to fit: iteratively scale columns above MIN_COL_WIDTH, letting any
+  // Shrink to fit: iteratively scale columns above the minimum, letting any
   // column clamped at the minimum push its deficit onto the still-flexible ones,
   // so the total lands exactly on `available` whenever the minimums allow it.
   const widths = natural.slice();
@@ -271,15 +344,15 @@ export function computeFittedWidths(columns: readonly ViewColumn[], available: n
     let flexTotal = 0;
     let fixedTotal = 0;
     for (const w of widths) {
-      if (w > MIN_COL_WIDTH + FILL_EPS) flexTotal += w;
+      if (w > minimum + FILL_EPS) flexTotal += w;
       else fixedTotal += w;
     }
     if (flexTotal <= 0) break;
     const targetFlex = available - fixedTotal;
     const factor = targetFlex <= 0 ? 0 : targetFlex / flexTotal;
     for (let i = 0; i < widths.length; i += 1) {
-      if (widths[i] > MIN_COL_WIDTH + FILL_EPS) {
-        widths[i] = Math.max(MIN_COL_WIDTH, widths[i] * factor);
+      if (widths[i] > minimum + FILL_EPS) {
+        widths[i] = Math.max(minimum, widths[i] * factor);
       }
     }
   }
@@ -494,7 +567,7 @@ function applyConditionalFormatting(
 
   if (cf.type === 'colorScale') {
     if (!domain) return;
-    const midpoint = cf.midpoint ?? (domain[0] + domain[1]) / 2;
+    const midpoint = cf.midpoint ?? lerp(domain[0], domain[1], 0.5);
     const scale =
       cf.diverging === true || cf.midpoint !== undefined
         ? divergingColorScale({ domain: [domain[0], midpoint, domain[1]], interpolator: divergingInterpolator(cf.scheme ?? 'redblue') })
@@ -712,7 +785,7 @@ export function densityMetrics(density: BuildTableOptions['density']): {
   return { rowHeight: DEFAULT_BODY_ROW_HEIGHT, headerHeight: HEADER_ROW_HEIGHT, padding: '6px 10px', paddingX: 10 };
 }
 
-function normalizedHeaderRows(opts: CanvasTableOptions): HeaderCell[][] {
+function normalizedHeaderRows(opts: Pick<BuildTableOptions, 'headerRows' | 'columns'>): HeaderCell[][] {
   if (opts.headerRows) return opts.headerRows;
   return [
     opts.columns.map((column, colIndex) => ({
@@ -736,6 +809,12 @@ function paintHeaderCanvas(
       const start = cell.colIndex ?? cursor;
       const colSpan = Math.max(1, cell.colSpan ?? 1);
       const rowSpan = Math.max(1, cell.rowSpan ?? 1);
+      if (start >= widths.length) {
+        opts.labels?.omit({ role: 'axis-label', reason: 'static-viewport', required: true,
+          example: cell.title, path: '/columns' });
+        cursor = start + colSpan;
+        continue;
+      }
       const x = opts.rect.x + sumWidths(widths.slice(0, start));
       const y = opts.rect.y + rowIndex * metrics.headerHeight;
       const w = sumWidths(widths.slice(start, start + colSpan));
@@ -751,6 +830,8 @@ function paintHeaderCanvas(
         color: opts.tokens.color.text,
         weight: opts.tokens.font.weight.bold,
         paddingX: metrics.paddingX,
+        background: opts.tokens.color.surface,
+        role: 'axis-label',
       });
       cursor = start + colSpan;
     }
@@ -767,7 +848,7 @@ function paintBodyRowCanvas(
 ): void {
   const cls = opts.rowClass?.(rowIndex) ?? 'normal';
   let x = opts.rect.x;
-  for (let colIndex = 0; colIndex < opts.columns.length; colIndex += 1) {
+  for (let colIndex = 0; colIndex < widths.length; colIndex += 1) {
     const column = opts.columns[colIndex] as ViewColumn;
     const width = widths[colIndex] ?? 0;
     const cell = opts.getCell(rowIndex, colIndex);
@@ -779,6 +860,10 @@ function paintBodyRowCanvas(
     const indent = opts.cellIndent?.(rowIndex, colIndex) ?? 0;
     const text = conditional.showValue === false ? '' : formatDisplayValue(cell.value, column);
     const color = negativeTextColor(cell.value, column, conditional.color ?? opts.tokens.color.text);
+    if (opts.dataRepresentation !== 'aggregate' ||
+      (colIndex >= (opts.rowHeaderSpan ?? 0) && cell.raw != null && Number.isFinite(cell.raw))) {
+      opts.evidence?.mark('cell', x, y, width, metrics.rowHeight, color, 1, opts.rect, 1, bg);
+    }
     const weight = conditional.weight ?? (cls === 'normal' ? opts.tokens.font.weight.normal : opts.tokens.font.weight.bold);
     paintCellValueWithIcon(opts, {
       x,
@@ -793,6 +878,7 @@ function paintBodyRowCanvas(
       icon: conditional.icon,
       iconColor: conditional.iconColor,
       iconPosition: conditional.iconPosition,
+      background: bg,
     });
     x += width;
   }
@@ -806,7 +892,7 @@ function paintFooterCanvas(
   pen?: RoughPen | null,
 ): void {
   let x = opts.rect.x;
-  for (let colIndex = 0; colIndex < opts.columns.length; colIndex += 1) {
+  for (let colIndex = 0; colIndex < widths.length; colIndex += 1) {
     const column = opts.columns[colIndex] as ViewColumn;
     const width = widths[colIndex] ?? 0;
     const cell = opts.footerRow?.cells[colIndex] ?? { value: null, raw: null };
@@ -831,6 +917,7 @@ function paintClippedCueCanvas(
   y: number,
   metrics: ReturnType<typeof densityMetrics>,
   remaining: number,
+  hiddenColumns = 0,
 ): void {
   paintCellBox(opts.ctx, opts.rect.x, y, opts.rect.width, metrics.rowHeight, opts.tokens.color.background, opts.tokens.color.border);
   paintCellText(opts, {
@@ -838,7 +925,9 @@ function paintClippedCueCanvas(
     y,
     width: opts.rect.width,
     height: metrics.rowHeight,
-    text: `…${remaining} more`,
+    text: hiddenColumns
+      ? `…${remaining ? `${remaining} more rows · ` : ''}${hiddenColumns} more columns`
+      : `…${remaining} more`,
     align: 'center',
     color: opts.tokens.color.textMuted,
     weight: opts.tokens.font.weight.medium,
@@ -908,6 +997,7 @@ function paintCellValueWithIcon(
     icon?: string;
     iconColor?: string;
     iconPosition?: 'left' | 'right';
+    background?: string;
   },
 ): void {
   const font = fontString(opts.tokens.font.size.small, opts.tokens.font.family, input.weight);
@@ -925,8 +1015,16 @@ function paintCellValueWithIcon(
   const iconFirst = input.icon && input.iconPosition !== 'right';
   const iconX = iconFirst ? start : start + textW + gap;
   const textX = iconFirst ? start + iconW + gap : start;
+  recordCanvasLabel(opts.labels, {
+    x: textX, y: midY, text, font, color: input.color, size: opts.tokens.font.size.small, baseline: 'middle',
+  }, { fullText: input.text, budget: textMax, background: input.background, clip: opts.rect });
+  if (!text && input.text) opts.labels?.omit({ role: 'data-label', reason: 'space', required: false });
 
   if (input.icon) {
+    recordCanvasLabel(opts.labels, {
+      x: iconX, y: midY, text: input.icon, font: iconFont, color: input.iconColor ?? input.color,
+      size: opts.tokens.font.size.small, baseline: 'middle',
+    }, { background: input.background, clip: opts.rect });
     paintCanvasText(opts.ctx, {
       x: iconX,
       y: midY,
@@ -952,6 +1050,8 @@ function paintCellText(
     color: string;
     weight: number | string;
     paddingX: number;
+    background?: string;
+    role?: LabelRole;
   },
 ): void {
   const font = fontString(opts.tokens.font.size.small, opts.tokens.font.family, input.weight);
@@ -963,6 +1063,11 @@ function paintCellText(
       : input.align === 'center'
         ? input.x + input.width / 2
         : input.x + input.paddingX;
+  recordCanvasLabel(opts.labels, {
+    x, y: input.y + input.height / 2, text, font, color: input.color, size: opts.tokens.font.size.small,
+    align: input.align, baseline: 'middle',
+  }, { fullText: input.text, budget: maxWidth, background: input.background, role: input.role, clip: opts.rect });
+  if (!text && input.text) opts.labels?.omit({ role: input.role ?? 'data-label', reason: 'space', required: input.role === 'axis-label' });
   paintRawCellText(opts, x, input.y + input.height / 2, text, font, input.color, opts.tokens.font.size.small, input.align);
 }
 
@@ -1018,7 +1123,7 @@ function resolveCanvasConditional(
 
   if (cf.type === 'colorScale') {
     if (!domain) return {};
-    const midpoint = cf.midpoint ?? (domain[0] + domain[1]) / 2;
+    const midpoint = cf.midpoint ?? lerp(domain[0], domain[1], 0.5);
     const scale =
       cf.diverging === true || cf.midpoint !== undefined
         ? divergingColorScale({ domain: [domain[0], midpoint, domain[1]], interpolator: divergingInterpolator(cf.scheme ?? 'redblue') })
@@ -1252,7 +1357,7 @@ function alphaColor(input: string, alpha: number): string {
 function normalized(value: number, domain: [number, number]): number {
   const [min, max] = domain;
   if (max === min) return 1;
-  const t = (value - min) / (max - min);
+  const t = unlerp(min, max, value);
   return t < 0 ? 0 : t > 1 ? 1 : t;
 }
 

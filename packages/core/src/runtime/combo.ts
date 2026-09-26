@@ -26,6 +26,7 @@ import { resolveSketch, type ResolvedSketch } from '../spec/sketch';
 import type { Emphasis } from '../interaction/types';
 import type { CartesianChartSpec, CartesianModel, Tick, XKind, XModel } from './cartesian';
 import type { BuildOptions } from './cartesian';
+import { fontString, measureText } from '../render/text';
 
 export type ComboSide = 'left' | 'right';
 
@@ -51,6 +52,8 @@ export interface ComboModel {
   plot: Rect;
   x: XModel;
   xTicks: Tick[];
+  /** Full category names wrapped into bounded horizontal lines, parallel to xTicks. */
+  wrappedXLabels?: string[][];
   left: ComboAxisModel;
   right?: ComboAxisModel;
   layers: ComboLayerModel[];
@@ -59,6 +62,23 @@ export interface ComboModel {
   base: CartesianModel;
   sketch: ResolvedSketch | null;
   emphasis?: Emphasis | null;
+}
+
+function wrapCategory(text: string, width: number, font: string, maxLines = 3): string[] | undefined {
+  if (width <= 0) return undefined;
+  const lines: string[] = [];
+  let line = '';
+  for (const word of text.trim().split(/\s+/)) {
+    if (measureText(word, font).width > width) return undefined;
+    const next = line ? `${line} ${word}` : word;
+    if (line && measureText(next, font).width > width) {
+      lines.push(line);
+      if (lines.length >= maxLines) return undefined;
+      line = word;
+    } else line = next;
+  }
+  if (line) lines.push(line);
+  return lines;
 }
 
 function fmtTick(v: number, f?: string): string {
@@ -310,17 +330,48 @@ export function buildComboModel(spec: ComboSpec, tokens: ThemeTokens, opts: Buil
         ? { text: spec.title.text, subtitle: spec.title.subtitle }
         : undefined;
 
-  const frame = computeFrame({
+  const frameInput = {
     width: opts.width,
     height: opts.height,
     padding,
     font: tokens.font,
     title: titleInput,
     legend: legendShow && legendItems.length > 1 ? { items: legendItems, position: legendPosition } : undefined,
-    xAxis: { show: xShow, labels: xLabels, title: xAxisCfg.title ?? spec.encoding.x.title, edgeAnchored: !categories },
+    xAxis: { show: xShow, labels: xAxisCfg.labels === false ? [] : xLabels,
+      title: xAxisCfg.title ?? spec.encoding.x.title, edgeAnchored: !categories, labelAngle: xAxisCfg.labelAngle },
     yAxis: { show: yShow, labels: leftRes.labels, title: leftTitle },
     y2Axis: rightRes ? { show: true, labels: rightRes.labels, title: rightTitle } : undefined,
-  });
+  };
+  let frame = computeFrame(frameInput);
+  let wrappedXLabels: string[][] | undefined;
+  if (categories && xShow && xAxisCfg.labels !== false && xAxisCfg.labelAngle === undefined && xLabels.length) {
+    const font = fontString(tokens.font.size.small, tokens.font.family, tokens.font.weight.normal);
+    const width = Math.max(0, frame.plot.width / xLabels.length - 8);
+    const wrapped = xLabels.map((label) => wrapCategory(label, width, font));
+    if (wrapped.every((lines) => lines !== undefined) && wrapped.some((lines) => lines!.length > 1)) {
+      const lines = wrapped as string[][];
+      const count = lines.reduce((max, parts) => Math.max(max, parts.length), 1);
+      const extra = (count - 1) * Math.ceil(tokens.font.size.small * 1.2 + 2);
+      const candidate = computeFrame({
+        ...frameInput,
+        padding: { ...padding, bottom: padding.bottom + extra },
+        xAxis: { ...frameInput.xAxis, labels: lines.map((parts) => parts.reduce((a, b) => a.length > b.length ? a : b, '')), labelAngle: 0 },
+      });
+      const candidateWidth = Math.max(0, candidate.plot.width / xLabels.length - 8);
+      if (candidate.plot.height >= 24 && candidate.dropped.length <= frame.dropped.length &&
+        lines.every((parts) => parts.every((part) => measureText(part, font).width <= candidateWidth))) {
+        frame = candidate;
+        wrappedXLabels = lines;
+      }
+    }
+  }
+  if (!wrappedXLabels && categories && xShow && xAxisCfg.labels !== false && xAxisCfg.labelAngle === undefined && frame.xLabelAngle === 0) {
+    const font = fontString(tokens.font.size.small, tokens.font.family, tokens.font.weight.normal);
+    const widest = xLabels.reduce((width, label) => Math.max(width, measureText(label, font).width), 0);
+    if (xLabels.length > 1 && frame.plot.width / xLabels.length < widest + 8) {
+      frame = computeFrame({ ...frameInput, xAxis: { ...frameInput.xAxis, labelAngle: 45 } });
+    }
+  }
   const plot = frame.plot;
 
   // --- Scales with final pixel ranges ---
@@ -428,6 +479,7 @@ export function buildComboModel(spec: ComboSpec, tokens: ThemeTokens, opts: Buil
     plot,
     x: xModel,
     xTicks,
+    wrappedXLabels,
     left: { show: yShow, ticks: leftTicks, title: leftTitle },
     right: rightRes ? { show: true, ticks: rightTicks, title: rightTitle } : undefined,
     layers,

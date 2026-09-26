@@ -33,6 +33,7 @@ interface Leaf extends TreemapLayoutInput {
   colorNumber?: number;
   fill: RGBA;
   fillCss: string;
+  sourceRows: number;
 }
 
 interface GroupItem extends TreemapLayoutInput {
@@ -198,11 +199,13 @@ function buildLeaves(treemap: TreemapSpec): Leaf[] {
         colorNumber: Number.isFinite(colorNumber) ? colorNumber : undefined,
         fill: { r: 0, g: 0, b: 0, a: 1 },
         fillCss: '#000',
+        sourceRows: 0,
       };
       totals.set(key, leaf);
       order.push(key);
     }
     leaf.value += value;
+    leaf.sourceRows++;
   }
 
   return order.map((key) => totals.get(key)!);
@@ -283,11 +286,16 @@ function drawRect(ctx: CanvasRenderingContext2D, pen: RoughPen | null, rect: Rec
 }
 
 function addTileLabels(surface: Surface, tokens: ThemeTokens, tile: Tile, valueFormat?: string): void {
-  if (tile.rect.width < MIN_LABEL_WIDTH || tile.rect.height < MIN_LABEL_HEIGHT) return;
-  const pad = 5;
-  const padX = 6;
-  const padY = 2;
+  const compact = tile.rect.width < MIN_LABEL_WIDTH || tile.rect.height < MIN_LABEL_HEIGHT;
+  const pad = compact ? 2 : 5;
+  const padX = compact ? 3 : 6;
+  const padY = compact ? 1 : 2;
   const labelSize = tokens.font.size.small;
+  if (tile.rect.width <= pad * 2 + padX * 2 + 2 ||
+    tile.rect.height < labelSize + padY * 2 + pad * 2 + 2) {
+    surface.labels?.omit({ role: 'data-label', reason: 'space', required: true, example: tile.categoryLabel, path: '/labels' });
+    return;
+  }
   const valueSize = tokens.font.size.tiny;
   const labelFont = fontString(labelSize, tokens.font.family, tokens.font.weight.bold);
   const valueFont = fontString(valueSize, tokens.font.family);
@@ -295,16 +303,20 @@ function addTileLabels(surface: Surface, tokens: ThemeTokens, tile: Tile, valueF
   // on each side, so the rounded badge never spills past the tile edge.
   const maxTextWidth = tile.rect.width - pad * 2 - padX * 2 - 2;
   const labelText = ellipsize(tile.categoryLabel, maxTextWidth, labelFont);
-  if (labelText === '' || labelText === '…') return;
+  if (labelText === '' || labelText === '…' || (compact && labelText.length / Math.max(1, tile.categoryLabel.length) < 0.5)) {
+    surface.labels?.omit({ role: 'data-label', reason: 'unreadable', required: true, example: tile.categoryLabel, path: '/labels' });
+    return;
+  }
 
   // A themed pill (solid fill + hairline border) keeps every label legible on
   // any tile colour, so labels read identically across fills — like the funnel.
   const pill = { background: tokens.color.surface, border: tokens.color.border, padX, padY } as const;
 
   addOverlayText(surface, tokens, {
-    left: tile.rect.x + pad,
+    left: tile.rect.x + pad + 2,
     top: tile.rect.y + pad,
-    text: labelText,
+    text: tile.categoryLabel,
+    maxWidth: maxTextWidth,
     color: tokens.color.text,
     size: labelSize,
     weight: tokens.font.weight.bold,
@@ -321,13 +333,15 @@ function addTileLabels(surface: Surface, tokens: ThemeTokens, tile: Tile, valueF
     measureText(valueText, valueFont).width <= maxTextWidth
   ) {
     addOverlayText(surface, tokens, {
-      left: tile.rect.x + pad,
+      left: tile.rect.x + pad + 2,
       top: tile.rect.y + pad + labelPillH + 2,
       text: valueText,
       color: tokens.color.textMuted,
       size: valueSize,
       pill,
     });
+  } else {
+    surface.labels?.omit({ role: 'data-label', reason: 'space', required: false, example: valueText, path: '/labels' });
   }
 }
 
@@ -338,6 +352,8 @@ export function drawTreemap(
   size: Size,
   context?: RenderContext,
 ): InteractionModel | void {
+  surface.evidence?.begin('aggregate');
+  surface.evidence?.data(0, 'aggregate');
   const treemap = spec as TreemapSpec;
   const ctx = surface.marks.ctx;
   const emphasis = context?.emphasis ?? null;
@@ -364,10 +380,15 @@ export function drawTreemap(
   const tiles: Tile[] = [];
   const stroke = tokens.color.background;
   const groupRects: { group: GroupItem; rect: Rect; headerH: number }[] = [];
+  let represented = 0;
   const drawTile = (tile: Tile) => {
     const alpha = emphasis ? (emphasis.match(tileProbe(treemap, tile)) ? 1 : emphasis.dim) : 1;
     if (alpha !== 1) ctx.globalAlpha = alpha;
     drawRect(ctx, pen, tile.rect, tile.fill, tile.fillCss, stroke);
+    if (tile.rect.width > 0 && tile.rect.height > 0) {
+      surface.evidence?.mark('tile', tile.rect.x, tile.rect.y, tile.rect.width, tile.rect.height, tile.fillCss, alpha, undefined, 1, undefined, alpha < 1);
+      represented += tile.sourceRows;
+    }
     if (alpha !== 1) ctx.globalAlpha = 1;
   };
 
@@ -396,6 +417,7 @@ export function drawTreemap(
     }
   }
   ctx.restore();
+  surface.evidence?.data(represented, 'aggregate');
 
   if (treemap.encoding.group) {
     for (const { group, rect, headerH } of groupRects) {
@@ -406,18 +428,20 @@ export function drawTreemap(
         ctx.strokeRect(rect.x + 0.5, rect.y + 0.5, Math.max(0, rect.width - 1), Math.max(0, rect.height - 1));
       }
       if (headerH > 0) {
-        const headerFont = fontString(tokens.font.size.tiny, tokens.font.family, tokens.font.weight.bold);
         const headerW = Math.max(0, rect.width - 10);
         addOverlayText(surface, tokens, {
           left: rect.x + 5,
           top: rect.y + 4,
           width: headerW,
-          text: ellipsize(group.label, headerW, headerFont),
+          text: group.label,
+          maxWidth: headerW,
           color: tokens.color.text,
           size: tokens.font.size.tiny,
           weight: tokens.font.weight.bold,
           opacity: 0.78,
         });
+      } else if (treemap.labels !== false) {
+        surface.labels?.omit({ role: 'data-label', reason: 'space', required: true, example: group.label, path: '/encoding/group' });
       }
     }
   }

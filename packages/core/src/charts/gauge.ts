@@ -12,6 +12,7 @@ import type { ThemeTokens } from '../theme';
 import type { Point, Rect, Size } from '../types';
 import { addOverlayText, CHROME_PAD, drawTitleBlock, type LegendEntry, resolveTitle } from './chrome';
 import type { RenderContext } from './index';
+import { recordCanvasLabel } from '../render/labelLedger';
 
 function clamp(value: number, min: number, max: number): number {
   return Math.max(min, Math.min(max, value));
@@ -104,6 +105,12 @@ function drawGaugeLegend(surface: Surface, tokens: ThemeTokens, area: Rect, entr
   const colW = measureLegendWidth(entries, font);
   const x = area.x + area.width - colW;
   let y = area.y;
+  for (let i = 0; i < entries.length; i++) {
+    recordCanvasLabel(surface.labels, {
+      x: x + LEGEND_SWATCH + 6, y: area.y + i * rowH + rowH / 2, text: entries[i].label,
+      font, color: tokens.color.text, size: labelSize, baseline: 'middle',
+    }, { role: 'legend', background: surface.evidence?.background, path: '/legend' });
+  }
 
   if (surface.headless) {
     const ctx = surface.marks.ctx;
@@ -174,6 +181,8 @@ export function drawGauge(
   context?: RenderContext,
 ): InteractionModel | void {
   const gauge = spec as GaugeSpec;
+  surface.evidence?.begin(typeof gauge.value === 'number' ? 'literal' : 'aggregate');
+  if (typeof gauge.value === 'number') surface.evidence?.data(0, 'literal');
   const ctx = surface.marks.ctx;
   const content = drawTitleBlock(surface, tokens, size, gauge.title);
   const data = gauge.data ?? [];
@@ -292,6 +301,8 @@ export function drawGauge(
 
   // Big value readout centered inside the semicircle; caption just below the diameter.
   const valueSize = clamp(radius * 0.5, 22, 72);
+  surface.evidence?.mark('value', content.x, cy - radius - trackWidth / 2, dialW,
+    radius + trackWidth / 2 + valueSize / 2, valueAngle < Math.PI ? fill : tokens.color.text);
   addOverlayText(surface, tokens, {
     left: content.x,
     top: cy - radius * 0.32 - valueSize / 2,
@@ -301,6 +312,8 @@ export function drawGauge(
     size: valueSize,
     weight: tokens.font.weight.bold,
     align: 'center',
+    background: surface.evidence?.background,
+    path: '/value',
   });
   addOverlayText(surface, tokens, {
     left: content.x,
@@ -310,6 +323,8 @@ export function drawGauge(
     color: tokens.color.textMuted,
     size: captionSize,
     align: 'center',
+    background: surface.evidence?.background,
+    path: '/label',
   });
 
   const hitTest = (px: number, py: number) => {

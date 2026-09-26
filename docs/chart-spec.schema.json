@@ -7735,7 +7735,7 @@
       "additionalProperties": false,
       "description": "A case-insensitive substring match over `field` (search box)."
     },
-    "ThemeColors": {
+    "ThemeColorsOverrides": {
       "type": "object",
       "properties": {
         "background": {
@@ -7786,81 +7786,57 @@
           "description": "Negative / down semantics."
         }
       },
-      "required": [
-        "background",
-        "surface",
-        "text",
-        "textMuted",
-        "axis",
-        "grid",
-        "border",
-        "accent",
-        "palette",
-        "positive",
-        "negative"
-      ],
       "additionalProperties": false
     },
-    "ThemeFont": {
+    "ThemeFontOverrides": {
       "type": "object",
       "properties": {
         "family": {
           "type": "string"
         },
         "size": {
-          "type": "object",
-          "properties": {
-            "tiny": {
-              "type": "number"
-            },
-            "small": {
-              "type": "number"
-            },
-            "base": {
-              "type": "number"
-            },
-            "large": {
-              "type": "number"
-            },
-            "title": {
-              "type": "number"
-            }
-          },
-          "required": [
-            "tiny",
-            "small",
-            "base",
-            "large",
-            "title"
-          ],
-          "additionalProperties": false
+          "$ref": "#/$defs/ThemeFontSizesOverrides"
         },
         "weight": {
-          "type": "object",
-          "properties": {
-            "normal": {
-              "type": "number"
-            },
-            "medium": {
-              "type": "number"
-            },
-            "bold": {
-              "type": "number"
-            }
-          },
-          "required": [
-            "normal",
-            "medium",
-            "bold"
-          ],
-          "additionalProperties": false
+          "$ref": "#/$defs/ThemeFontWeightsOverrides"
         }
       },
-      "required": [
-        "family",
-        "size",
-        "weight"
-      ],
+      "additionalProperties": false
+    },
+    "ThemeFontSizesOverrides": {
+      "type": "object",
+      "properties": {
+        "tiny": {
+          "type": "number"
+        },
+        "small": {
+          "type": "number"
+        },
+        "base": {
+          "type": "number"
+        },
+        "large": {
+          "type": "number"
+        },
+        "title": {
+          "type": "number"
+        }
+      },
+      "additionalProperties": false
+    },
+    "ThemeFontWeightsOverrides": {
+      "type": "object",
+      "properties": {
+        "normal": {
+          "type": "number"
+        },
+        "medium": {
+          "type": "number"
+        },
+        "bold": {
+          "type": "number"
+        }
+      },
       "additionalProperties": false
     },
     "ThemeInput": {
@@ -7882,82 +7858,75 @@
               "type": "boolean"
             },
             "color": {
-              "$ref": "#/$defs/ThemeColors"
+              "$ref": "#/$defs/ThemeColorsOverrides"
             },
             "font": {
-              "$ref": "#/$defs/ThemeFont"
+              "$ref": "#/$defs/ThemeFontOverrides"
             },
             "spacing": {
-              "type": "object",
-              "properties": {
-                "xs": {
-                  "type": "number"
-                },
-                "sm": {
-                  "type": "number"
-                },
-                "md": {
-                  "type": "number"
-                },
-                "lg": {
-                  "type": "number"
-                },
-                "xl": {
-                  "type": "number"
-                }
-              },
-              "required": [
-                "xs",
-                "sm",
-                "md",
-                "lg",
-                "xl"
-              ],
-              "additionalProperties": false
+              "$ref": "#/$defs/ThemeSpacingOverrides"
             },
             "radius": {
-              "type": "object",
-              "properties": {
-                "sm": {
-                  "type": "number"
-                },
-                "md": {
-                  "type": "number"
-                },
-                "lg": {
-                  "type": "number"
-                }
-              },
-              "required": [
-                "sm",
-                "md",
-                "lg"
-              ],
-              "additionalProperties": false
+              "$ref": "#/$defs/ThemeRadiiOverrides"
             },
             "stroke": {
-              "type": "object",
-              "properties": {
-                "thin": {
-                  "type": "number"
-                },
-                "base": {
-                  "type": "number"
-                },
-                "thick": {
-                  "type": "number"
-                }
-              },
-              "required": [
-                "thin",
-                "base",
-                "thick"
-              ],
-              "additionalProperties": false
+              "$ref": "#/$defs/ThemeStrokesOverrides"
             }
           }
         }
-      ]
+      ],
+      "description": "Named theme or nested token overrides; unspecified tokens retain their base values."
+    },
+    "ThemeRadiiOverrides": {
+      "type": "object",
+      "properties": {
+        "sm": {
+          "type": "number"
+        },
+        "md": {
+          "type": "number"
+        },
+        "lg": {
+          "type": "number"
+        }
+      },
+      "additionalProperties": false
+    },
+    "ThemeSpacingOverrides": {
+      "type": "object",
+      "properties": {
+        "xs": {
+          "type": "number"
+        },
+        "sm": {
+          "type": "number"
+        },
+        "md": {
+          "type": "number"
+        },
+        "lg": {
+          "type": "number"
+        },
+        "xl": {
+          "type": "number"
+        }
+      },
+      "additionalProperties": false
+    },
+    "ThemeStrokesOverrides": {
+      "type": "object",
+      "properties": {
+        "thin": {
+          "type": "number"
+        },
+        "base": {
+          "type": "number"
+        },
+        "thick": {
+          "type": "number"
+        }
+      },
+      "additionalProperties": false
     },
     "TimeUnit": {
       "type": "string",

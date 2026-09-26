@@ -50,6 +50,24 @@ import { validateSpec } from 'graphein';
 const { valid, errors, warnings } = validateSpec(spec);
 ```
 
+## Agent drafting
+
+```ts
+import { draft } from 'graphein';
+
+const result = draft(spec, { container: '#app', quality: true });
+console.log(result.spec, result.report, result.quality?.stopReason);
+```
+
+Omit `quality` for the existing **single-render default**. Opting in allows at most
+**three total whole-visual attempts**, including rollback, to fill eligible
+presentation defaults without changing data or explicit settings. Read `quality`'s
+iteration/applied/rejected history and unresolved report diagnostics. Authoring
+repair remains the separate `repair` / `repairLevel` policy. Without a container or
+headless `target`, quality reports `evaluated:false` / `stopReason:'no-target'`.
+Dashboards return `dashboardInstance`; charts retain `instance`; destroy mounted
+instances when finished.
+
 ## Documentation
 
 - [Agent Guide](https://github.com/spatney/graphein/blob/main/docs/agent-guide.md)

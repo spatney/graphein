@@ -71,6 +71,17 @@ describe('buildSlopeModel', () => {
     expect(m.series.find((s) => s.key === 'A')?.color).toBe(tokens.color.positive);
     expect(m.series.find((s) => s.key === 'B')?.color).toBe(tokens.color.negative);
   });
+
+  it('reserves a measure-title gutter separately from hidden numeric tick labels', () => {
+    const plain = build(slopeSpec());
+    const titled = build(slopeSpec({
+      encoding: { ...slopeSpec().encoding, y: { field: 'wins', title: 'Measure units' } },
+      axes: { y: { labels: false } },
+    }));
+    expect(titled.plot.x).toBeGreaterThan(plain.plot.x);
+    expect(titled.base.spec.axes?.y).toMatchObject({ show: true, labels: false });
+    expect(titled.base.spec.encoding.y.title).toBe('Measure units');
+  });
 });
 
 // --- End-to-end draw smoke ------------------------------------------------
@@ -133,6 +144,29 @@ describe('drawSlope — smoke', () => {
     expect(calls()).toBeGreaterThan(0);
     const text = surface.overlay.textContent ?? '';
     expect(text).toContain('A');
+  });
+
+  it.each([
+    [undefined, 'Measure units', false],
+    [{ labels: false }, 'Measure units', false],
+    [{ show: true }, 'Measure units', true],
+    [{ labels: true }, 'Measure units', true],
+    [{ show: true, labels: false, title: 'Axis override' }, 'Axis override', false],
+    [{ show: false }, undefined, false],
+    [{ show: false, labels: true, title: 'Axis override' }, undefined, false],
+  ] as const)('keeps measure title and tick controls independent for %j', (y, expectedTitle, expectedTicks) => {
+    const { surface } = makeSurface(820, 460);
+    const spec = slopeSpec({
+      encoding: { ...slopeSpec().encoding, y: { field: 'wins', title: 'Measure units' } },
+      ...(y ? { axes: { y } } : {}),
+    });
+    const original = JSON.stringify(spec);
+    drawSlope(surface, spec, resolveTheme('light'), { width: 820, height: 460 });
+    const title = surface.labels.records.find((label) => label.role === 'axis-title' && label.axis === 'y');
+    expect(title?.fullText).toBe(expectedTitle);
+    expect(surface.labels.records.some((label) => label.role === 'axis-label' && label.axis === 'y')).toBe(expectedTicks);
+    expect(surface.labels.suppressed.some((label) => label.axis === 'y')).toBe(false);
+    expect(JSON.stringify(spec)).toBe(original);
   });
 
   it('hides direct labels when labels:false', () => {

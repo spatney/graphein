@@ -7,11 +7,15 @@
  * every slicer behaves consistently.
  */
 
-import type { Datum } from '../../types';
+import type { Datum, Rect, Size } from '../../types';
 import type { RenderContext } from '../index';
 import type { BaseSlicerSpec } from '../../spec/types';
 import type { SelectionValue } from '../../spec/selection';
 import { uniqueValues } from '../../util/data';
+import type { Surface } from '../../render/surface';
+import type { ThemeTokens } from '../../theme';
+import { paintCanvasText, type CanvasTextCmd } from '../../render/overlayText';
+import { recordCanvasLabel, recordDomLabels } from '../../render/labelLedger';
 
 /** The param a slicer publishes to: explicit `param`, else the field name. */
 export function slicerParam(spec: BaseSlicerSpec): string {
@@ -61,4 +65,51 @@ export function emptyNotice(host: HTMLElement, message: string, color: string): 
   note.style.color = color;
   note.style.fontStyle = 'italic';
   host.appendChild(note);
+}
+
+export function paintSlicerText(
+  surface: Surface, command: CanvasTextCmd,
+  options: { background?: string; clip?: Rect; fullText?: string; budget?: number } = {},
+): void {
+  paintCanvasText(surface.marks.ctx, command);
+  recordCanvasLabel(surface.labels, command, {
+    background: options.background ?? surface.evidence?.background, clip: options.clip, path: '/field',
+    fullText: options.fullText, budget: options.budget,
+  });
+}
+
+/** Controls count actual mounted widgets/options, never the source row count. */
+export function observeSlicer(
+  surface: Surface, host: HTMLElement, controls: () => ArrayLike<HTMLElement>, tokens: ThemeTokens, size: Size,
+  title?: unknown, scrollHost?: HTMLElement,
+): void {
+  const inputRows = surface.evidence?.snapshot().data.inputRows ?? 0;
+  const background = surface.evidence?.background ?? tokens.color.background;
+  surface.collectEvidence = () => {
+    surface.evidence?.reset(size, inputRows, background);
+    surface.evidence?.begin('control');
+    surface.labels?.clear();
+    const origin = surface.root?.getBoundingClientRect();
+    const root = { x: origin?.left ?? 0, y: origin?.top ?? 0 };
+    const scrollRect = scrollHost?.getBoundingClientRect();
+    const clip = scrollRect && scrollRect.width > 0 && scrollRect.height > 0 ?
+      { x: scrollRect.left - root.x, y: scrollRect.top - root.y, width: scrollRect.width, height: scrollRect.height } :
+      { x: 0, y: 0, ...size };
+    const elements = controls();
+    for (let i = 0; i < elements.length; i++) {
+      const element = elements[i];
+      const rect = element.getBoundingClientRect();
+      const measured = rect.width > 0 && rect.height > 0;
+      if (!measured) surface.evidence?.partial('geometry');
+      const style = getComputedStyle(element);
+      if (element.tagName === 'INPUT') surface.evidence?.partial('text');
+      surface.evidence?.mark('control', measured ? rect.left - root.x : 0,
+        measured ? rect.top - root.y : 28 + i * 32, measured ? rect.width : size.width,
+        measured ? rect.height : 32, style.color || tokens.color.text, 1, clip);
+    }
+    if (!recordDomLabels(surface.labels, host, root, background, 'data-label', '/field', { x: 0, y: 0, ...size })) surface.evidence?.partial('text');
+    const subtitle = title && typeof title === 'object' ? (title as { subtitle?: string }).subtitle : undefined;
+    if (subtitle) surface.labels?.omit({ role: 'subtitle', reason: 'frame', required: true, example: subtitle, path: '/title/subtitle' });
+  };
+  surface.collectEvidence();
 }

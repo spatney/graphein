@@ -13,12 +13,14 @@ export {
   renderChartHandler,
   validateChartHandler,
   repairChartHandler,
+  recommendChartHandler,
   summarizeChartHandler,
   type ToolResult,
   type McpContent,
   type RenderArgs,
   type CritiqueArgs,
   type RepairChartArgs,
+  type RecommendChartArgs,
 } from './handlers.js';
 export { parseInlineData, parseTabularText, TabularParseError, type TabularRow } from './tabular.js';
 export {
@@ -35,4 +37,15 @@ export type {
   ValidationResult,
   JsonPatchOp,
   RenderReport,
+  AnyRenderReport,
+  DashboardRenderReport,
+  QualityOptions,
+  QualityResult,
+  QualityIteration,
+  QualityAction,
+  QualityStopReason,
+  DatasetProfile,
+  RecommendationResult,
+  RecommendedChart,
+  ChartCapabilities,
 } from './types.js';

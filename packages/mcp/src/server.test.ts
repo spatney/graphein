@@ -1,6 +1,7 @@
 import { describe, it, expect } from 'vitest';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { InMemoryTransport } from '@modelcontextprotocol/sdk/inMemory.js';
+import { renderChart } from '@graphein/node';
 import {
   critiqueChartHandler,
   listChartTypesHandler,
@@ -39,7 +40,155 @@ function textPayload(result: { content: Array<Record<string, unknown>> }) {
 }
 
 describe('handlers', () => {
+  describe('opt-in presentation quality', () => {
+    it.each([renderChartHandler, critiqueChartHandler])('retains a one-render default response', (handler) => {
+      const out = handler({ spec: lineSpec, width: 480, height: 300, dpr: 1 });
+      const payload = textPayload(out);
+      expect(payload.rendered).toBe(true);
+      expect(payload.quality).toBeUndefined();
+      expect(payload.effectiveSpec).toBeUndefined();
+      expect(JSON.parse(JSON.stringify(out.structuredContent))).toEqual(payload);
+    });
+
+    it.each([renderChartHandler, critiqueChartHandler])('returns selected spec/report and a bounded, JSON-safe history', (handler) => {
+      const input = structuredClone(lineSpec);
+      const out = handler({ spec: input, quality: true, width: 480, height: 300, dpr: 1 });
+      const payload = textPayload(out);
+      expect(payload.rendered).toBe(true);
+      expect(payload.quality.evaluated).toBe(true);
+      expect(payload.quality.renderPasses).toBeLessThanOrEqual(3);
+      expect(payload.quality.iterations).toHaveLength(payload.quality.renderPasses);
+      const selected = payload.quality.iterations.find((i: { pass: number }) => i.pass === payload.quality.selectedPass);
+      expect(selected.report).toEqual(payload.report);
+      expect(payload.effectiveSpec).toEqual(lineSpec);
+      expect(payload.authoring.profile.rowCount).toBe(lineSpec.data.length);
+      expect(payload.authoring.capabilities.aggregation.mode).toBe('rows');
+      expect(input).toEqual(lineSpec);
+      expect(JSON.parse(JSON.stringify(out.structuredContent))).toEqual(payload);
+    });
+
+    it.each([renderChartHandler, critiqueChartHandler])('reports invalid input without rendering or retrying', (handler) => {
+      const out = handler({ spec: { type: 'line' }, repair: false, quality: true });
+      const payload = textPayload(out);
+      expect(out.isError).toBe(true);
+      expect(out.content.some((c) => c.type === 'image')).toBe(false);
+      expect(payload.stage).toBe('validate');
+      expect(payload.quality).toMatchObject({ evaluated: false, renderPasses: 0, stopReason: 'invalid-spec' });
+    });
+
+    it('reports that malformed inline data never reached quality evaluation', () => {
+      const out = renderChartHandler({
+        spec: { ...lineSpec, data: 'month,users\n"2024-01,42' }, quality: true,
+      });
+      const payload = textPayload(out);
+      expect(out.isError).toBe(true);
+      expect(payload.stage).toBe('parse-data');
+      expect(payload.quality).toMatchObject({ evaluated: false, renderPasses: 0, stopReason: 'invalid-spec' });
+      expect(JSON.parse(JSON.stringify(out.structuredContent))).toEqual(payload);
+    });
+
+    it('does not apply explicit-domain or palette changes suggested by diagnostics', () => {
+      const spec = {
+        type: 'bar',
+        data: [{ category: 'A', value: 2 }, { category: 'B', value: 5 }],
+        palette: ['#223344', '#667788'],
+        encoding: { x: { field: 'category' }, y: { field: 'value', scale: { domain: [2, 4] } } },
+      };
+      const payload = textPayload(critiqueChartHandler({ spec, quality: true, width: 480, height: 300, dpr: 1 }));
+      expect(payload.effectiveSpec).toEqual(spec);
+      expect(payload.report.diagnostics.some((d: { code: string }) => d.code === 'truncated-baseline')).toBe(true);
+      expect(payload.quality.applied).toEqual([]);
+      expect(payload.quality.rejected.length).toBeGreaterThan(0);
+    });
+
+    it('keeps data-aware repair a separate explicit request', () => {
+      const spec = {
+        type: 'bar', data: [{ region: 'North', sales: 12 }, { region: 'South', sales: 9 }],
+        encoding: { x: { field: 'region' } },
+      };
+      const unchanged = textPayload(critiqueChartHandler({ spec, quality: true, repair: false }));
+      expect(unchanged.rendered).toBe(false);
+      expect(unchanged.repairsApplied).toEqual([]);
+      const repaired = textPayload(critiqueChartHandler({ spec, quality: true, repairLevel: 'data', dpr: 1 }));
+      expect(repaired.rendered).toBe(true);
+      expect(repaired.effectiveSpec.encoding.y.field).toBe('sales');
+      expect(repaired.repairDetails[0].rationale).toBeTruthy();
+      expect(spec.encoding).toEqual({ x: { field: 'region' } });
+    });
+
+    it('uses one dashboard-wide budget and preserves view-scoped evidence', () => {
+      const spec = {
+        type: 'dashboard',
+        views: [{ id: 'one', spec: kpiSpec }, { id: 'two', spec: lineSpec }],
+      };
+      const payload = textPayload(critiqueChartHandler({
+        spec, quality: true, width: 640, height: 360, dpr: 1,
+      }));
+      expect(payload.type).toBe('dashboard');
+      expect(payload.report.views.map((v: { id: string }) => v.id)).toEqual(['one', 'two']);
+      expect(payload.quality.renderPasses).toBeLessThanOrEqual(3);
+    });
+
+    it('distinguishes supplied-input profiles from rows selected for headless rendering', () => {
+      const spec = {
+        type: 'bar',
+        data: [{ category: 'A', value: 2 }, { category: 'B', value: 5 }],
+        encoding: { x: { field: 'category' }, y: { field: 'value' } },
+        params: [{
+          name: 'category',
+          select: { type: 'point', fields: ['category'] },
+          value: { kind: 'set', field: 'category', values: ['A'] },
+        }],
+        filter: [{ param: 'category' }],
+      };
+      const payload = textPayload(critiqueChartHandler({
+        spec, quality: true, width: 480, height: 300, dpr: 1,
+      }));
+      expect(payload.authoring.profile.rowCount).toBe(2);
+      expect(payload.report.evidence.data.inputRows).toBe(1);
+      expect(payload.report.markCount).toBe(1);
+      expect(payload.effectiveSpec.data).toEqual(spec.data);
+      expect(payload.quality.renderPasses).toBeLessThanOrEqual(3);
+    });
+
+    it('returns PNG bytes matching the selected effective spec after a real candidate attempt', () => {
+      const input = {
+        type: 'bar',
+        data: Array.from({ length: 24 }, (_, i) => ({
+          category: 'Total', value: i + 1, series: `A long series name ${i}`,
+        })),
+        encoding: { x: { field: 'category' }, y: { field: 'value' }, series: { field: 'series' } },
+      };
+      const out = renderChartHandler({ spec: input, quality: true, width: 380, height: 260, dpr: 1 });
+      const payload = textPayload(out);
+      expect(payload.quality.renderPasses).toBeGreaterThanOrEqual(2);
+      expect(payload.quality.renderPasses).toBeLessThanOrEqual(3);
+      const selected = renderChart(payload.effectiveSpec, { width: 380, height: 260, dpr: 1 });
+      const image = out.content.find((c) => c.type === 'image');
+      expect(image?.type === 'image' && image.data).toBe(selected.png.toString('base64'));
+      expect(payload.report).toEqual(selected.report);
+    });
+  });
+
   describe('validateChartHandler', () => {
+    it('preserves exact data evidence and caller-decision flags in validation and critique', () => {
+      const spec = {
+        type: 'bar',
+        data: [{ category: 'A', value: 2 }, { category: 'B', value: 'bad' }],
+        encoding: { x: { field: 'category' }, y: { field: 'value', type: 'quantitative' } },
+      };
+      const validation = textPayload(validateChartHandler({ spec }));
+      const critique = textPayload(critiqueChartHandler({ spec, width: 480, height: 300, dpr: 1 }));
+      for (const findings of [validation.warnings, critique.lint]) {
+        const finding = findings.find((f: { rule: string }) => f.rule === 'data-invalid-values');
+        expect(finding.requiresDecision).toBe(true);
+        expect(finding.evidence).toEqual({
+          inspectedRows: 2, present: 2, missing: 0, valid: 1, invalid: 1,
+        });
+      }
+      expect(spec.data[1].value).toBe('bad');
+    });
+
     it('passes a valid spec', () => {
       const out = validateChartHandler({ spec: lineSpec });
       expect(out.isError).toBe(false);
@@ -109,6 +258,9 @@ describe('handlers', () => {
       expect(line.requiredChannels).toEqual(expect.arrayContaining(['x', 'y']));
       expect(line.example.type).toBe('line');
       expect(Array.isArray(line.example.data)).toBe(true);
+      expect(line.capabilities.aggregation.mode).toBe('rows');
+      expect(Array.isArray(line.capabilities.fieldRoles)).toBe(true);
+      expect(Array.isArray(line.capabilities.requirements)).toBe(true);
     });
   });
 
@@ -207,6 +359,35 @@ describe('handlers', () => {
   });
 
   describe('recommendChartHandler', () => {
+    it('returns core profile/decision evidence and honors a non-transforming target size', () => {
+      const before = structuredClone(lineSpec.data);
+      const out = recommendChartHandler({ data: lineSpec.data, targetSize: { width: 240, height: 160 } });
+      const p = textPayload(out);
+      expect(p.profile).toMatchObject({ rowCount: 3, sampling: { mode: 'exact', inspectedRows: 3 } });
+      expect(['ready', 'needs-decision']).toContain(p.status);
+      expect(p.recommendations[0].evidence.targetSize).toEqual({ width: 240, height: 160 });
+      expect(p.recommendations[0].spec.data).toEqual(lineSpec.data);
+      expect(lineSpec.data).toEqual(before);
+      expect(JSON.parse(JSON.stringify(out.structuredContent))).toEqual(p);
+    });
+
+    it('finds fields beyond the first row without treating missing values as zero', () => {
+      const p = textPayload(recommendChartHandler({
+        data: [{ category: 'A' }, { category: 'B', sales: 10 }],
+      }));
+      expect(p.profile.columns.find((c: { field: string }) => c.field === 'sales'))
+        .toMatchObject({ present: 1, missing: 1 });
+      expect(p.findings.length).toBeGreaterThan(0);
+    });
+
+    it('reports no-candidate explicitly rather than inventing a chart for empty data', () => {
+      const p = textPayload(recommendChartHandler({ data: [] }));
+      expect(p.status).toBe('no-candidate');
+      expect(p.recommendations).toEqual([]);
+      expect(p.profile.rowCount).toBe(0);
+      expect(p.findings.some((f: { requiresDecision: boolean }) => f.requiresDecision)).toBe(true);
+    });
+
     it('accepts CSV text data', () => {
       const out = recommendChartHandler({
         data: 'month,users\n2024-01,4200\n2024-02,4650\n2024-03,6010',
@@ -259,6 +440,31 @@ describe('createServer (in-memory round trip)', () => {
       'composition',
     ]);
     expect(schema.properties?.intent?.description).toMatch(/analytical intent/i);
+  });
+
+  it('advertises and accepts opt-in quality while rejecting budgets above three', async () => {
+    const { client, server } = await connected();
+    try {
+      const { tools } = await client.listTools();
+      for (const name of ['render_chart', 'critique_chart']) {
+        const tool = tools.find((t) => t.name === name);
+        expect(tool?.inputSchema.properties).toHaveProperty('quality');
+        expect(tool?.inputSchema.properties).toHaveProperty('repairLevel');
+      }
+      const out = await client.callTool({
+        name: 'critique_chart', arguments: { spec: lineSpec, quality: { maxPasses: 1 }, dpr: 1 },
+      });
+      const payload = textPayload(out as { content: Array<Record<string, unknown>> });
+      expect(payload.quality.renderPasses).toBe(1);
+      expect(payload.quality.maxPasses).toBe(1);
+      const rejected = await client.callTool({
+        name: 'critique_chart', arguments: { spec: lineSpec, quality: { maxPasses: 4 } },
+      });
+      expect(rejected.isError).toBe(true);
+    } finally {
+      await client.close();
+      await server.close();
+    }
   });
 
   it('renders a chart end to end, returning an image and a critique', async () => {

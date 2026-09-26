@@ -22,7 +22,6 @@ import {
 } from '../../render/controls';
 import { formatValue } from '../../format';
 import { toKey } from '../../util/data';
-import { paintCanvasText } from '../../render/overlayText';
 import { fontString } from '../../render/text';
 import { roundedRect } from '../../shape';
 import {
@@ -30,6 +29,8 @@ import {
   publish,
   slicerLabel,
   slicerOptions,
+  observeSlicer,
+  paintSlicerText,
 } from './common';
 
 /**
@@ -47,6 +48,7 @@ export function drawDropdown(
   size: Size,
   context?: RenderContext,
 ): void {
+  surface.evidence?.begin('control');
   const s = spec as DropdownSlicerSpec;
   if (surface.headless) {
     drawDropdownCanvas(surface, s, tokens, size, context);
@@ -169,6 +171,7 @@ export function drawDropdown(
 
   trigger.addEventListener('click', openMenu);
   refreshChrome();
+  observeSlicer(surface, shell.host, () => [trigger], tokens, size, s.title);
 }
 
 function drawDropdownCanvas(
@@ -196,6 +199,7 @@ function drawDropdownCanvas(
 
   const h = Math.min(42, Math.max(32, rect.height));
   const y = rect.y + Math.max(0, (rect.height - h) * 0.12);
+  surface.evidence?.mark('control', rect.x, y, rect.width, h, tokens.color.text);
   ctx.save();
   ctx.beginPath();
   roundedRect(ctx, rect.x, y, rect.width, h, tokens.radius.md);
@@ -211,7 +215,7 @@ function drawDropdownCanvas(
   ctx.beginPath();
   ctx.rect(rect.x + tokens.spacing.sm, y, Math.max(0, rect.width - tokens.spacing.sm * 4 - 14), h);
   ctx.clip();
-  paintCanvasText(ctx, {
+  paintSlicerText(surface, {
     x: rect.x + tokens.spacing.sm,
     y: y + h / 2,
     text: label,
@@ -219,9 +223,10 @@ function drawDropdownCanvas(
     color: selected.size ? tokens.color.text : tokens.color.textMuted,
     size: tokens.font.size.base,
     baseline: 'middle',
-  });
+  }, { background: tokens.color.surface,
+    clip: { x: rect.x + tokens.spacing.sm, y, width: Math.max(0, rect.width - tokens.spacing.sm * 4 - 14), height: h } });
   ctx.restore();
-  paintCanvasText(ctx, {
+  paintSlicerText(surface, {
     x: rect.x + rect.width - tokens.spacing.sm,
     y: y + h / 2,
     text: '▾',

@@ -27,6 +27,11 @@ const FORMAT_RE = /^(\$)?(,)?(?:\.(\d+))?([f%sdeg])?$/;
 
 const cache = new Map<string, NumberFormatSpec>();
 
+/** Whether a hint uses the supported numeric mini-language rather than date tokens. */
+export function isNumberFormat(spec: string): boolean {
+  return FORMAT_RE.test(spec.trim());
+}
+
 export function parseNumberFormat(spec: string): NumberFormatSpec {
   const cached = cache.get(spec);
   if (cached) return cached;
@@ -66,17 +71,22 @@ function clampDigits(value: number, min: number, max: number): number {
 
 function applyGroup(numStr: string, group: boolean): string {
   if (!group) return numStr;
+  const exponentAt = numStr.search(/[eE]/);
+  const exponent = exponentAt < 0 ? '' : numStr.slice(exponentAt);
+  if (exponentAt >= 0) numStr = numStr.slice(0, exponentAt);
   const neg = numStr.startsWith('-');
   const body = neg ? numStr.slice(1) : numStr;
   const dot = body.indexOf('.');
   const intPart = dot === -1 ? body : body.slice(0, dot);
   const rest = dot === -1 ? '' : body.slice(dot);
-  return (neg ? '-' : '') + groupThousands(intPart) + rest;
+  return (neg ? '-' : '') + groupThousands(intPart) + rest + exponent;
 }
 
 function trimZeros(s: string): string {
-  if (s.indexOf('.') === -1) return s;
-  return s.replace(/\.?0+$/, '');
+  const exponentAt = s.search(/[eE]/);
+  const mantissa = exponentAt < 0 ? s : s.slice(0, exponentAt);
+  const exponent = exponentAt < 0 ? '' : s.slice(exponentAt);
+  return (mantissa.includes('.') ? mantissa.replace(/\.?0+$/, '') : mantissa) + exponent;
 }
 
 function formatSI(value: number, precision?: number): string {
@@ -96,7 +106,7 @@ function formatSI(value: number, precision?: number): string {
 export function formatNumber(value: number, spec?: string | NumberFormatSpec): string {
   if (value == null || Number.isNaN(value)) return '';
   if (!Number.isFinite(value)) return value > 0 ? '∞' : '-∞';
-  const f: NumberFormatSpec = typeof spec === 'string' ? parseNumberFormat(spec) : spec ?? {};
+  const f: NumberFormatSpec = typeof spec === 'string' ? parseNumberFormat(spec) : (spec ?? {});
   const { currency, group = false, precision, type = '' } = f;
 
   let body: string;
@@ -124,6 +134,8 @@ export function formatNumber(value: number, spec?: string | NumberFormatSpec): s
       // Smart default: integers stay integers; floats trim to `precision` (or 6).
       if (Number.isInteger(value)) {
         body = applyGroup(value.toString(), group);
+      } else if (precision === undefined && Math.abs(value) < 1e-6) {
+        body = trimZeros(value.toExponential(5));
       } else {
         const digits = clampDigits(precision ?? 6, 0, 100);
         body = applyGroup(trimZeros(value.toFixed(digits)), group);
@@ -131,6 +143,7 @@ export function formatNumber(value: number, spec?: string | NumberFormatSpec): s
     }
   }
 
+  if (/^-0(?:\.0+)?(?:e[+-]?\d+)?[%kMBT]?$/.test(body)) body = body.slice(1);
   if (currency) {
     const neg = body.startsWith('-');
     return (neg ? '-' : '') + currency + (neg ? body.slice(1) : body);

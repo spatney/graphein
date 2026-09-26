@@ -41,7 +41,9 @@ describe('chart-spec.schema.json', () => {
   });
 
   it('has no dangling $ref pointers', () => {
-    const refs = [...JSON.stringify(generated).matchAll(/"#\/\$defs\/([^"]+)"/g)].map((m) => m[1]);
+    const refs = [...JSON.stringify(generated).matchAll(/"#\/\$defs\/([^"]+)"/g)].map((m) =>
+      decodeURIComponent(m[1]).replace(/~1/g, '/').replace(/~0/g, '~'),
+    );
     const missing = [...new Set(refs)].filter((r) => !(r in generated.$defs));
     expect(missing).toEqual([]);
   });
@@ -52,5 +54,13 @@ describe('chart-spec.schema.json', () => {
     expect(text).not.toContain('#/definitions/');
     expect(text).not.toContain('Record<');
     expect(text).not.toContain('Partial<');
+    expect(text).not.toContain('structure-src_');
+    expect(text).not.toContain('TokenOverrides');
+  });
+
+  it('uses stable named definitions for partial nested theme tokens', () => {
+    expect(generated.$defs.ThemeColorsOverrides.properties.palette).toBeDefined();
+    expect(generated.$defs.ThemeFontSizesOverrides.properties.title).toBeDefined();
+    expect(generated.$defs.ThemeFontSizesOverrides.required ?? []).toEqual([]);
   });
 });

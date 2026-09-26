@@ -131,6 +131,90 @@ describe('buildWaterfallModel', () => {
     expect(m.connectors[0].y).toBeCloseTo(m.base.y.scale.map(m.bars[0].cumulative));
     expect(m.connectors[0].x1).toBeLessThanOrEqual(m.connectors[0].x2);
   });
+
+  it('does not invent zero changes or totals from missing cumulative inputs', () => {
+    const model = build(
+      wfSpec({
+        data: [
+          { stage: 'Start', delta: 100 },
+          { stage: 'Unknown', delta: null },
+          { stage: 'Later', delta: 20 },
+        ],
+        showTotal: true,
+      }),
+    );
+    expect(model.bars.map((bar) => bar.cumulative)).toEqual([100]);
+    expect(model.base.xTicks.map((tick) => tick.label)).toEqual(['Start', 'Unknown', 'Later']);
+    expect(model.connectors).toEqual([]);
+    expect(model.bars[0].sourceIndex).toBe(0);
+  });
+
+  it('does not treat a wholly unbound record as an unknown stage', () => {
+    const model = build(
+      wfSpec({
+        data: [
+          { unrelated: true },
+          { stage: 'Start', delta: 100 },
+          { stage: 'Change', delta: -20 },
+        ],
+        showTotal: true,
+      }),
+    );
+    expect(model.bars.map((bar) => bar.cumulative)).toEqual([100, 80, 80]);
+    expect(model.bars.filter((bar) => bar.sourceIndex !== undefined)).toHaveLength(2);
+  });
+
+  it('renders no bars for entirely unusable changes, even with showTotal', () => {
+    const model = build(
+      wfSpec({
+        data: [
+          { stage: 'A', delta: 'not-a-number' },
+          { stage: 'B', delta: Infinity },
+        ],
+        showTotal: true,
+      }),
+    );
+    expect(model.bars).toEqual([]);
+    expect(model.connectors).toEqual([]);
+  });
+
+  it('keeps explicitly declared totals valid without a supplied delta', () => {
+    const model = build(
+      wfSpec({
+        data: [{ stage: 'Start', delta: 100 }, { stage: 'Subtotal' }],
+        totals: ['Subtotal'],
+      }),
+    );
+    expect(model.bars.map((bar) => bar.displayValue)).toEqual([100, 100]);
+  });
+
+  it('lays repeated stage names out in data order instead of overlapping them', () => {
+    const model = build(
+      wfSpec({
+        data: [
+          { stage: 'Change', delta: 100 },
+          { stage: 'Change', delta: -20 },
+        ],
+      }),
+    );
+    expect(model.bars[0].rect.x + model.bars[0].rect.width).toBeLessThan(model.bars[1].rect.x);
+    expect(model.bars[0].key).not.toBe(model.bars[1].key);
+    expect(model.bars.map((bar) => bar.cumulative)).toEqual([100, 80]);
+  });
+
+  it('does not generate infinite geometry when a cumulative sum overflows', () => {
+    const model = build(
+      wfSpec({
+        data: [
+          { stage: 'A', delta: 1e308 },
+          { stage: 'B', delta: 1e308 },
+        ],
+        showTotal: true,
+      }),
+    );
+    expect(model.bars).toHaveLength(1);
+    expect(Object.values(model.bars[0].rect).every(Number.isFinite)).toBe(true);
+  });
 });
 
 // --- End-to-end draw smoke ------------------------------------------------
@@ -195,7 +279,8 @@ describe('drawWaterfall — smoke', () => {
     expect(model).toBeTruthy();
     const geo = build(wfSpec());
     const r = geo.bars[1].rect;
-    const hover = model && 'hitTest' in model ? model.hitTest(r.x + r.width / 2, r.y + r.height / 2) : null;
+    const hover =
+      model && 'hitTest' in model ? model.hitTest(r.x + r.width / 2, r.y + r.height / 2) : null;
     expect(hover?.content.title).toBe('Q1');
     expect(hover?.content.rows.some((row) => row.label === 'running total')).toBe(true);
   });
@@ -212,9 +297,15 @@ describe('drawWaterfall — smoke', () => {
 
   it('dims non-matching bars under emphasis', () => {
     const { surface, alphas } = makeSurface();
-    drawWaterfall(surface, wfSpec(), resolveTheme('light'), { width: 640, height: 400 }, {
-      emphasis: { match: (row) => row.stage === 'Q1', dim: 0.3 },
-    });
+    drawWaterfall(
+      surface,
+      wfSpec(),
+      resolveTheme('light'),
+      { width: 640, height: 400 },
+      {
+        emphasis: { match: (row) => row.stage === 'Q1', dim: 0.3 },
+      },
+    );
 
     expect(alphas).toContain(0.3);
     expect(alphas).toContain(1);
@@ -225,7 +316,10 @@ describe('drawWaterfall — smoke', () => {
     drawWaterfall(
       surface,
       wfSpec({
-        data: Array.from({ length: 24 }, (_v, i) => ({ stage: `Stage ${i}`, delta: i % 2 === 0 ? 20 : -18 })),
+        data: Array.from({ length: 24 }, (_v, i) => ({
+          stage: `Stage ${i}`,
+          delta: i % 2 === 0 ? 20 : -18,
+        })),
       }),
       resolveTheme('light'),
       { width: 640, height: 400 },

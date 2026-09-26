@@ -17,8 +17,13 @@ function assertDomain(domain: [number, number], base: number): void {
     throw new Error('logScale base must be a finite positive number other than 1');
   }
 
-  if (domain[0] === 0 || domain[1] === 0 || domain[0] * domain[1] <= 0) {
-    throw new Error('logScale domain must be strictly positive or strictly negative');
+  if (
+    !domain.every(Number.isFinite) ||
+    domain[0] === 0 ||
+    domain[1] === 0 ||
+    Math.sign(domain[0]) !== Math.sign(domain[1])
+  ) {
+    throw new Error('logScale domain must be strictly positive or strictly negative and finite');
   }
 }
 
@@ -30,7 +35,8 @@ function untransform(value: number, sign: number, base: number): number {
   return sign > 0 ? base ** value : -(base ** -value);
 }
 
-function logTicks(domain: [number, number], base: number): number[] {
+function logTicks(domain: [number, number], base: number, count: number): number[] {
+  base = base < 1 ? 1 / base : base;
   const sign = domain[0] < 0 ? -1 : 1;
   const reverse = domain[1] < domain[0];
   const min = Math.min(Math.abs(domain[0]), Math.abs(domain[1]));
@@ -38,9 +44,13 @@ function logTicks(domain: [number, number], base: number): number[] {
   const first = Math.ceil(Math.log(min) / Math.log(base) - 1e-12);
   const last = Math.floor(Math.log(max) / Math.log(base) + 1e-12);
   const values: number[] = [];
+  const intervals = Number.isFinite(count) ? Math.max(1, Math.floor(count)) : 10;
+  const stride = Math.max(1, Math.ceil((last - first) / intervals));
 
-  for (let exponent = first; exponent <= last; exponent += 1) {
-    values.push(sign * base ** exponent);
+  for (let offset = 0; offset <= Math.floor((last - first) / stride); offset += 1) {
+    const value = sign * base ** (first + offset * stride);
+    if (Number.isFinite(value) && value !== 0 && values[values.length - 1] !== value)
+      values.push(value);
   }
 
   if (sign < 0) {
@@ -51,12 +61,15 @@ function logTicks(domain: [number, number], base: number): number[] {
 }
 
 function niceLogDomain(domain: [number, number], base: number): [number, number] {
+  base = base < 1 ? 1 / base : base;
   const sign = domain[0] < 0 ? -1 : 1;
   const reverse = domain[1] < domain[0];
   const min = Math.min(Math.abs(domain[0]), Math.abs(domain[1]));
   const max = Math.max(Math.abs(domain[0]), Math.abs(domain[1]));
-  const niceMin = sign * base ** Math.floor(Math.log(min) / Math.log(base) + 1e-12);
-  const niceMax = sign * base ** Math.ceil(Math.log(max) / Math.log(base) - 1e-12);
+  const lower = base ** Math.floor(Math.log(min) / Math.log(base) + 1e-12);
+  const upper = base ** Math.ceil(Math.log(max) / Math.log(base) - 1e-12);
+  const niceMin = sign * (lower > 0 && Number.isFinite(lower) ? lower : min);
+  const niceMax = sign * (upper > 0 && Number.isFinite(upper) ? upper : max);
 
   if (sign < 0) {
     return reverse ? [niceMin, niceMax] : [niceMax, niceMin];
@@ -107,8 +120,8 @@ export function logScale(opts: LogScaleOptions): ContinuousScale {
       const input = clamp ? clampValue(pixel, Math.min(r0, r1), Math.max(r0, r1)) : pixel;
       return untransform(d0 + ((input - r0) / (r1 - r0)) * (d1 - d0), sign, base);
     },
-    ticks(): number[] {
-      return logTicks(domain, base);
+    ticks(count = 10): number[] {
+      return logTicks(domain, base, count);
     },
     tickFormat(): (v: number) => string {
       return (value: number) => formatNumber(value, 12);

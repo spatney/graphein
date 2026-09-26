@@ -45,11 +45,15 @@ describe('validateSpec — facet', () => {
   });
 
   it('rejects a non-positive / non-integer column count', () => {
-    expect(validateSpec({ ...lineSpec(), facet: { field: 'region', columns: 0 } }).errors.map((e) => e.path)).toContain(
-      'facet.columns',
-    );
     expect(
-      validateSpec({ ...lineSpec(), facet: { field: 'region', columns: 2.5 } }).errors.map((e) => e.path),
+      validateSpec({ ...lineSpec(), facet: { field: 'region', columns: 0 } }).errors.map(
+        (e) => e.path,
+      ),
+    ).toContain('facet.columns');
+    expect(
+      validateSpec({ ...lineSpec(), facet: { field: 'region', columns: 2.5 } }).errors.map(
+        (e) => e.path,
+      ),
     ).toContain('facet.columns');
   });
 
@@ -94,8 +98,16 @@ describe('buildFacetModels', () => {
   });
 
   it('orders panels by sort direction', () => {
-    const asc = buildFacetModels(lineSpec({ facet: { field: 'region', sort: 'ascending' } }), tokens(), SIZE)!;
-    const desc = buildFacetModels(lineSpec({ facet: { field: 'region', sort: 'descending' } }), tokens(), SIZE)!;
+    const asc = buildFacetModels(
+      lineSpec({ facet: { field: 'region', sort: 'ascending' } }),
+      tokens(),
+      SIZE,
+    )!;
+    const desc = buildFacetModels(
+      lineSpec({ facet: { field: 'region', sort: 'descending' } }),
+      tokens(),
+      SIZE,
+    )!;
     expect(asc.panels.map((p) => p.value)).toEqual(['East', 'South', 'West']);
     expect(desc.panels.map((p) => p.value)).toEqual(['West', 'South', 'East']);
   });
@@ -120,7 +132,11 @@ describe('buildFacetModels', () => {
   });
 
   it('honors an explicit column count and lays panels on a grid', () => {
-    const layout = buildFacetModels(lineSpec({ facet: { field: 'region', columns: 1 } }), tokens(), SIZE)!;
+    const layout = buildFacetModels(
+      lineSpec({ facet: { field: 'region', columns: 1 } }),
+      tokens(),
+      SIZE,
+    )!;
     expect(layout.columns).toBe(1);
     expect(layout.rows).toBe(3);
     // One column → every panel shares the same left edge, stacked top to bottom.
@@ -132,7 +148,11 @@ describe('buildFacetModels', () => {
   });
 
   it('offsets panels into distinct grid cells (2 columns)', () => {
-    const layout = buildFacetModels(lineSpec({ facet: { field: 'region', columns: 2 } }), tokens(), SIZE)!;
+    const layout = buildFacetModels(
+      lineSpec({ facet: { field: 'region', columns: 2 } }),
+      tokens(),
+      SIZE,
+    )!;
     expect(layout.columns).toBe(2);
     // Panel 0 (col 0) is left of panel 1 (col 1); panel 2 wraps back to col 0.
     expect(layout.panels[0].model.plot.x).toBeLessThan(layout.panels[1].model.plot.x);
@@ -175,5 +195,56 @@ describe('buildFacetModels', () => {
     };
     const layout = buildFacetModels(spec, tokens(), SIZE)!;
     expect(layout.panels).toHaveLength(3);
+  });
+
+  it.each(['line', 'area', 'bar', 'scatter'] as const)(
+    'keeps compact %s panels and their captions instead of collapsing the plot',
+    (type) => {
+      const spec = {
+        ...lineSpec(),
+        type,
+        data: ['North', 'South', 'East', 'West'].flatMap((region) => [
+          { region, month: 'Jan', sales: 5 },
+          { region, month: 'Feb', sales: 10 },
+        ]),
+        facet: { field: 'region', columns: 1 },
+        title: 'Sales',
+      };
+      const layout = buildFacetModels(spec, tokens(), { width: 240, height: 160 })!;
+      expect(layout.columns).toBe(1);
+      for (const panel of layout.panels) {
+        expect(panel.model.plot.height).toBeGreaterThanOrEqual(8);
+        expect(panel.model.plot.width).toBeGreaterThanOrEqual(24);
+        expect(panel.model.frame.titleRect).toBeDefined();
+        expect(panel.model.tokens.font.size.title).toBe(tokens().font.size.base);
+        expect(panel.compactAxes).toEqual(['x', 'y']);
+      }
+    },
+  );
+
+  it('honors explicit hidden legends and explicit panel axes', () => {
+    const spec: LineSpec = {
+      ...lineSpec(),
+      legend: false,
+      axes: { x: { show: true, labels: true } },
+      encoding: { ...lineSpec().encoding, series: { field: 'region' } },
+    };
+    const layout = buildFacetModels(spec, tokens(), { width: 240, height: 160 })!;
+    expect(layout.legendItems).toBeUndefined();
+    expect(layout.panels.every((panel) => panel.model.spec.axes?.x?.show)).toBe(true);
+    expect(layout.panels.every((panel) => !panel.compactAxes?.includes('x'))).toBe(true);
+  });
+
+  it('uses the shared nested-field accessor for facet values', () => {
+    const spec: LineSpec = {
+      ...lineSpec(),
+      data: rows.map((row) => ({ ...row, location: { region: row.region } })),
+      facet: { field: 'location.region' },
+    };
+    expect(buildFacetModels(spec, tokens(), SIZE)?.panels.map((panel) => panel.value)).toEqual([
+      'East',
+      'South',
+      'West',
+    ]);
   });
 });

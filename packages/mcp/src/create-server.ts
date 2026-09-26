@@ -24,10 +24,10 @@ export const VERSION = '0.3.0';
 const SERVER_INSTRUCTIONS = `Graphein is an agent-first data-visualization library: you describe a chart as one JSON ChartSpec ({ type, data, encoding, ... }) and it renders. This server lets you build correct charts without prior knowledge of the API.
 
 Workflow:
-1. Call list_chart_types to see every supported chart type with required channels and starter specs; read graphein://agent-guide (and graphein://schema for exact fields) only when you need deeper detail.
+1. Call list_chart_types to see every supported chart type with required channels, field roles, aggregation behavior, cardinality caveats, and starter specs; read graphein://agent-guide (and graphein://schema for exact fields) only when you need deeper detail.
 2. Shape data as tidy rows — one row per observation, one column per variable. Tools that accept rows also accept CSV/TSV text with a header row.
-3. Use recommend_chart when you want ranked specs from data, or start from a list_chart_types starter.
-4. Emit a ChartSpec and call critique_chart for report-only diagnostics, or render_chart when you need the PNG plus critique. Both validate, auto-repair safe mistakes, render headlessly, and return lint/report feedback.
+3. Use recommend_chart when you want ranked specs from data, or start from a list_chart_types starter. Inspect profile, findings, and status: needs-decision/no-candidate are not permission to guess aggregation, date roles, missing values, or geometry.
+4. Emit a ChartSpec and call critique_chart for report-only diagnostics, or render_chart when you need the PNG plus critique. Both validate, auto-repair safe mistakes, render headlessly once by default, and return lint/report feedback. Opt in with quality:true for presentation-default improvements within three TOTAL whole-visual renders, including restoration. Read effectiveSpec, quality history and unresolved diagnostics; the loop never changes data or explicit settings.
 5. If a spec is invalid, validate_chart, critique_chart, and render_chart return structured errors with JSON-Patch fixes. Apply them or call repair_chart; use repair_chart level "data" to infer missing encodings or close field-name typos from the spec's own data.
 Use summarize_chart for deterministic alt-text. Every type rasterizes headlessly, including kpi, table, matrix, slicers and dashboard (static canvas snapshots).`;
 
@@ -49,6 +49,19 @@ const intentSchema = z
   .describe(
     'Optional analytical intent used to rank recommendations: trend, comparison, distribution, relationship, or composition.',
   );
+
+const qualitySchema = z.union([
+  z.boolean(),
+  z.object({
+    maxPasses: z.union([z.literal(1), z.literal(2), z.literal(3)]).optional()
+      .describe('Total whole-visual render ceiling including initial and rollback passes (default 3).'),
+  }).strict(),
+]).optional().describe(
+  'Opt in to bounded presentation-default improvement. Default false: one render. Never alters data, encodings, explicit palettes/domains, or other caller settings. Returns effectiveSpec and quality history. Mutable targets reserve a rollback pass.',
+);
+
+const repairLevelSchema = z.enum(['safe', 'data']).optional()
+  .describe('Independent repair policy: safe (default), or explicitly opt in to data-aware field/encoding inference.');
 
 /**
  * Build a fully-configured Graphein MCP server. The caller connects it to a
@@ -77,6 +90,8 @@ export function createServer(): McpServer {
           .boolean()
           .optional()
           .describe('Auto-apply safe repairs before rendering when the spec is invalid (default true).'),
+        repairLevel: repairLevelSchema,
+        quality: qualitySchema,
       },
     },
     async (args) => renderChartHandler(args),
@@ -97,6 +112,8 @@ export function createServer(): McpServer {
           .boolean()
           .optional()
           .describe('Auto-apply safe repairs before rendering when the spec is invalid (default true).'),
+        repairLevel: repairLevelSchema,
+        quality: qualitySchema,
       },
     },
     async (args) => critiqueChartHandler(args),
@@ -118,11 +135,15 @@ export function createServer(): McpServer {
     {
       title: 'Recommend Graphein chart specs',
       description:
-        'Profile tidy rows and return ranked, ready-to-render ChartSpecs with rationale. Use this before guessing a chart type or encoding.',
+        'Profile tidy rows and return ranked ChartSpecs with rationale, profile evidence, alternatives, and explicit needs-decision/no-candidate findings. Use this before guessing a chart type or encoding; no supplied data is changed.',
       inputSchema: {
         data: dataRowsSchema,
         intent: intentSchema,
         maxResults: z.number().int().positive().optional(),
+        targetSize: z.object({
+          width: z.number().positive(),
+          height: z.number().positive(),
+        }).optional().describe('Optional target CSS-pixel size for layout guidance only; does not filter or group data.'),
       },
     },
     async (args) => recommendChartHandler(args),
@@ -150,7 +171,7 @@ export function createServer(): McpServer {
     {
       title: 'List Graphein chart types',
       description:
-        'Return every supported chart type with its purpose, required channels/properties, and a minimal runnable starter spec. Use this before reading the full schema when you just need to know what chart families exist.',
+        'Return every supported chart type with purpose, required channels/properties, field roles, aggregation semantics, cardinality guidance, supported features, and a minimal runnable starter. Use this before reading the full schema.',
       inputSchema: {},
     },
     async () => listChartTypesHandler(),

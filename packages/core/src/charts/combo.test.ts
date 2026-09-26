@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { describe, it, expect, beforeAll } from 'vitest';
+import { describe, it, expect, beforeAll, vi } from 'vitest';
 import { validateSpec } from '../spec/validate';
 import { lintSpec } from '../spec/lint';
 import type { ChartSpec, ComboSpec } from '../spec/types';
@@ -8,6 +8,8 @@ import type { Surface } from '../render/surface';
 import { buildComboModel } from '../runtime/combo';
 import { renderToContext } from '../runtime/headless';
 import { drawCombo } from './combo';
+import { LabelLedger } from '../render/labelLedger';
+import * as comboRuntime from '../runtime/combo';
 
 beforeAll(() => {
   HTMLCanvasElement.prototype.getContext = (() =>
@@ -189,6 +191,58 @@ function fakeContext(): { ctx: CanvasRenderingContext2D; calls: () => number } {
 }
 
 describe('drawCombo — smoke', () => {
+  it('uses the frame right-axis budget rather than borrowing the axis-title band', () => {
+    const spec = comboSpec();
+    const model = build(spec);
+    const { ctx } = fakeContext();
+    const labels = new LabelLedger();
+    const surface = { headless: true, marks: { ctx }, width: 600, height: 400, labels } as unknown as Surface;
+    drawCombo(surface, spec, resolveTheme('light'), { width: 600, height: 400 });
+    const right = labels.records.filter((label) => label.role === 'axis-label' && label.path === '/layers/1/encoding/y');
+    expect(model.frame.y2LabelMaxWidth).toBeGreaterThan(0);
+    expect(right.length).toBeGreaterThan(0);
+    for (const label of right) expect(label.budget).toBeLessThanOrEqual(model.frame.y2LabelMaxWidth!);
+  });
+
+  it('reports right-axis identifying text that cannot fit a zero text budget', () => {
+    const spec = comboSpec();
+    const model = build(spec);
+    model.frame.y2LabelMaxWidth = 0;
+    const builder = vi.spyOn(comboRuntime, 'buildComboModel').mockReturnValue(model);
+    const { ctx } = fakeContext();
+    const labels = new LabelLedger();
+    const surface = { headless: true, marks: { ctx }, width: 600, height: 400, labels } as unknown as Surface;
+    try {
+      drawCombo(surface, spec, resolveTheme('light'), { width: 600, height: 400 });
+      expect(labels.records.some((label) => label.role === 'axis-label' && label.path === '/layers/1/encoding/y')).toBe(false);
+      expect(labels.suppressed).toContainEqual(expect.objectContaining({
+        role: 'axis-label', reason: 'unreadable', required: true,
+        count: model.right!.ticks.length, path: '/layers/1/encoding/y',
+      }));
+    } finally {
+      builder.mockRestore();
+    }
+  });
+
+  it('retains the legacy available-width fallback for frames without a secondary budget', () => {
+    const spec = comboSpec();
+    const model = build(spec);
+    delete model.frame.y2LabelMaxWidth;
+    const expected = Math.max(0, model.frame.originX + model.frame.width - (model.plot.x + model.plot.width + 10) - 2);
+    const builder = vi.spyOn(comboRuntime, 'buildComboModel').mockReturnValue(model);
+    const { ctx } = fakeContext();
+    const labels = new LabelLedger();
+    const surface = { headless: true, marks: { ctx }, width: 600, height: 400, labels } as unknown as Surface;
+    try {
+      drawCombo(surface, spec, resolveTheme('light'), { width: 600, height: 400 });
+      const right = labels.records.filter((label) => label.role === 'axis-label' && label.path === '/layers/1/encoding/y');
+      expect(right.length).toBeGreaterThan(0);
+      expect(right.every((label) => label.budget === expected)).toBe(true);
+    } finally {
+      builder.mockRestore();
+    }
+  });
+
   it('renders without throwing and emits axis + legend text', () => {
     const { ctx, calls } = fakeContext();
     const surface = {

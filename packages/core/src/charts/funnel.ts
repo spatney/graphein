@@ -19,6 +19,7 @@ export interface Stage {
   category: unknown;
   color: string;
   rgba: RGBA;
+  sourceRows?: number;
 }
 
 /** Aggregate (sum) value by stage, preserving first-seen order. */
@@ -27,7 +28,7 @@ export function buildStages(spec: FunnelSpec, palette: string[]): Stage[] {
   const readValue = accessor(spec.encoding.value.field);
   const colorScale = ordinalColorScale({ palette });
   const order: string[] = [];
-  const totals = new Map<string, { category: unknown; value: number }>();
+  const totals = new Map<string, { category: unknown; value: number; count: number }>();
 
   for (const row of spec.data ?? []) {
     const category = readStage(row);
@@ -35,16 +36,16 @@ export function buildStages(spec: FunnelSpec, palette: string[]): Stage[] {
     const value = toNumber(readValue(row));
     if (!Number.isFinite(value)) continue;
     const cur = totals.get(key);
-    if (cur) cur.value += value;
+    if (cur) { cur.value += value; cur.count++; }
     else {
-      totals.set(key, { category, value });
+      totals.set(key, { category, value, count: 1 });
       order.push(key);
     }
   }
 
   const stages: Stage[] = [];
   for (const key of order) {
-    const { category, value } = totals.get(key)!;
+    const { category, value, count } = totals.get(key)!;
     if (value <= 0) continue;
     const rgba = colorScale.map(key);
     stages.push({
@@ -54,6 +55,7 @@ export function buildStages(spec: FunnelSpec, palette: string[]): Stage[] {
       category,
       color: rgbaToCss(rgba),
       rgba,
+      sourceRows: count,
     });
   }
   return stages;
@@ -103,6 +105,8 @@ export function drawFunnel(
   size: Size,
   context?: RenderContext,
 ): InteractionModel | void {
+  surface.evidence?.begin('aggregate');
+  surface.evidence?.data(0, 'aggregate');
   const funnel = spec as FunnelSpec;
   const ctx = surface.marks.ctx;
   const stageField = funnel.encoding.stage.field;
@@ -152,6 +156,7 @@ export function drawFunnel(
   const sketch = resolveSketch(spec);
   const pen = sketch ? new RoughPen(ctx, sketch) : null;
   const bands: { top: number; bottom: number; topHalf: number; botHalf: number }[] = [];
+  surface.evidence?.data(stages.reduce((n, s) => n + (s.sourceRows ?? 0), 0), 'aggregate');
 
   ctx.save();
   for (let i = 0; i < n; i++) {
@@ -181,6 +186,8 @@ export function drawFunnel(
       ctx.fillStyle = s.color;
       ctx.fill();
     }
+    surface.evidence?.mark('stage', cx - Math.max(topHalf, botHalf), top, Math.max(topHalf, botHalf) * 2,
+      bottom - top, s.color, alphaOf(s), undefined, 1, undefined, alphaOf(s) < 1);
     ctx.globalAlpha = 1;
   }
   ctx.restore();
@@ -193,7 +200,9 @@ export function drawFunnel(
   if (showLabels) {
     const rowGap = 2;
     const valueFont = fontString(tokens.font.size.tiny, tokens.font.family, tokens.font.weight.normal);
-    const labelBlockH = tokens.font.size.small * 1.2 + rowGap + tokens.font.size.tiny * 1.2;
+    const fullBlockH = tokens.font.size.small * 1.2 + rowGap + tokens.font.size.tiny * 1.2;
+    const valuesFitVertically = bandH >= fullBlockH;
+    const labelBlockH = valuesFitVertically ? fullBlockH : tokens.font.size.small * 1.2;
     const capacity = Math.max(1, Math.floor(content.height / Math.max(labelBlockH, tokens.font.size.small * 1.2)));
     const labelBudget = Math.max(0, labelW - 8);
     const candidates = stages
@@ -201,8 +210,7 @@ export function drawFunnel(
       .filter(
         ({ i }) =>
           labelBudget >= 8 &&
-          measureText(stages[i].label, labelFont).width <= labelBudget &&
-          measureText(formatValue(stages[i].value, valueFormat), valueFont).width <= labelBudget,
+          measureText(stages[i].label, labelFont).width <= labelBudget * 2,
       );
     const labelled = new Set(
       (candidates.length <= capacity
@@ -214,6 +222,7 @@ export function drawFunnel(
       ).sort((a, b) => a - b),
     );
     const labelOrder = [...labelled];
+    surface.labels?.omit({ role: 'data-label', reason: 'unreadable', required: true, count: n - labelled.size, path: '/labels' });
     const labelYs = spreadCenters(
       labelOrder.map((i) => (bands[i].top + bands[i].bottom) / 2),
       labelBlockH,
@@ -232,6 +241,7 @@ export function drawFunnel(
 
       // Stage name + value in the left gutter.
       const labelTop = clamp(midY - labelBlockH / 2, content.y, content.y + content.height - labelBlockH);
+      const valueText = formatValue(s.value, valueFormat);
       addOverlayText(surface, tokens, {
         left: content.x,
         top: labelTop,
@@ -242,15 +252,16 @@ export function drawFunnel(
         opacity: dim ? 0.5 : 1,
         maxWidth: labelBudget,
       });
-      addOverlayText(surface, tokens, {
+      if (valuesFitVertically && measureText(valueText, valueFont).width <= labelBudget) addOverlayText(surface, tokens, {
         left: content.x,
         top: labelTop + tokens.font.size.small * 1.2 + rowGap,
-        text: formatValue(s.value, valueFormat),
+        text: valueText,
         color: tokens.color.textMuted,
         size: tokens.font.size.tiny,
         opacity: dim ? 0.5 : 1,
         maxWidth: labelBudget,
       });
+      else surface.labels?.omit({ role: 'data-label', reason: 'space', required: false, example: valueText, path: '/labels' });
 
       // Retained % in a themed pill so it reads identically on every fill. When
       // the pill is wider than the segment at this row, place it just outside to

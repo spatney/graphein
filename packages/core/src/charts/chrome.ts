@@ -12,6 +12,7 @@ import type { Surface } from '../render/surface';
 import type { ThemeTokens } from '../theme';
 import type { Rect, Size } from '../types';
 import { fontString, measureText } from '../render/text';
+import { computeFrame, NO_PADDING } from '../layout';
 import {
   overlayTextToCanvasCmd,
   paintCanvasText,
@@ -67,6 +68,9 @@ interface TextSpec {
   maxWidth?: number;
   /** Classification recorded in the label ledger for diagnostics. */
   role?: LabelRole;
+  background?: string;
+  path?: string;
+  axis?: 'x' | 'y';
 }
 
 /** Append an absolutely-positioned text node to the overlay. Returns the node. */
@@ -96,6 +100,12 @@ export function addOverlayText(surface: Surface, tokens: ThemeTokens, o: TextSpe
     angle,
     size: o.size,
     budget,
+    color: o.color,
+    opacity: o.opacity ?? 1,
+    background: o.pill && (o.opacity ?? 1) < 1 ? undefined : o.pill?.background ?? o.background ??
+      (o.role && o.role !== 'data-label' && o.role !== 'annotation' ? surface.evidence?.background : undefined),
+    path: o.path,
+    axis: o.axis,
   });
 
   if (surface.headless) {
@@ -189,12 +199,8 @@ export interface LegendEntry {
   symbol?: 'square' | 'circle' | 'line';
 }
 
-/** A vertical legend may never claim more than this share of the area's width. */
-const MAX_LEGEND_WIDTH_FRACTION = 0.3;
 const LEGEND_SWATCH = 11;
 const LEGEND_LABEL_GAP = 6;
-const LEGEND_ITEM_GAP = 16;
-const LEGEND_ROW_GAP = 4;
 
 interface LegendRowInput {
   x: number;
@@ -283,6 +289,10 @@ function paintLegendRow(
     angle: 0,
     size: labelSize,
     budget: row.budget,
+    color: row.color,
+    opacity: 1,
+    background: surface.evidence?.background,
+    path: '/legend',
   });
 }
 
@@ -291,7 +301,7 @@ function paintLegendRow(
  * rect remaining after reserving space for it.
  *
  * - position 'top' | 'bottom': centered horizontal rows, packed to the area width
- * - position 'right': a vertical stack on the right
+ * - position 'left' | 'right': a vertical stack in the corresponding gutter
  *
  * Both orientations reserve exactly the space they draw. Long labels ellipsize to
  * their column rather than overflowing, and entries that cannot fit collapse into
@@ -302,105 +312,38 @@ export function drawCategoricalLegend(
   tokens: ThemeTokens,
   area: Rect,
   entries: LegendEntry[],
-  position: 'top' | 'bottom' | 'right' = 'right',
+  position: 'top' | 'bottom' | 'left' | 'right' = 'right',
 ): Rect {
   if (entries.length === 0) return area;
   const f = tokens.font;
   const labelSize = f.size.small;
-  const rowH = Math.round(labelSize * 1.7);
   const font = fontString(labelSize, f.family, f.weight.normal);
-  const swatchFor = (e: LegendEntry): number =>
-    legendSwatchWidth(e.symbol as LegendSymbol, LEGEND_SWATCH) + LEGEND_LABEL_GAP;
-
-  if (position === 'right') {
-    const cap = Math.max(0, area.width * MAX_LEGEND_WIDTH_FRACTION);
-    const maxRows = Math.max(1, Math.floor(area.height / rowH));
-    const overflowing = entries.length > maxRows;
-    const shown = overflowing ? entries.slice(0, Math.max(0, maxRows - 1)) : entries;
-    const overflow = entries.length - shown.length;
-    const budget = Math.max(0, cap - LEGEND_SWATCH - 3 - LEGEND_LABEL_GAP);
-    const fitted = shown.map((e) => ({ entry: e, ...fitLabel(e.label, budget, font) }));
-    const overflowText = overflow > 0 ? `+${overflow} more` : null;
-
-    let maxLabel = 0;
-    for (const it of fitted) maxLabel = Math.max(maxLabel, measureText(it.text, font).width);
-    if (overflowText) maxLabel = Math.max(maxLabel, measureText(overflowText, font).width);
-    const colW = Math.ceil(LEGEND_SWATCH + LEGEND_LABEL_GAP + maxLabel + 4);
-    const x = area.x + area.width - colW;
-    const rows = fitted.length + (overflowText ? 1 : 0);
-    let y = area.y + Math.max(0, (area.height - rows * rowH) / 2);
-
-    for (const it of fitted) {
-      paintLegendRow(surface, tokens, font, labelSize, {
-        x,
-        midY: y + rowH / 2,
-        text: it.text,
-        fullText: it.entry.label,
-        truncated: it.truncated,
-        budget,
-        color: tokens.color.text,
-        entry: it.entry,
-      });
-      y += rowH;
-    }
-    if (overflowText) {
-      paintLegendRow(surface, tokens, font, labelSize, {
-        x,
-        midY: y + rowH / 2,
-        text: overflowText,
-        fullText: overflowText,
-        truncated: false,
-        budget,
-        color: tokens.color.textMuted,
-      });
-    }
-    return {
-      x: area.x,
-      y: area.y,
-      width: Math.max(0, area.width - colW - LEGEND_ITEM_GAP),
-      height: area.height,
-    };
+  const frame = computeFrame({
+    width: area.width, height: area.height, originX: area.x, originY: area.y,
+    padding: NO_PADDING, font: f, legend: { items: entries, position },
+  });
+  const shown = frame.legendItems ?? [];
+  surface.labels?.omit({
+    role: 'legend', reason: frame.dropped.includes('legend') ? 'frame' : 'space',
+    required: true, count: entries.length - shown.length, path: '/legend',
+  });
+  for (const entry of shown) {
+    const fitted = fitLabel(entry.label, frame.legendLabelMaxWidth, font);
+    paintLegendRow(surface, tokens, font, labelSize, {
+      x: entry.x, midY: entry.y + LEGEND_SWATCH / 2,
+      text: fitted.text, fullText: entry.label, truncated: fitted.truncated,
+      budget: frame.legendLabelMaxWidth, color: tokens.color.text, entry,
+    });
   }
-
-  // Horizontal (top/bottom): pack entries into rows of `area.width` so the band
-  // reserved below matches what is actually drawn. Estimating a single row here
-  // used to let a wrapped legend overlap the plot.
-  const budget = Math.max(0, area.width - LEGEND_SWATCH - 3 - LEGEND_LABEL_GAP);
-  const fitted = entries.map((e) => ({ entry: e, ...fitLabel(e.label, budget, font) }));
-  const widths = fitted.map((it) => swatchFor(it.entry) + measureText(it.text, font).width);
-  const rows: { items: number[]; width: number }[] = [{ items: [], width: 0 }];
-  widths.forEach((w, i) => {
-    const row = rows[rows.length - 1];
-    if (row.items.length && row.width + LEGEND_ITEM_GAP + w > area.width) {
-      rows.push({ items: [i], width: w });
-    } else {
-      row.width += (row.items.length ? LEGEND_ITEM_GAP : 0) + w;
-      row.items.push(i);
-    }
-  });
-  const barH = rows.length * rowH + (rows.length - 1) * LEGEND_ROW_GAP;
-  const barTop = position === 'top' ? area.y : area.y + area.height - barH;
-
-  rows.forEach((row, r) => {
-    let cx = area.x + Math.max(0, (area.width - row.width) / 2);
-    const midY = barTop + r * (rowH + LEGEND_ROW_GAP) + rowH / 2;
-    for (const i of row.items) {
-      const it = fitted[i];
-      paintLegendRow(surface, tokens, font, labelSize, {
-        x: cx,
-        midY,
-        text: it.text,
-        fullText: it.entry.label,
-        truncated: it.truncated,
-        budget,
-        color: tokens.color.text,
-        entry: it.entry,
-      });
-      cx += widths[i] + LEGEND_ITEM_GAP;
-    }
-  });
-
-  return position === 'top'
-    ? { x: area.x, y: area.y + barH + 6, width: area.width, height: Math.max(0, area.height - barH - 6) }
-    : { x: area.x, y: area.y, width: area.width, height: Math.max(0, area.height - barH - 6) };
+  if (frame.legendOverflow > 0 && frame.legendOverflowRect) {
+    const box = frame.legendOverflowRect;
+    const fullText = `+${frame.legendOverflow} more`;
+    const fitted = fitLabel(fullText, box.width, font);
+    paintLegendRow(surface, tokens, font, labelSize, {
+      x: box.x, midY: box.y + box.height / 2,
+      text: fitted.text, fullText, truncated: fitted.truncated,
+      budget: box.width, color: tokens.color.textMuted,
+    });
+  }
+  return frame.plot;
 }

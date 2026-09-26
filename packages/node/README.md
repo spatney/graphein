@@ -49,13 +49,38 @@ native bits live only in this package.
 
 ## API
 
-### `renderChart(spec, options?) → { png, report, width, height }`
+### `renderChart(spec, options?) → { png, report, spec, quality?, warnings?, fontRegistrations, width, height }`
 
 Renders `spec` and returns the PNG bytes **and** the [`RenderReport`](https://github.com/spatney/graphein/blob/main/docs/spec-reference.md#render-report)
 — `ok`, mark/series/color counts, and any clipping / overlap / contrast diagnostics. The
 report is computed from the resolved model (no pixel read-back), so it's identical to
 `instance.report()` in the browser. This is what lets an agent verify a chart **without a
 vision model**.
+
+Accepts `ChartSpec` **or** `DashboardSpec` (`AnySpec`), with no dashboard casts.
+The default remains one direct render, with no authoring/data repairs.
+Overloads preserve chart-only `RenderReport` typing and return
+`DashboardRenderReport` for a dashboard. Use `NodeRenderResult<AnyRenderReport>`
+when storing results from either kind; plain `NodeRenderResult` retains its
+chart-only default type.
+
+Opt in with `{ quality:true }` to reuse core `draft()`'s presentation controller:
+at most **three total whole-visual render attempts**, including the initial draw
+and any restoration. Only eligible unspecified presentation defaults can change;
+explicit palettes/domains/themes and input data stay unchanged. `spec`, `report`,
+and `png` correspond to the selected final frame, and PNG encoding happens once,
+after selection. `quality` contains `renderPasses`, `selectedPass`, `iterations`,
+retained `applied` actions, `rejected` actions with reasons, and `stopReason`.
+Unresolved warnings remain in `report`; a quality loop is not a guarantee of perfect
+output. `NodeRenderError.result` exposes core validation/failure history if no final
+frame is available; no partial or mismatched PNG is returned.
+Candidate and rollback paints replay from the original canvas pixels, so transparent
+or translucent backgrounds never accumulate discarded attempts. This restoration
+does not add chart-render passes.
+Opted-in results also retain validation `warnings`, including exact data evidence
+and `requiresDecision`. These advisories are separate from the render report:
+presentation improvements do not resolve data/meaning choices or explicit theme
+fallback decisions. The direct default path does not validate and omits `warnings`.
 
 ### `renderToPNG(spec, options?) → Buffer`
 
@@ -69,6 +94,7 @@ Convenience wrapper that returns only the PNG bytes.
 | `height` | `500`   | Logical height in CSS pixels.                                         |
 | `dpr`    | `2`     | Device pixel ratio — the PNG is rasterized at `width*dpr × height*dpr`. |
 | `fonts`  | —       | `{ path, family }[]` font files to register before rendering.         |
+| `quality` | `false` | `true` or `{maxPasses?:1\|2\|3}`. Initial/candidate/restoration share one budget. Budgets below 3 only evaluate the initial render because rollback capacity is reserved. |
 
 ### Fonts
 
@@ -77,11 +103,16 @@ Convenience wrapper that returns only the PNG bytes.
 
 ```ts
 renderChart(spec, {
-  fonts: [{ path: '/fonts/Inter-Variable.ttf', family: 'Inter' }],
+  fonts: [{ path: 'C:\\fonts\\Inter-Variable.ttf', family: 'Inter' }],
 });
 ```
 
 `GlobalFonts` is re-exported if you prefer to register fonts once at startup.
+Unreadable/unregisterable files do not crash an otherwise valid render:
+`fontRegistrations` contains `{path,family,registered,message?}` for each request,
+and failures add a `font-fallback` warning to the report and quality history.
+Successful registration establishes that the file loaded, not that every glyph or
+requested font style is available.
 
 ## Supported charts
 

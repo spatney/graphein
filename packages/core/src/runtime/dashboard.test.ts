@@ -4,7 +4,7 @@ import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import type { DashboardSpec } from '../spec/dashboard';
 import { validateSpec } from '../spec/validate';
-import { renderDashboard, resolveDashboardLayout, resolveDashboardSections } from './dashboard';
+import { placeViews, renderDashboard, resolveDashboardLayout, resolveDashboardSections } from './dashboard';
 
 function fakeContext(): CanvasRenderingContext2D {
   const grad = { addColorStop() {} };
@@ -310,5 +310,43 @@ describe('renderDashboard', () => {
     button.dispatchEvent(new MouseEvent('click', { bubbles: true }));
     expect(d.views.map((v) => v.report().type)).toEqual(['dropdown', 'bar']);
     d.destroy();
+  });
+
+  it('applies shared resolved placement at full and responsive widths', () => {
+    const spec: DashboardSpec = {
+      type: 'dashboard',
+      layout: { cols: 4, rowHeight: 80, gap: 10, padding: 0, navigators: 'inline',
+        breakpoints: [{ maxWidth: 600, cols: 1 }] },
+      views: [
+        { id: 'tall', w: 2, h: 4, spec: { type: 'kpi', value: 1 } },
+        { id: 'short', w: 2, h: 1, spec: { type: 'kpi', value: 2 } },
+        { id: 'fixed', x: 1, y: 1, w: 2, h: 2,
+          responsive: [{ maxWidth: 500, w: 4, h: 1 }], spec: { type: 'kpi', value: 3 } },
+        { id: 'hidden', w: 1, h: 1, responsive: [{ maxWidth: 500, hidden: true }],
+          spec: { type: 'kpi', value: 4 } },
+      ],
+    };
+    const before = JSON.stringify(spec);
+    for (const width of [900, 420, 900]) {
+      const c = mount();
+      Object.defineProperty(c, 'clientWidth', { configurable: true, value: width });
+      const d = renderDashboard(c, spec);
+      try {
+        const placed = placeViews(spec.views, 4, 'auto', { columns: width <= 600 ? 1 : 4, width });
+        for (const cell of placed) {
+          const element = c.querySelector(`[data-view-id="${cell.view.id}"]`) as HTMLElement;
+          if (cell.hidden) {
+            expect(element.style.display).toBe('none');
+          } else {
+            expect(element.style.gridColumn).toBe(`${cell.x} / span ${cell.w}`);
+            expect(element.style.gridRow).toBe(`${cell.y} / span ${cell.h}`);
+          }
+        }
+      } finally {
+        d.destroy();
+        c.remove();
+      }
+    }
+    expect(JSON.stringify(spec)).toBe(before);
   });
 });

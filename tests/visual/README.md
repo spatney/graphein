@@ -1,12 +1,31 @@
 # Visual regression tests
 
-The Playwright spec compares every gallery shot id exposed by `window.__grapheinShotIds`
-in both light and dark themes. Baselines live in `__shots__/<id>__<theme>.png`, matching the
-convention the existing marketing capture scripts already use.
+The Playwright suite checks geometry, accessibility, keyboard interaction, resize, selection
+cleanup, entrance/update animation, reduced motion, and gallery authoring controls. It also
+compares every canonical gallery shot id exposed by `window.__grapheinShotIds` in both light
+and dark themes. Baselines live in `__shots__/<id>__<theme>.png`.
+
+`gallery.spec.ts` checks the **exact** committed PNG inventory against the registry, so
+removing a story cannot silently remove its screenshot coverage. `quality.spec.ts` checks
+the complete public type inventory (including all five slicers and dashboards), then runs
+a bounded fifteen-fixture hostile/resize subset with canvas-call, pixel, DOM, overflow, and
+renderer-evidence assertions. Intentional table/list/dashboard scrolling is not page overflow.
+Dense cases do not create additional golden images.
+
+`lifecycle.spec.ts` enforces the accessibility and motion contracts previously exercised
+only by the standalone `a11y-check.mjs`, `anim-check.mjs`, and `anim-update-check.mjs` scripts.
+Motion checks explicitly request `?animation=1`, prove intermediate frames exist (including
+DOM KPI count-up), and compare final frames within the same browser to an animation-disabled
+reference. The three legacy commands now invoke these same tests (and accept flags such as
+`--list`), so manual and CI checks cannot drift. Ordinary `?shot=` requests remain
+animation-free for stable PNGs.
 
 `.gitignore` deliberately tracks **only** `*__light.png` and `*__dark.png` under `__shots__/`.
 Those 104 files are the CI contract and must be committed; everything else in that directory
 (marketing montages, animation frames) is regenerable scratch and stays ignored.
+Keep manual comparison/evidence bundles in `__shots__\_quality-artifacts\` (also ignored):
+Playwright clears `test-results` before each run, so it is not durable storage for a reviewed
+Linux comparison or cross-agent diagnostic report.
 
 Baselines are canonical only when rendered in the pinned Linux Playwright container used by
 CI. Do not update committed baselines from Windows or macOS — text rasterization and browser
@@ -45,9 +64,72 @@ Two details matter, and both bite if you change the command:
   `@playwright/test@1.61.1`, so an extra `playwright install` is unnecessary — and a bare
   `npx playwright install` fails in this workspace layout because the binary isn't hoisted to
   the repo root.
+- **Match CI's Node version for the final verification.** CI uses Node 22; the pinned
+  image currently defaults to Node 24. The verified run installed `node@22` and `npm@10`
+  under `.ci-tools` in the isolated Linux project copy, then prepended
+  `/work/.ci-tools/node_modules/.bin` to its `PATH` before `npm ci` and the builds.
+  This is container-only tooling, not a project dependency or a host installation.
+
+For a **read-only full comparison sweep** before reviewing changes, pass
+`-e GRAPHEIN_VISUAL_REVIEW=1` to the pinned container and select `--grep @canonical`.
+This records all mismatches instead of stopping at the first; it uses the same pixel
+tolerance as the normal stable screenshot assertions and still fails on differences.
+Export its `tests/visual/test-results` to the ignored `_quality-artifacts` directory for
+review. Do not copy actual images into the tracked baseline directory until reviewed.
+For the final all-image verification, `GRAPHEIN_VISUAL_REVIEW=stable` keeps the normal
+locator screenshot stabilization and tolerances while collecting every failure. CI's
+default behavior remains unchanged.
 
 ## Local iteration
 
-`npm run test:visual` (or `npm test --workspace @graphein/visual`) starts the gallery dev
-server automatically and is fine for checking that a change renders. Snapshots produced this
-way are **not** canonical — never commit them.
+On Windows/macOS run the noncanonical behavioral checks:
+
+```powershell
+npm run test:behavior --workspace @graphein/visual
+# A bounded selector while iterating:
+npm test --workspace @graphein/visual -- --grep "hostile|Playground"
+```
+
+Playwright starts, probes, and tears down an attached gallery server when needed. Set
+`GRAPHEIN_GALLERY` only to deliberately reuse a server you manage. These checks do not update
+goldens. Canonical comparisons are skipped off Linux and snapshot-update flags are rejected
+off Linux; Linux baselines still require the pinned container, not an arbitrary host.
+Set `GRAPHEIN_VISUAL_PORT` to use a separate managed server without disturbing an existing
+dev server. For an already-built, noncanonical Windows preview check:
+
+```powershell
+$env:CI = '1'
+$env:GRAPHEIN_VISUAL_PORT = '4327'
+npm run test:behavior --workspace @graphein/visual -- --retries=0
+Remove-Item Env:CI, Env:GRAPHEIN_VISUAL_PORT
+```
+
+## Shared quality contract and gallery cases
+
+The test-only `packages\core\src\runtime\stress.coverage.ts` inventory declares every public
+type's field roles, applicable data mutations/config variants, expected validation/render
+outcome, and exclusion reasons. `stress.fixtures.ts` expands it without dropping invalid
+variants behind validation filters. Baseline and ordinary cases retain all eight size/theme
+pairs; configuration variants and 1k/10k inputs use a bounded small/dark + full/light subset;
+100k inputs and intentionally invalid configs use full/light only. Invalid configs are
+validated but never rendered. `dashboardStress.fixtures.ts` separately declares layouts,
+view identities, child-type coverage, and static-output limitations.
+
+Warnings are not globally waived: even `empty-data`, `degenerate-axis`, and `marks-clipped`
+need a named fixture expectation with a reason and bound. The existing chart warning ratchet
+is unchanged. Independent canvas probes reject non-finite geometry, and a 400-label overlap
+probe guards against incomplete collision scans. Corpus rows are frozen to catch draw-time
+data mutation. The proxy canvas uses the engine's font-sensitive fallback metrics consistently;
+the browser subset measures real DOM/canvas output independently. Budget regeneration refuses
+increases rather than turning a failing exploratory run into a new allowance.
+Row-mode accounting includes browser-deferred rows (kept behind scrolling/windowing), distinct
+from omitted rows. Literal value charts account for their value without pretending supplied
+but unused rows were rendered or discarded.
+
+The existing gallery shot registry also supplies the Playground's story/motion/control
+choices. Its data-case selector reuses these exact hostile fixtures, rather than a second
+demo list; dashboard stress layouts are available in **Example**. Choose a visual, example,
+data case, size, and theme; inspect **Data profile** and
+**Render report**, optionally enable **Improve presentation (≤3 passes)**, and **Copy effective
+spec** to retain the complete data/geometry and selected settings. Compact JSON previews are
+clearly separate from full-spec copying.

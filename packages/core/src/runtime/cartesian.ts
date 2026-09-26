@@ -135,6 +135,8 @@ export interface CartesianModel {
   xTicks: Tick[];
   yTicks: Tick[];
   colorOf(key: string): string;
+  /** Stable first-seen series keys used for palette assignment. */
+  colorDomain?: string[];
   /** Hand-drawn render settings, or null for the default clean rendering. */
   sketch: ResolvedSketch | null;
   /**
@@ -168,7 +170,11 @@ export function resolveCurve(curve?: CurveType): Curve {
   return curve ? (CURVES[curve] ?? curveLinear) : curveLinear;
 }
 
-function fieldType(spec: CartesianChartSpec, def: FieldDef | undefined, fallback: FieldType): FieldType {
+function fieldType(
+  spec: CartesianChartSpec,
+  def: FieldDef | undefined,
+  fallback: FieldType,
+): FieldType {
   if (def?.type) return def.type;
   if (def && spec.data?.length) return inferType(spec.data, def.field);
   return fallback;
@@ -194,11 +200,7 @@ function isStacked(spec: CartesianChartSpec, seriesCount: number): boolean {
 }
 
 /** Stacked y extent: max of per-category cumulative sums (and min with 0). */
-function stackedYExtent(
-  rows: readonly Datum[],
-  xField: string,
-  yField: string,
-): [number, number] {
+function stackedYExtent(rows: readonly Datum[], xField: string, yField: string): [number, number] {
   const readX = accessor(xField);
   const readY = accessor(yField);
   const pos = new Map<string, number>();
@@ -233,16 +235,26 @@ function positiveLogDomain(
   let hi = requested[1];
   if (!(lo > 0) || !(hi > 0)) {
     const read = accessor(field);
-    const positives = data
-      .map((d) => toNumber(read(d)))
-      .filter((v) => Number.isFinite(v) && v > 0);
-    const pmin = positives.length ? Math.min(...positives) : 1;
-    const pmax = positives.length ? Math.max(...positives) : base;
+    let pmin = Infinity;
+    let pmax = -Infinity;
+    for (const row of data) {
+      const value = toNumber(read(row));
+      if (!Number.isFinite(value) || value <= 0) continue;
+      pmin = Math.min(pmin, value);
+      pmax = Math.max(pmax, value);
+    }
+    if (pmin === Infinity) pmin = 1;
+    if (pmax === -Infinity) pmax = base;
     if (!(lo > 0)) lo = pmin;
     if (!(hi > 0)) hi = pmax;
   }
   if (hi < lo) [lo, hi] = [hi, lo];
-  if (lo === hi) hi = lo * base;
+  if (lo === hi) {
+    const factor = base < 1 ? 1 / base : base;
+    const upper = lo * factor;
+    if (Number.isFinite(upper)) hi = upper;
+    else lo = hi / factor;
+  }
   return [lo, hi];
 }
 
@@ -254,6 +266,26 @@ function resolveSeriesField(spec: CartesianChartSpec): string | undefined {
     if (t !== 'quantitative') return enc.color.field;
   }
   return undefined;
+}
+
+/** Retain category color identity without retaining or changing source rows. */
+export function seriesColorDomain(
+  spec: CartesianChartSpec,
+  previous: readonly string[] = [],
+): string[] {
+  const field = resolveSeriesField(spec);
+  if (!field) return [''];
+  const def = spec.encoding.series ?? spec.encoding.color;
+  const explicit = def?.scale?.domain;
+  const domain =
+    Array.isArray(explicit) && explicit.every((value) => typeof value === 'string')
+      ? explicit
+      : previous;
+  const keys = new Set<string>(domain);
+  for (const key of previous) keys.add(key);
+  const read = accessor(field);
+  for (const row of spec.data ?? []) keys.add(toKey(read(row)));
+  return [...keys];
 }
 
 function legendDefaults(
@@ -285,7 +317,28 @@ function numericTickValues(d0: number, d1: number, count: number): number[] {
 
 function formatNumericTick(value: number, userFormat: string | undefined): string {
   if (userFormat) return formatValue(value, userFormat);
+  if (Math.abs(value) >= 1e9) return formatNumber(value, 's');
   return formatNumber(value, ',');
+}
+
+function numericTickLabels(values: readonly number[], userFormat?: string): string[] {
+  const labels = values.map((value) => formatNumericTick(value, userFormat));
+  if (userFormat) return labels;
+  const seen = new Map<string, number>();
+  const ambiguous = labels.some((label, index) => {
+    const previous = seen.get(label);
+    seen.set(label, values[index]);
+    return previous !== undefined && previous !== values[index];
+  });
+  return ambiguous ? values.map((value) => formatNumber(value, ',.17g')) : labels;
+}
+
+function constantDomain(value: number): [number, number] {
+  if (value === 0) return [-1, 1];
+  const pad = Math.max(Number.MIN_VALUE, Math.abs(value) * 0.05);
+  const lo = value - pad;
+  const hi = value + pad;
+  return [Number.isFinite(lo) ? lo : value, Number.isFinite(hi) ? hi : value];
 }
 
 const LEGEND_SWATCH = 11;
@@ -319,7 +372,9 @@ function annotationEdgeInsets(
   fontWeight: number,
 ): EdgeInsets {
   const explicit = (spec as { annotations?: Annotation[] }).annotations;
-  const points: Annotation[] = Array.isArray(explicit) ? explicit.filter((a) => a.type === 'point') : [];
+  const points: Annotation[] = Array.isArray(explicit)
+    ? explicit.filter((a) => a.type === 'point')
+    : [];
   for (const a of autoInsightAnnotations(spec as ChartSpec)) points.push(a);
   if (points.length === 0) return ZERO_INSETS;
 
@@ -351,7 +406,7 @@ function annotationEdgeInsets(
   // marker halo) on BOTH sides — an extreme point can sit at either edge.
   const hReserve = Math.ceil(Math.max(maxLabelHalf, halo)) + 2;
   // Top: a high point's label sits above it → reserve the gap + one text line.
-  const top = maxFy >= 0.5 ? Math.ceil((anyLabel ? gap + fontSize : halo)) + 2 : 0;
+  const top = maxFy >= 0.5 ? Math.ceil(anyLabel ? gap + fontSize : halo) + 2 : 0;
   // Bottom: a low point's label stays above the marker, so only its halo clips.
   const bottom = minFy <= 0.5 ? Math.ceil(halo) + 2 : 0;
   return { top, right: hReserve, bottom, left: hReserve };
@@ -369,6 +424,11 @@ export interface BuildOptions {
   originY?: number;
   /** Shared scale domains/colors, so faceted panels stay directly comparable. */
   shared?: SharedScales;
+  /** Previous/unfiltered series keys; explicit color-channel domains take priority. */
+  colorDomain?: readonly string[];
+  /** Caption/mark budgets for compact small-multiple panels. */
+  titleGap?: number;
+  minimumPlotSize?: number;
 }
 
 /** Scale state shared across a facet grid so every panel is comparable. */
@@ -408,7 +468,8 @@ export function buildCartesianModel(
     : typeof spec.palette === 'string'
       ? categorical(spec.palette)
       : tokens.color.palette;
-  const colorScale = ordinalColorScale({ domain: seriesKeys, palette });
+  const colorDomain = seriesColorDomain(spec, opts.colorDomain ?? seriesKeys);
+  const colorScale = ordinalColorScale({ domain: colorDomain, palette });
   const colorCache = new Map<string, string>();
   const sharedColor = opts.shared?.colorOf;
   const colorOf = (key: string): string => {
@@ -424,7 +485,11 @@ export function buildCartesianModel(
   const series: ResolvedSeries[] = rawSeries.map((s) => ({
     key: s.key,
     label: s.key === '' ? (enc.y.title ?? yField) : s.key,
-    color: sharedColor ? sharedColor(s.key) : singleSeries ? rgbaToCss(colorScale.map(s.key)) : colorOf(s.key),
+    color: sharedColor
+      ? sharedColor(s.key)
+      : singleSeries
+        ? rgbaToCss(colorScale.map(s.key))
+        : colorOf(s.key),
     value: s.value,
     rows: s.rows,
   }));
@@ -445,10 +510,23 @@ export function buildCartesianModel(
     if (opts.shared?.xDomain) {
       xDomainNum = opts.shared.xDomain;
     } else {
-      const ms = data
-        .map((d) => toDate(accessor(xField)(d))?.getTime())
-        .filter((v): v is number => v != null);
-      xDomainNum = ms.length ? [Math.min(...ms), Math.max(...ms)] : [0, 1];
+      const domain = enc.x.scale?.domain;
+      const start = domain?.length === 2 ? toDate(domain[0]) : null;
+      const stop = domain?.length === 2 ? toDate(domain[1]) : null;
+      if (start && stop) {
+        xDomainNum = [start.getTime(), stop.getTime()];
+      } else {
+        const read = accessor(xField);
+        let lo = Infinity;
+        let hi = -Infinity;
+        for (const row of data) {
+          const ms = toDate(read(row))?.getTime();
+          if (ms === undefined) continue;
+          lo = Math.min(lo, ms);
+          hi = Math.max(hi, ms);
+        }
+        xDomainNum = lo === Infinity ? [0, 1] : [lo, hi];
+      }
     }
   } else if (opts.shared?.xDomain) {
     xDomainNum = opts.shared.xDomain;
@@ -466,8 +544,9 @@ export function buildCartesianModel(
       );
     } else if (xScaleCfg?.domain && typeof xScaleCfg.domain[0] === 'number') {
       xDomainNum = [xScaleCfg.domain[0], xScaleCfg.domain[1] as number];
-    } else if (xScaleCfg?.nice !== false) {
-      xDomainNum = niceDomain(xDomainNum[0], xDomainNum[1], 10);
+    } else {
+      if (xDomainNum[0] === xDomainNum[1]) xDomainNum = constantDomain(xDomainNum[0]);
+      if (xScaleCfg?.nice !== false) xDomainNum = niceDomain(xDomainNum[0], xDomainNum[1], 10);
     }
   }
 
@@ -491,6 +570,9 @@ export function buildCartesianModel(
   if (forceZero && !sharedY) {
     yDomain = [Math.min(0, yDomain[0]), Math.max(0, yDomain[1])];
   }
+  if (!sharedY && !yScaleCfg?.domain && !yIsLog && yDomain[0] === yDomain[1]) {
+    yDomain = forceZero ? [0, 1] : constantDomain(yDomain[0]);
+  }
   const xAxisCfg = axisCfg(spec, 'x');
   const yAxisCfg = axisCfg(spec, 'y');
   const yTickCount = yAxisCfg.ticks ?? 6;
@@ -505,15 +587,20 @@ export function buildCartesianModel(
   let yTickValues: number[];
   if (yIsLog) {
     if (yScaleCfg?.domain && typeof yScaleCfg.domain[0] === 'number') {
-      yDomain = positiveLogDomain([yScaleCfg.domain[0], yScaleCfg.domain[1] as number], data, yField, yBase);
+      yDomain = positiveLogDomain(
+        [yScaleCfg.domain[0], yScaleCfg.domain[1] as number],
+        data,
+        yField,
+        yBase,
+      );
     } else if (!sharedY) {
       yDomain = positiveLogDomain(yDomain, data, yField, yBase);
     }
     const lo = Math.min(yDomain[0], yDomain[1]);
     const hi = Math.max(yDomain[0], yDomain[1]);
-    yTickValues = (yExplicitTicks ?? logScale({ domain: yDomain, range: [0, 1], base: yBase }).ticks()).filter(
-      (v) => v > 0 && v >= lo - 1e-9 && v <= hi + 1e-9,
-    );
+    yTickValues = (
+      yExplicitTicks ?? logScale({ domain: yDomain, range: [0, 1], base: yBase }).ticks(yTickCount)
+    ).filter((v) => v > 0 && v >= lo - 1e-9 && v <= hi + 1e-9);
   } else if (yExplicit) {
     if (yScaleCfg?.domain && typeof yScaleCfg.domain[0] === 'number') {
       yDomain = [yScaleCfg.domain[0], yScaleCfg.domain[1] as number];
@@ -542,7 +629,7 @@ export function buildCartesianModel(
   if (yDomain[0] === yDomain[1]) yDomain = [yDomain[0], yDomain[0] + 1];
 
   // --- Tick labels (pixel-independent) ---
-  const yLabels = yTickValues.map((v) => formatNumericTick(v, enc.y.format ?? yAxisCfg.format));
+  const yLabels = numericTickLabels(yTickValues, enc.y.format ?? yAxisCfg.format);
 
   let xTickValues: Array<number | string>;
   let xLabels: string[];
@@ -565,7 +652,7 @@ export function buildCartesianModel(
       xt = xExplicitTicks.filter((v) => v >= xLo - 1e-9 && v <= xHi + 1e-9);
     } else if (enc.x.scale?.type === 'log') {
       xt = logScale({ domain: xDomainNum!, range: [0, 1], base: enc.x.scale.base ?? 10 })
-        .ticks()
+        .ticks(xAxisCfg.ticks ?? 8)
         .filter((v) => v > 0 && v >= xLo - 1e-9 && v <= xHi + 1e-9);
     } else {
       xt = numericTickValues(xDomainNum![0], xDomainNum![1], xAxisCfg.ticks ?? 8).filter(
@@ -573,7 +660,7 @@ export function buildCartesianModel(
       );
     }
     xTickValues = xt;
-    xLabels = xt.map((v) => formatNumericTick(v, enc.x.format ?? xAxisCfg.format));
+    xLabels = numericTickLabels(xt, enc.x.format ?? xAxisCfg.format);
   }
 
   // --- Frame (reserve title/legend/axis space) ---
@@ -611,10 +698,15 @@ export function buildCartesianModel(
     height: opts.height,
     originX: opts.originX,
     originY: opts.originY,
+    titleGap: opts.titleGap,
+    minimumPlotSize: opts.minimumPlotSize,
     padding,
     font: tokens.font,
     title: titleInput,
-    legend: legend.show && legendItems.length > 1 ? { items: legendItems, position: legend.position } : undefined,
+    legend:
+      legend.show && legendItems.length > 1
+        ? { items: legendItems, position: legend.position }
+        : undefined,
     xAxis: horizontal ? valueAxisInput : categoryAxisInput,
     yAxis: horizontal ? categoryAxisInput : valueAxisInput,
   });
@@ -661,7 +753,13 @@ export function buildCartesianModel(
   // swap axes and annotate rarely, so keep them on the symmetric scatter inset.)
   const annIns = horizontal
     ? ZERO_INSETS
-    : annotationEdgeInsets(spec, yDomain, tokens.font.family, tokens.font.size.small, tokens.font.weight.medium);
+    : annotationEdgeInsets(
+        spec,
+        yDomain,
+        tokens.font.family,
+        tokens.font.size.small,
+        tokens.font.weight.medium,
+      );
   const capV = plot.height * 0.4;
   const capH = plot.width * 0.4;
   const insTop = Math.min(Math.max(scatterInset, annIns.top), capV);
@@ -682,7 +780,9 @@ export function buildCartesianModel(
   const valueMin = horizontal ? plot.x : plot.y;
   const valueMax = horizontal ? plot.x + plot.width : plot.y + plot.height;
   const baseline = yIsLog
-    ? (horizontal ? plot.x : plot.y + plot.height)
+    ? horizontal
+      ? plot.x
+      : plot.y + plot.height
     : clampPx(yScale.map(0), valueMin, valueMax);
 
   const xModel = buildXModel(xKind, {
@@ -727,6 +827,7 @@ export function buildCartesianModel(
     xTicks,
     yTicks,
     colorOf,
+    colorDomain,
     legendHits,
     sketch: resolveSketch(spec),
   };
@@ -784,13 +885,15 @@ function buildXModel(kind: XKind, args: XBuildArgs): XModel {
     };
   }
   const domain = args.domainNum ?? [0, 1];
+  const midpoint = (args.range[0] + args.range[1]) / 2;
+  const range: [number, number] = domain[0] === domain[1] ? [midpoint, midpoint] : args.range;
   const clamp = args.scaleCfg?.clamp === true;
   const continuous =
     kind === 'time'
-      ? timeScale({ domain, range: args.range })
+      ? timeScale({ domain, range, clamp })
       : args.scaleCfg?.type === 'log'
-        ? logScale({ domain, range: args.range, base: args.scaleCfg.base ?? 10, clamp })
-        : linearScale({ domain, range: args.range, clamp });
+        ? logScale({ domain, range, base: args.scaleCfg.base ?? 10, clamp })
+        : linearScale({ domain, range, clamp });
   return {
     kind,
     field: args.field,
@@ -799,7 +902,9 @@ function buildXModel(kind: XKind, args: XBuildArgs): XModel {
     bandwidth: 0,
     pixel: (value) => {
       const n = kind === 'time' ? toDate(value)?.getTime() : toNumber(value);
-      return n == null || Number.isNaN(n) ? undefined : continuous.map(n);
+      if (n == null || !Number.isFinite(n)) return undefined;
+      const pixel = continuous.map(n);
+      return Number.isFinite(pixel) ? pixel : undefined;
     },
   };
 }

@@ -9,7 +9,8 @@ import { resolveTheme } from '../theme';
 import { drawBar } from './bar';
 
 beforeAll(() => {
-  HTMLCanvasElement.prototype.getContext = (() => null) as typeof HTMLCanvasElement.prototype.getContext;
+  HTMLCanvasElement.prototype.getContext = (() =>
+    null) as typeof HTMLCanvasElement.prototype.getContext;
 });
 
 const data = [
@@ -35,7 +36,12 @@ function spec(over: Partial<BarSpec> = {}): BarSpec {
   };
 }
 
-function fakeContext(): { ctx: CanvasRenderingContext2D; calls: () => number; methodCalls: (name: string) => number; alphas: () => number[] } {
+function fakeContext(): {
+  ctx: CanvasRenderingContext2D;
+  calls: () => number;
+  methodCalls: (name: string) => number;
+  alphas: () => number[];
+} {
   let count = 0;
   const methods = new Map<string, number>();
   const alphaValues: number[] = [];
@@ -64,13 +70,23 @@ function fakeContext(): { ctx: CanvasRenderingContext2D; calls: () => number; me
       return true;
     },
   }) as unknown as CanvasRenderingContext2D;
-  return { ctx, calls: () => count, methodCalls: (name) => methods.get(name) ?? 0, alphas: () => alphaValues };
+  return {
+    ctx,
+    calls: () => count,
+    methodCalls: (name) => methods.get(name) ?? 0,
+    alphas: () => alphaValues,
+  };
 }
 
 function makeSurface() {
   const { ctx, calls, methodCalls, alphas } = fakeContext();
   return {
-    surface: { marks: { ctx }, overlay: document.createElement('div'), width: 640, height: 400 } as unknown as Surface,
+    surface: {
+      marks: { ctx },
+      overlay: document.createElement('div'),
+      width: 640,
+      height: 400,
+    } as unknown as Surface,
     calls,
     methodCalls,
     alphas,
@@ -158,7 +174,9 @@ function singleSpec(over: Partial<BarSpec> = {}): BarSpec {
 
 describe('drawBar', () => {
   it('accepts grouped, stacked, horizontal, and insight options', () => {
-    expect(validateSpec(spec({ group: true, insights: true, orientation: 'horizontal' })).errors).toEqual([]);
+    expect(
+      validateSpec(spec({ group: true, insights: true, orientation: 'horizontal' })).errors,
+    ).toEqual([]);
     expect(validateSpec(spec({ stack: true })).errors).toEqual([]);
   });
 
@@ -327,7 +345,7 @@ describe('drawBar', () => {
     expect(methodCalls('fill')).toBe(0);
   });
 
-  it('drops hostile category labels instead of clipping or colliding them', () => {
+  it('fits hostile category labels and reports the lost detail without hiding marks', () => {
     const crowded = Array.from({ length: 44 }, (_, i) => ({
       category: `Enterprise Customer Success Operations — Western Region Division ${i}`,
       value: i + 1,
@@ -341,7 +359,32 @@ describe('drawBar', () => {
     const codes = report.diagnostics.filter((d) => d.severity === 'warning').map((d) => d.code);
     expect(codes).not.toContain('label-collision');
     expect(codes).not.toContain('text-occluded');
-    expect(codes).not.toContain('text-clipped');
-    expect(codes).not.toContain('axis-label-overlap');
+    expect(codes).toContain('text-clipped');
+    expect(codes).toContain('axis-label-overlap');
+    expect(report.evidence?.marks.drawn).toBe(44);
+  });
+
+  it('leaves the shared axis model and explicit rotation unchanged while drawing marks', () => {
+    const model = modelFor(spec({ axes: { x: { labelAngle: 45 } } }));
+    const ticks = model.xTicks.slice();
+    drawBar(makeSurface().surface, model);
+    expect(model.frame.xLabelAngle).toBe(45);
+    expect(model.xTicks).toEqual(ticks);
+  });
+
+  it('keeps ordinary category identification at tile sizes', () => {
+    const report = renderReport({
+      type: 'bar',
+      data: ['North', 'South', 'West', 'East', 'Central', 'International'].map((region, i) => ({
+        region,
+        sales: [120, 95, 140, 160, 83, 112][i],
+      })),
+      encoding: { x: { field: 'region' }, y: { field: 'sales' } },
+    });
+    expect(report.evidence?.marks.drawn).toBe(6);
+    expect(
+      report.diagnostics.filter((item) => item.code === 'labels-suppressed' && item.axis === 'x'),
+    ).toEqual([]);
+    expect(report.diagnostics.some((item) => item.code === 'axis-label-overlap')).toBe(false);
   });
 });

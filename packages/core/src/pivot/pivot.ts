@@ -1,7 +1,18 @@
 import type { Datum } from '../types';
-import { accessor, toNumber } from '../util/data';
+import { accessor, getField, toNumber } from '../util/data';
+import { lerp } from '../util/math';
 
-export type AggOp = 'sum' | 'mean' | 'avg' | 'min' | 'max' | 'count' | 'countDistinct' | 'median' | 'first' | 'last';
+export type AggOp =
+  | 'sum'
+  | 'mean'
+  | 'avg'
+  | 'min'
+  | 'max'
+  | 'count'
+  | 'countDistinct'
+  | 'median'
+  | 'first'
+  | 'last';
 
 export interface PivotValueDef {
   field: string;
@@ -57,6 +68,25 @@ const GRAND_TOTAL_LABEL = 'Grand Total';
 const SUBTOTAL_LABEL = 'Total';
 const PATH_SEPARATOR = '\u0000';
 
+function sumNumbers(numbers: readonly number[], divisor = 1): number | null {
+  let total = 0;
+  for (const value of numbers) total += value;
+  if (Number.isFinite(total)) return total / divisor;
+
+  let scale = 0;
+  for (const value of numbers) scale = Math.max(scale, Math.abs(value));
+  let scaled = 0;
+  let correction = 0;
+  for (const value of numbers) {
+    const unit = value / scale;
+    const next = scaled + unit;
+    correction += Math.abs(scaled) >= Math.abs(unit) ? scaled - next + unit : unit - next + scaled;
+    scaled = next;
+  }
+  const result = ((scaled + correction) / divisor) * scale;
+  return Number.isFinite(result) ? result : null;
+}
+
 export function aggregateValues(values: unknown[], op: AggOp): number | null {
   if (op === 'count') {
     return values.filter((value) => value !== null && value !== undefined).length;
@@ -91,18 +121,26 @@ export function aggregateValues(values: unknown[], op: AggOp): number | null {
 
   switch (op) {
     case 'sum':
-      return numbers.reduce((sum, value) => sum + value, 0);
+      return sumNumbers(numbers);
     case 'mean':
     case 'avg':
-      return numbers.reduce((sum, value) => sum + value, 0) / numbers.length;
-    case 'min':
-      return Math.min(...numbers);
-    case 'max':
-      return Math.max(...numbers);
+      return sumNumbers(numbers, numbers.length);
+    case 'min': {
+      let min = numbers[0];
+      for (const value of numbers) min = Math.min(min, value);
+      return min;
+    }
+    case 'max': {
+      let max = numbers[0];
+      for (const value of numbers) max = Math.max(max, value);
+      return max;
+    }
     case 'median': {
       const sorted = [...numbers].sort((left, right) => left - right);
       const middle = Math.floor(sorted.length / 2);
-      return sorted.length % 2 === 1 ? sorted[middle] : (sorted[middle - 1] + sorted[middle]) / 2;
+      return sorted.length % 2 === 1
+        ? sorted[middle]
+        : lerp(sorted[middle - 1], sorted[middle], 0.5);
     }
   }
 
@@ -130,13 +168,16 @@ export function resolveValueRef(
   );
 }
 
-export function groupBy<T extends Record<string, unknown>>(rows: T[], keyFields: string[]): GroupedMap<T> {
+export function groupBy<T extends Record<string, unknown>>(
+  rows: T[],
+  keyFields: string[],
+): GroupedMap<T> {
   const grouped: GroupedMap<T> = new Map();
 
   for (const row of rows) {
     let current = grouped;
     for (let depth = 0; depth < keyFields.length; depth += 1) {
-      const key = stringifyGroupKey(row[keyFields[depth]]);
+      const key = stringifyGroupKey(getField(row, keyFields[depth]));
       const isLeaf = depth === keyFields.length - 1;
       const existing = current.get(key);
 
@@ -259,7 +300,9 @@ function makeFlatRow(
   for (const columnLeaf of columnLeaves) {
     const columnKey = makePathKey(columnLeaf.path);
     cellsByColumnKey.set(columnKey, {
-      values: options.values.map((valueDef) => aggregateMatching(rowData, [], [], columnFields, columnLeaf.path, valueDef)),
+      values: options.values.map((valueDef) =>
+        aggregateMatching(rowData, [], [], columnFields, columnLeaf.path, valueDef),
+      ),
     });
   }
 
@@ -268,7 +311,11 @@ function makeFlatRow(
     depth,
     isGrandTotal: isGrandTotal || undefined,
     isSubtotal: isSubtotal || undefined,
-    label: isGrandTotal ? GRAND_TOTAL_LABEL : isSubtotal ? SUBTOTAL_LABEL : path[path.length - 1] ?? GRAND_TOTAL_LABEL,
+    label: isGrandTotal
+      ? GRAND_TOTAL_LABEL
+      : isSubtotal
+        ? SUBTOTAL_LABEL
+        : (path[path.length - 1] ?? GRAND_TOTAL_LABEL),
     cellsByColumnKey,
   };
 }
@@ -315,7 +362,10 @@ function buildHeaderLevel(
 
   for (const [key, groupRows] of groups) {
     const nextPath = [...path, key];
-    const children = depth === fields.length - 1 ? [] : buildHeaderLevel(groupRows, fields, nextPath, depth + 1, options);
+    const children =
+      depth === fields.length - 1
+        ? []
+        : buildHeaderLevel(groupRows, fields, nextPath, depth + 1, options);
 
     if (children.length > 0 && options.includeSubtotals) {
       children.push({
@@ -365,7 +415,7 @@ function aggregateMatching(
     (row) => pathMatches(row, rowFields, rowPath) && pathMatches(row, columnFields, columnPath),
   );
   return aggregateValues(
-    matching.map((row) => row[valueDef.field]),
+    matching.map((row) => getField(row, valueDef.field)),
     valueDef.op,
   );
 }
@@ -375,14 +425,18 @@ function pathMatches(row: Datum, fields: string[], path: string[]): boolean {
     return true;
   }
 
-  return path.every((key, index) => stringifyGroupKey(row[fields[index]]) === key);
+  return path.every((key, index) => stringifyGroupKey(getField(row, fields[index])) === key);
 }
 
-function groupRowsAtDepth(data: Datum[], field: string, sort: 'asc' | 'desc' | 'none'): Map<string, Datum[]> {
+function groupRowsAtDepth(
+  data: Datum[],
+  field: string,
+  sort: 'asc' | 'desc' | 'none',
+): Map<string, Datum[]> {
   const grouped = new Map<string, Datum[]>();
 
   for (const row of data) {
-    const key = stringifyGroupKey(row[field]);
+    const key = stringifyGroupKey(getField(row, field));
     const rows = grouped.get(key);
     if (rows === undefined) {
       grouped.set(key, [row]);

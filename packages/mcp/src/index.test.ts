@@ -13,6 +13,7 @@ describe('graphein-mcp public surface', () => {
     expect(typeof api.renderChartHandler).toBe('function');
     expect(typeof api.validateChartHandler).toBe('function');
     expect(typeof api.repairChartHandler).toBe('function');
+    expect(typeof api.recommendChartHandler).toBe('function');
     expect(typeof api.summarizeChartHandler).toBe('function');
   });
 

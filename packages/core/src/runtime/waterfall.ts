@@ -18,7 +18,6 @@ import { accessor, toKey, toNumber } from '../util/data';
 import { ticks as numericTicks } from '../ticks';
 import { bandScale, linearScale } from '../scales';
 import { formatNumber, formatValue } from '../format';
-import { fontString, measureText } from '../render/text';
 import { computeFrame, NO_PADDING, type Frame } from '../layout';
 import { resolveSketch, type ResolvedSketch } from '../spec/sketch';
 import type { CartesianChartSpec, CartesianModel, Tick, XModel } from './cartesian';
@@ -46,6 +45,8 @@ export interface WaterfallBar {
   displayValue: number;
   /** Raw stage value for click-selection (undefined for the synthetic total). */
   stageValue?: unknown;
+  /** Input observation represented by this bar; absent on the appended total. */
+  sourceIndex?: number;
   /** Fill color resolved from kind. */
   color: string;
   /** Pixel rect (filled after scales are built). */
@@ -77,7 +78,8 @@ export interface WaterfallModel {
 
 function labelFor(value: unknown): string {
   if (value == null) return '';
-  if (value instanceof Date) return value.toISOString().slice(0, 10);
+  if (value instanceof Date)
+    return Number.isFinite(value.getTime()) ? value.toISOString().slice(0, 10) : String(value);
   return String(value);
 }
 
@@ -116,13 +118,26 @@ export function buildWaterfallModel(
     maxLevel = Math.max(maxLevel, hi);
   };
 
-  for (const row of data) {
+  let complete = true;
+  for (const [sourceIndex, row] of data.entries()) {
     const raw = readStage(row);
     const key = toKey(raw);
     const label = labelFor(raw);
-    const num = toNumber(readValue(row));
-    const delta = Number.isFinite(num) ? num : 0;
+    const rawValue = readValue(row);
+    const num = toNumber(rawValue);
     const isTotal = totalsSet.has(key);
+    if (raw == null && rawValue == null && !isTotal) continue;
+    // A missing change makes subsequent cumulative levels unknown. Keep the
+    // source stages in the axis, but never invent a zero change or partial total.
+    if (!complete || (!isTotal && !Number.isFinite(num))) {
+      complete = false;
+      continue;
+    }
+    const delta = isTotal ? 0 : num;
+    if (!Number.isFinite(running + delta)) {
+      complete = false;
+      continue;
+    }
 
     let base: number;
     let top: number;
@@ -138,7 +153,7 @@ export function buildWaterfallModel(
       kind = 'total';
       displayValue = running;
       bars.push({
-        key,
+        key: `${sourceIndex}:${key}`,
         label,
         delta: 0,
         cumulative,
@@ -147,6 +162,7 @@ export function buildWaterfallModel(
         top,
         displayValue,
         stageValue: raw,
+        sourceIndex,
         color: totColor,
         rect: { x: 0, y: 0, width: 0, height: 0 },
       });
@@ -158,7 +174,7 @@ export function buildWaterfallModel(
       displayValue = delta;
       running = cumulative;
       bars.push({
-        key,
+        key: `${sourceIndex}:${key}`,
         label,
         delta,
         cumulative,
@@ -167,6 +183,7 @@ export function buildWaterfallModel(
         top,
         displayValue,
         stageValue: raw,
+        sourceIndex,
         color: kind === 'decrease' ? decColor : incColor,
         rect: { x: 0, y: 0, width: 0, height: 0 },
       });
@@ -175,7 +192,7 @@ export function buildWaterfallModel(
   }
 
   // --- Optional appended grand total ---
-  if (spec.showTotal) {
+  if (spec.showTotal && complete && data.length > 0) {
     bars.push({
       key: '__total__',
       label: spec.totalLabel ?? 'Total',
@@ -204,14 +221,16 @@ export function buildWaterfallModel(
   // --- Tick labels ---
   const fmt = spec.encoding.value.format ?? spec.axes?.y?.format;
   const yLabels = yTickValues.map((v) => (fmt ? formatValue(v, fmt) : formatNumber(v, ',')));
-  const categories = bars.map((b) => b.label);
+  const categories = data.map((row) => labelFor(readStage(row)));
+  const categoryKeys = data.map((_row, index) => String(index));
+  if (spec.showTotal && complete && data.length > 0) {
+    categories.push(spec.totalLabel ?? 'Total');
+    categoryKeys.push('__total__');
+  }
 
   // --- Frame ---
   const padding = { ...NO_PADDING, ...spec.padding };
-  const xFont = fontString(tokens.font.size.small, tokens.font.family, tokens.font.weight.normal);
-  const widestXLabel = categories.length ? Math.max(...categories.map((c) => measureText(c, xFont).width)) : 0;
-  const readableXLabels = categories.length <= Math.max(2, Math.floor(opts.width / 52)) && widestXLabel <= opts.width * 0.35;
-  const xShow = spec.axes?.x?.show !== false && readableXLabels;
+  const xShow = spec.axes?.x?.show !== false;
   const yShow = spec.axes?.y?.show !== false;
   const xTitle = spec.axes?.x?.title ?? spec.encoding.stage.title;
   const yTitle = spec.axes?.y?.title ?? spec.encoding.value.title;
@@ -229,7 +248,7 @@ export function buildWaterfallModel(
 
   // --- Scales ---
   const band = bandScale({
-    domain: categories,
+    domain: categoryKeys,
     range: [plot.x, plot.x + plot.width],
     paddingInner: spec.encoding.stage.scale?.padding ?? 0.3,
     paddingOuter: (spec.encoding.stage.scale?.padding ?? 0.3) / 2,
@@ -239,7 +258,7 @@ export function buildWaterfallModel(
 
   // --- Place bar rects ---
   for (const bar of bars) {
-    const left = band.map(bar.label);
+    const left = band.map(bar.sourceIndex === undefined ? '__total__' : String(bar.sourceIndex));
     if (left == null) continue;
     const topPx = yPixel(Math.max(bar.base, bar.top));
     const botPx = yPixel(Math.min(bar.base, bar.top));
@@ -290,17 +309,22 @@ export function buildWaterfallModel(
     band,
     bandwidth: band.bandwidth,
     pixel: (value) => {
-      const p = band.map(toKey(value));
+      const index = data.findIndex((row) => toKey(readStage(row)) === toKey(value));
+      const p = index < 0 ? undefined : band.map(String(index));
       return p == null ? undefined : p + band.bandwidth / 2;
     },
   };
 
-  const xTicks: Tick[] = categories.map((label) => ({
+  const xTicks: Tick[] = categories.map((label, index) => ({
     value: label,
-    pos: (band.map(label) ?? plot.x) + band.bandwidth / 2,
+    pos: (band.map(categoryKeys[index]) ?? plot.x) + band.bandwidth / 2,
     label,
   }));
-  const yTicks: Tick[] = yTickValues.map((v, i) => ({ value: v, pos: yScale.map(v), label: yLabels[i] }));
+  const yTicks: Tick[] = yTickValues.map((v, i) => ({
+    value: v,
+    pos: yScale.map(v),
+    label: yLabels[i],
+  }));
   const yBaseline = yScale.map(0);
 
   const base: CartesianModel = {
@@ -309,7 +333,12 @@ export function buildWaterfallModel(
     frame,
     plot,
     x: xModel,
-    y: { field: spec.encoding.value.field, scale: yScale, baseline: yBaseline, pixel: (v) => yScale.map(toNumber(v)) },
+    y: {
+      field: spec.encoding.value.field,
+      scale: yScale,
+      baseline: yBaseline,
+      pixel: (v) => yScale.map(toNumber(v)),
+    },
     series: [],
     seriesField: undefined,
     stacked: false,

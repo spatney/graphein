@@ -32,6 +32,26 @@ describe('format/number', () => {
     expect(formatNumber(NaN)).toBe('');
   });
 
+  it('keeps tiny nonzero values visible without overriding explicit precision', () => {
+    expect(formatNumber(1e-7)).toBe('1e-7');
+    expect(formatNumber(-1.234567e-10)).toBe('-1.23457e-10');
+    expect(formatNumber(1e-7, '.2f')).toBe('0.00');
+    expect(formatNumber(1e-7, '.2')).toBe('0');
+  });
+
+  it('never trims zeros from a scientific exponent', () => {
+    expect(formatNumber(1.2e-10, '.3g')).toBe('1.2e-10');
+    expect(formatNumber(1.2e30, '.3g')).toBe('1.2e+30');
+    expect(formatNumber(1.2e30, ',.3g')).toBe('1.2e+30');
+  });
+
+  it('avoids negative zero after rounding without losing nonzero signs', () => {
+    expect(formatNumber(-0.0001, '.2f')).toBe('0.00');
+    expect(formatNumber(-0.0001, '.0%')).toBe('0%');
+    expect(formatNumber(-0.0001, '$.2f')).toBe('$0.00');
+    expect(formatNumber(-0.01, '.2f')).toBe('-0.01');
+  });
+
   describe('formatCountUp', () => {
     it('mirrors an integer target under the smart default (no flashing decimals)', () => {
       // A tween frame between integers rounds to a whole number instead of
@@ -50,6 +70,12 @@ describe('format/number', () => {
       expect(formatCountUp(50, 100, ',.0f')).toBe('50');
       expect(formatCountUp(0.213, 0.42, '.0%')).toBe('21%');
       expect(formatCountUp(1234.5, 5000, '$,.0f')).toBe('$1,235');
+    });
+
+    it('reaches tiny targets without rounding the final value to zero', () => {
+      expect(formatCountUp(1e-7, 1e-7)).toBe('1e-7');
+      expect(formatCountUp(5.1234e-8, 1e-7)).toBe('5e-8');
+      expect(formatCountUp(1.2e-200, 1.2e-200)).toBe('1.2e-200');
     });
   });
 
@@ -107,5 +133,15 @@ describe('format/formatValue', () => {
     expect(formatValue('not-a-date', '%Y')).toBe('not-a-date');
     // Plain strings without a hint are untouched.
     expect(formatValue('2024-01-15')).toBe('2024-01-15');
+  });
+
+  it('honors explicit numeric formats for numeric strings without mistaking percentages for dates', () => {
+    expect(formatValue('1234.5', '$,.2f')).toBe('$1,234.50');
+    expect(formatValue('0.426', '.1%')).toBe('42.6%');
+    expect(formatValue('42', '.0%')).toBe('4200%');
+    expect(formatValue('0.426', ' .1% ')).toBe('42.6%');
+    expect(formatValue('not a number', '.2f')).toBe('not a number');
+    expect(formatValue('00123')).toBe('00123');
+    expect(formatValue('2024-05-03', '%Y')).toBe('2024');
   });
 });

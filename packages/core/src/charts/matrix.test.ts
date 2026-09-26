@@ -67,6 +67,13 @@ describe('matrix showAs values', () => {
     expect(computeShowAsValue(null, 'percentOfTotal', 10)).toBeNull();
     expect(computeShowAsValue(10, 'percentOfTotal', 0)).toBeNull();
   });
+
+  it('never turns an overflowed denominator into a false zero percentage', () => {
+    expect(computeShowAsValue(10, 'percentOfTotal', Infinity)).toBeNull();
+    expect(computeShowAsValue(NaN, 'percentOfRow', 10)).toBeNull();
+    expect(computeShowAsValue(Infinity, 'value', 10)).toBeNull();
+    expect(computeShowAsValue(10, 'percentOfRow', Number.MIN_VALUE)).toBeNull();
+  });
 });
 
 describe('render — matrix DOM', () => {
@@ -156,5 +163,16 @@ describe('render — matrix DOM', () => {
     const { container } = mount(matrixSpec({ sketch: true, subtotals: true }));
 
     expect(container.querySelector('.graphein-layer-overlay > canvas')).not.toBeNull();
+  });
+
+  it('retains all wide browser columns through scrolling rather than using the static export window', () => {
+    const data = Array.from({ length: 12 }, (_, i) => ({ region: 'North', segment: `Segment ${i}`, sales: i + 1 }));
+    const { container } = mount(matrixSpec({
+      data, rows: ['region'], columns: ['segment'], dimensions: { width: 240, height: 160 },
+    }));
+    expect(container.querySelectorAll('tbody td')).toHaveLength(13);
+    expect(container.textContent).toContain('Segment 11');
+    const host = container.querySelector('.graphein-layer-overlay > div') as HTMLElement;
+    expect(host.style.overflow).toBe('auto');
   });
 });

@@ -8,7 +8,11 @@
  */
 
 import type { DashboardSpec } from '../spec/dashboard';
+import type { ChartType } from '../spec/types';
+import { starterSpec } from '../spec/templates';
 import type { Size } from '../types';
+import { STRESS_TYPE_COVERAGE, type StressDiagnosticExpectation } from './stress.coverage';
+import { dashboardExpectedLimits } from './dashboardStress.expectations';
 
 const LONG = 'Enterprise Customer Success Operations — Western Region Division';
 const CJK = '売上高の推移（東日本エリア）📈';
@@ -110,6 +114,15 @@ export interface DashboardStressCase {
   size: Size;
   spec: DashboardSpec;
   empty: boolean;
+  expected: {
+    valid: boolean;
+    viewIds: readonly string[];
+    emptyViews: readonly string[];
+    unusableViews: readonly string[];
+    clippedViews: readonly string[];
+    invisibleViews: readonly string[];
+    diagnostics: StressDiagnosticExpectation[];
+  };
 }
 
 const dashboards: { id: string; empty?: boolean; make: () => DashboardSpec }[] = [
@@ -242,23 +255,131 @@ const dashboards: { id: string; empty?: boolean; make: () => DashboardSpec }[] =
   },
 ];
 
-const sizeThemePairs = [
+export const DASHBOARD_STRESS_PAIRS = [
   { sizeId: 'tile', size: { width: 260, height: 180 }, theme: 'light' as const },
   { sizeId: 'card', size: { width: 420, height: 300 }, theme: 'dark' as const },
   { sizeId: 'page', size: { width: 900, height: 620 }, theme: 'light' as const },
   { sizeId: 'wide', size: { width: 1280, height: 720 }, theme: 'dark' as const },
 ];
 
+const DASHBOARD_VIEWS: Record<string, readonly string[]> = {
+  'one-view-auto': ['total'],
+  'three-view-grid-long': ['region', 'total', 'mix'],
+  'six-view-sections-cjk': ['regions', 'search', 'sales-range', 'dates', 'trend', 'scatter'],
+  'thirteen-view-kpi-first-many': ['region-filter', 'segment-filter', 'revenue', 'orders', 'markets', 'bar-a', 'bar-b', 'trend-a', 'trend-b', 'scatter-a', 'scatter-b', 'pie', 'table'],
+  'six-view-sidebar-empty': ['search', 'range', 'dates', 'total', 'empty-bar', 'empty-line'],
+  'twelve-view-auto-page-chrome': ['region', 'search', 'range', 'dates', 'k1', 'k2', 'b1', 'b2', 'l1', 'l2', 's1', 's2'],
+  'heterogeneous-partial': ['mix', 'total', 'detail'],
+  'zero-match-filter': ['filtered', 'literal', 'region'],
+  'all-unusable-measure': ['unusable', 'total'],
+  'invalid-child': ['invalid'],
+};
+
+const additionalDashboards: typeof dashboards = [
+  {
+    id: 'heterogeneous-partial',
+    make: () => ({
+      type: 'dashboard',
+      data: [{ note: 'Heterogeneous first row' }, ...baseRows, { ...baseRows[0], sales: null }],
+      layout: { cols: 12, rowHeight: 80 },
+      views: [bar('mix'), kpi('total'), { id: 'detail', spec: { type: 'table', columns: [{ field: 'region' }, { field: 'sales' }] } }],
+    }),
+  },
+  {
+    id: 'zero-match-filter',
+    empty: true,
+    make: () => ({
+      type: 'dashboard',
+      data: baseRows,
+      views: [
+        { id: 'filtered', spec: { ...bar('filtered').spec, filter: [{ field: 'region', equals: 'No such region' }] } },
+        { id: 'literal', spec: { type: 'kpi', value: 0, label: 'Literal zero is not missing' } },
+        { id: 'region', spec: { type: 'dropdown', field: 'region' } },
+      ],
+    }),
+  },
+  {
+    id: 'all-unusable-measure',
+    empty: true,
+    make: () => ({
+      type: 'dashboard',
+      data: baseRows.map((row) => ({ ...row, sales: 'not-a-number' })),
+      views: [bar('unusable'), kpi('total')],
+    }),
+  },
+  {
+    id: 'invalid-child',
+    make: () => ({
+      type: 'dashboard',
+      data: baseRows,
+      views: [{ id: 'invalid', spec: { type: 'bar', encoding: { x: { field: 'region' } } } }],
+    }) as unknown as DashboardSpec,
+  },
+];
+
+export function dashboardCoverageManifest() {
+  return [
+    ...[...dashboards, ...additionalDashboards].map(({ id }) => ({
+      id,
+      viewIds: DASHBOARD_VIEWS[id],
+      pairs: id === 'invalid-child' ? DASHBOARD_STRESS_PAIRS.slice(2, 3) : DASHBOARD_STRESS_PAIRS,
+    })),
+    ...(Object.keys(STRESS_TYPE_COVERAGE) as ChartType[]).map((type) => ({
+      id: `catalog-${type}`,
+      viewIds: [type],
+      pairs: [DASHBOARD_STRESS_PAIRS[1], DASHBOARD_STRESS_PAIRS[2]],
+    })),
+  ];
+}
+
 /** Expand the representative dashboard stress subset. */
 export function dashboardStressCases(): DashboardStressCase[] {
-  return dashboards.flatMap((dashboard) =>
-    sizeThemePairs.map(({ sizeId, size, theme }) => ({
-      id: dashboard.id,
+  const definitions = [
+    ...dashboards,
+    ...additionalDashboards,
+    ...(Object.keys(STRESS_TYPE_COVERAGE) as ChartType[]).map((type) => ({
+      id: `catalog-${type}`,
+      empty: false,
+      make: (): DashboardSpec => ({
+        type: 'dashboard',
+        layout: { cols: 1, rowHeight: 100, padding: 8 },
+        views: [{ id: type, spec: starterSpec(type), w: 1, h: 2 }],
+      }),
+    })),
+  ];
+  return dashboardCoverageManifest().flatMap((entry) =>
+    entry.pairs.map(({ sizeId, size, theme }) => {
+      const dashboard = definitions.find(({ id }) => id === entry.id)!;
+      const emptyViews = entry.id === 'six-view-sidebar-empty'
+        ? ['search', 'range', 'dates', 'empty-bar', 'empty-line']
+        : entry.id === 'zero-match-filter' ? ['filtered'] : [];
+      const unusableViews = entry.id === 'all-unusable-measure' ? ['unusable', 'total'] : [];
+      const spec = { ...dashboard.make(), theme };
+      const limits = dashboardExpectedLimits(entry.id, sizeId, entry.viewIds.length, spec.data?.length ?? 0, theme);
+      return {
+      id: entry.id,
       sizeId,
       theme,
       size,
       empty: dashboard.empty === true,
-      spec: { ...dashboard.make(), theme },
-    })),
+      spec,
+      expected: {
+        valid: entry.id !== 'invalid-child',
+        viewIds: entry.viewIds,
+        emptyViews,
+        unusableViews,
+        clippedViews: limits.clippedViews,
+        invisibleViews: limits.invisibleViews,
+        diagnostics: [
+          ...limits.diagnostics,
+          ...emptyViews.map((viewId) => ({ code: 'empty-data', viewId, max: 1, reason: 'This fixture intentionally has no matching rows in this view; other views remain independently observable.' })),
+          ...unusableViews.map((viewId) => ({ code: 'unrepresented-data', viewId, max: 1, reason: 'Every measure is deliberately unusable in this named view.' })),
+          ...(entry.id === 'heterogeneous-partial' ? ['mix', 'total'].map((viewId) => ({
+            code: 'unrepresented-data', viewId, max: 1, reason: 'The first heterogeneous row and final null measure are intentionally unavailable to this numeric view.',
+          })) : []),
+        ],
+      },
+    };
+    }),
   );
 }

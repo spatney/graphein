@@ -60,6 +60,32 @@ function expectIdempotentRepair(spec: ChartSpec, report: RenderReport) {
 }
 
 describe('render().report() — end to end', () => {
+  it('keeps dense rotated category labels within the canvas without hiding data marks', () => {
+    const host = mount();
+    const chart = render(host, {
+      type: 'bar',
+      dimensions: { width: 240, height: 160 },
+      data: Array.from({ length: 44 }, (_, index) => ({
+        category: `Category ${index}`,
+        value: index + 1,
+      })),
+      encoding: { x: { field: 'category' }, y: { field: 'value' } },
+    });
+    try {
+      const report = chart.report();
+      expect(report.evidence?.marks.drawn).toBe(44);
+      expect(report.diagnostics.some((item) => item.code === 'labels-suppressed')).toBe(true);
+      expect(
+        report.diagnostics.filter((item) =>
+          ['label-collision', 'text-occluded'].includes(item.code),
+        ),
+      ).toEqual([]);
+    } finally {
+      chart.destroy();
+      host.remove();
+    }
+  });
+
   it('exposes a populated report after the first draw', () => {
     const spec: BarSpec = {
       type: 'bar',
@@ -78,7 +104,9 @@ describe('render().report() — end to end', () => {
     expect(report.plot).toBeDefined();
     expect(report.ok).toBe(true);
     expect(report.diagnostics.every((d) => d.fix === undefined)).toBe(true);
-    expect(report.summary).toBe('C is the largest at 8 (50% of the 16 total), A the smallest at 3.');
+    expect(report.summary).toBe(
+      'C is the largest at 8 (50% of the 16 total), A the smallest at 3.',
+    );
     chart.destroy();
   });
 
@@ -118,6 +146,17 @@ describe('render().report() — end to end', () => {
     chart.destroy();
   });
 
+  it('does not accumulate DOM value evidence when reports refresh measurements', () => {
+    const host = mount();
+    const chart = render(host, { type: 'kpi', value: 10 });
+    for (let i = 0; i < 3; i++) expect(chart.report().evidence?.marks.byKind.value?.drawn).toBe(1);
+    chart.update({ type: 'kpi', value: 20 });
+    expect(chart.report().evidence?.marks.byKind.value?.drawn).toBe(1);
+    const last = chart.report();
+    chart.destroy();
+    expect(chart.report()).toEqual(last);
+    host.remove();
+  });
   it('renders transform output (not raw rows) when there is no cross-filter', () => {
     const spec: BarSpec = {
       type: 'bar',
@@ -152,6 +191,7 @@ describe('render().report() — end to end', () => {
     };
     const { report, d } = diagnostic(spec, 'axis-label-overlap');
     expect(d.fix).toEqual([{ op: 'replace', path: '/axes/x/labelAngle', value: 45 }]);
+    expect(d.action?.safety).toBe('requires-review');
     const repaired = expectIdempotentRepair(spec, report);
     expect((repaired.spec as BarSpec).axes?.x?.labelAngle).toBe(45);
   });
@@ -193,8 +233,14 @@ describe('render().report() — end to end', () => {
     const spec: LineSpec = {
       type: 'line',
       dimensions: { width: 640, height: 400 },
-      data: [{ x: 'A', v: 0 }, { x: 'B', v: 150 }],
-      encoding: { x: { field: 'x', type: 'nominal' }, y: { field: 'v', scale: { domain: [0, 120] } } },
+      data: [
+        { x: 'A', v: 0 },
+        { x: 'B', v: 150 },
+      ],
+      encoding: {
+        x: { field: 'x', type: 'nominal' },
+        y: { field: 'v', scale: { domain: [0, 120] } },
+      },
     };
     const { report, d } = diagnostic(spec, 'marks-clipped');
     expect(d.fix).toEqual([{ op: 'remove', path: '/encoding/y/scale/domain' }]);

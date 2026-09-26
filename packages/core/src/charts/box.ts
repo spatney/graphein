@@ -4,10 +4,10 @@ import type { BoxSpec } from '../spec/types';
 import type { Datum } from '../types';
 import { withAlpha } from '../color';
 import { formatValue } from '../format';
-import { fontString, ellipsize, measureText } from '../render/text';
 import { roundedRect } from '../shape';
 import { RoughPen } from '../rough';
 import { accessor, toKey, toNumber } from '../util/data';
+import { lerp } from '../util/math';
 import type { InteractionModel, TooltipRow } from '../interaction/types';
 
 export interface BoxStats {
@@ -43,28 +43,6 @@ export interface BoxLayout {
   showOutliers: boolean;
 }
 
-function readableWithin(text: string, maxWidth: number, font: string): boolean {
-  if (maxWidth <= 0) return false;
-  if (measureText(text, font).width <= maxWidth) return true;
-  return ellipsize(text, maxWidth, font).length / Math.max(1, text.length) >= 0.5;
-}
-
-function prepareAxisLabels(model: CartesianModel): void {
-  if (model.x.kind !== 'band' || model.xTicks.length <= 1) return;
-  const { font, spacing } = model.tokens;
-  const smallFont = fontString(font.size.small, font.family, font.weight.normal);
-  const budget = Math.max(0, model.frame.xLabelMaxWidth);
-  model.xTicks = model.xTicks.filter((t) => readableWithin(t.label, budget, smallFont));
-  model.frame.xLabelAngle = 0;
-
-  const widest = model.xTicks.reduce((m, t) => Math.max(m, measureText(t.label, smallFont).width), 0);
-  const slot = model.plot.width / Math.max(1, model.xTicks.length);
-  const minStep = Math.max(font.size.small * 1.35, widest + spacing.sm);
-  if (slot >= minStep) return;
-  const stride = Math.ceil(minStep / Math.max(slot, 1e-6));
-  model.xTicks = model.xTicks.filter((_, i) => i % stride === 0);
-}
-
 /** Type-7 (linear interpolation) quantile of a pre-sorted ascending array. */
 function quantileSorted(sorted: readonly number[], p: number): number {
   const n = sorted.length;
@@ -74,7 +52,7 @@ function quantileSorted(sorted: readonly number[], p: number): number {
   const lo = Math.floor(idx);
   const frac = idx - lo;
   if (lo + 1 >= n) return sorted[n - 1];
-  return sorted[lo] + (sorted[lo + 1] - sorted[lo]) * frac;
+  return lerp(sorted[lo], sorted[lo + 1], frac);
 }
 
 export function computeStats(values: number[], whisker: 'tukey' | 'minMax'): BoxStats | null {
@@ -189,12 +167,47 @@ function drawOneBox(
   const h = Math.max(1, bottom - top);
 
   if (pen) {
-    pen.polyline([{ x: cx, y: yHi }, { x: cx, y: top }], { stroke: color });
-    pen.polyline([{ x: cx, y: bottom }, { x: cx, y: yLo }], { stroke: color });
-    pen.polyline([{ x: cx - capHalf, y: yHi }, { x: cx + capHalf, y: yHi }], { stroke: color });
-    pen.polyline([{ x: cx - capHalf, y: yLo }, { x: cx + capHalf, y: yLo }], { stroke: color });
-    pen.rect(left, top, boxW, h, { stroke: color, fill: color, fillStyle: 'solid', fillAlpha: 0.16 });
-    pen.polyline([{ x: left, y: yMed }, { x: right, y: yMed }], { stroke: color, strokeWidth: 2 });
+    pen.polyline(
+      [
+        { x: cx, y: yHi },
+        { x: cx, y: top },
+      ],
+      { stroke: color },
+    );
+    pen.polyline(
+      [
+        { x: cx, y: bottom },
+        { x: cx, y: yLo },
+      ],
+      { stroke: color },
+    );
+    pen.polyline(
+      [
+        { x: cx - capHalf, y: yHi },
+        { x: cx + capHalf, y: yHi },
+      ],
+      { stroke: color },
+    );
+    pen.polyline(
+      [
+        { x: cx - capHalf, y: yLo },
+        { x: cx + capHalf, y: yLo },
+      ],
+      { stroke: color },
+    );
+    pen.rect(left, top, boxW, h, {
+      stroke: color,
+      fill: color,
+      fillStyle: 'solid',
+      fillAlpha: 0.16,
+    });
+    pen.polyline(
+      [
+        { x: left, y: yMed },
+        { x: right, y: yMed },
+      ],
+      { stroke: color, strokeWidth: 2 },
+    );
     if (showOutliers && stats.outliers.length) {
       for (const o of stats.outliers) {
         pen.circle(cx, yPix(o), 1.9, { fill: withAlpha(color, 0.6) });
@@ -261,17 +274,24 @@ function hitsBoxGeom(
     px >= geom.left - 4 && px <= geom.right + 4 && py >= geom.top - 6 && py <= geom.bottom + 6;
   if (inWhiskerExtent) return true;
   if (!showOutliers || geom.stats.outliers.length === 0) return false;
-  return geom.stats.outliers.some((o) => Math.abs(px - geom.cx) <= 6 && Math.abs(py - model.y.pixel(o)) <= 6);
+  return geom.stats.outliers.some(
+    (o) => Math.abs(px - geom.cx) <= 6 && Math.abs(py - model.y.pixel(o)) <= 6,
+  );
 }
 
 export function drawBox(surface: Surface, model: CartesianModel): void {
+  surface.evidence?.begin('aggregate');
+  surface.evidence?.data(0, 'aggregate');
   const layout = computeBoxes(model);
   if (!layout) return;
-  prepareAxisLabels(model);
   const ctx = surface.marks.ctx;
   const { plot } = model;
   const emphasis = model.emphasis ?? null;
   const pen = model.sketch ? new RoughPen(ctx, model.sketch) : null;
+  surface.evidence?.data(
+    layout.geoms.reduce((n, g) => n + g.stats.count, 0),
+    'aggregate',
+  );
 
   ctx.save();
   ctx.beginPath();
@@ -282,6 +302,35 @@ export function drawBox(surface: Surface, model: CartesianModel): void {
     const prev = ctx.globalAlpha;
     if (alpha !== 1) ctx.globalAlpha = alpha;
     drawOneBox(ctx, model, geom, layout.showOutliers, pen);
+    surface.evidence?.mark(
+      'box',
+      geom.left,
+      geom.top - 1,
+      geom.boxW,
+      Math.max(1, geom.bottom - geom.top) + 2,
+      geom.color,
+      alpha,
+      plot,
+      1,
+      undefined,
+      alpha < 1,
+    );
+    if (layout.showOutliers)
+      for (const outlier of geom.stats.outliers) {
+        surface.evidence?.mark(
+          'point',
+          geom.cx - 1.9,
+          model.y.pixel(outlier) - 1.9,
+          3.8,
+          3.8,
+          geom.color,
+          alpha * 0.6,
+          plot,
+          1,
+          undefined,
+          alpha < 1,
+        );
+      }
     if (alpha !== 1) ctx.globalAlpha = prev;
   }
   ctx.restore();
@@ -321,7 +370,10 @@ export function buildBoxInteraction(model: CartesianModel): InteractionModel | v
         content: { title: hit.title, rows },
         draw: (ictx) => {
           const top = Math.min(model.y.pixel(hit.stats.q1), model.y.pixel(hit.stats.q3));
-          const h = Math.max(1, Math.abs(model.y.pixel(hit.stats.q1) - model.y.pixel(hit.stats.q3)));
+          const h = Math.max(
+            1,
+            Math.abs(model.y.pixel(hit.stats.q1) - model.y.pixel(hit.stats.q3)),
+          );
           ictx.save();
           ictx.strokeStyle = hit.color;
           ictx.lineWidth = 2;

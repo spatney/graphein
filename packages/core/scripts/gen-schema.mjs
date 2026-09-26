@@ -61,6 +61,8 @@ function cleanDescription(text) {
 /** Rewrite a `#/definitions/...` pointer to the `#/$defs/...` idiom + clean names. */
 function rewriteRef(ref) {
   if (isPartialInsetsRef(ref)) return '#/$defs/Insets';
+  const override = decodeURIComponent(ref).match(/^#\/definitions\/TokenOverrides<(\w+)>$/);
+  if (override) return `#/$defs/${override[1]}Overrides`;
   return ref.replace('#/definitions/', '#/$defs/');
 }
 
@@ -72,13 +74,15 @@ function normalize(node) {
   if (Array.isArray(node)) return node.map(normalize);
   if (node && typeof node === 'object') {
     if (typeof node.$ref === 'string' && isRecordRef(node.$ref)) {
-      const desc = typeof node.description === 'string' ? cleanDescription(node.description) : undefined;
+      const desc =
+        typeof node.description === 'string' ? cleanDescription(node.description) : undefined;
       return recordSchema(desc);
     }
     const out = {};
     for (const [key, value] of Object.entries(node)) {
       if (key === '$ref' && typeof value === 'string') out[key] = rewriteRef(value);
-      else if (key === 'description' && typeof value === 'string') out[key] = cleanDescription(value);
+      else if (key === 'description' && typeof value === 'string')
+        out[key] = cleanDescription(value);
       else out[key] = normalize(value);
     }
     return out;
@@ -120,7 +124,10 @@ export function buildSchema() {
   const defs = {};
   for (const [name, def] of Object.entries(cleanedDefs)) {
     if (name === RECORD_DEF) continue;
-    defs[name === PARTIAL_INSETS_DEF ? 'Insets' : name] = def;
+    const override = /^TokenOverrides<(\w+)>$/.exec(name);
+    const cleanName =
+      name === PARTIAL_INSETS_DEF ? 'Insets' : override ? `${override[1]}Overrides` : name;
+    defs[cleanName] = def;
   }
 
   // Flatten the root into a single discriminated `oneOf` of every concrete spec

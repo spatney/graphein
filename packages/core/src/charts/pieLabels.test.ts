@@ -52,6 +52,18 @@ describe('reconcilePercents', () => {
 });
 
 describe('planPieLabels', () => {
+  it('enforces outside-column capacity after considering the final slice', () => {
+    const options = baseOptions({
+      placement: 'outside', content: 'category',
+      slices: inputs(Array.from({ length: 36 }, () => 1 / 36)),
+      area: { x: 0, y: 0, width: 400, height: 120 }, cx: 200, cy: 60, outerR: 50,
+    });
+    const plan = planPieLabels(options);
+    const capacity = Math.floor((options.area.height - options.lineHeight * 1.5) / options.lineHeight);
+    expect(plan.outside.length).toBeGreaterThan(0);
+    for (const side of ['left', 'right']) expect(plan.outside.filter((label) => label.side === side).length).toBeLessThanOrEqual(capacity);
+  });
+
   it('keeps every label inside and leaves geometry untouched for placement:inside', () => {
     const plan = planPieLabels(baseOptions({ placement: 'inside' }));
     expect(plan.outside).toHaveLength(0);

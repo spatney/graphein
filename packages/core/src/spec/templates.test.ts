@@ -42,4 +42,38 @@ describe('listChartTypes', () => {
       expect(result.valid, info.type).toBe(true);
     }
   });
+
+  it('covers every registered type with machine-readable field roles and honest aggregation', () => {
+    for (const { type, capabilities } of listChartTypes()) {
+      expect(capabilities.fieldRoles.length, type).toBeGreaterThan(0);
+      expect(capabilities.requirements.length, type).toBeGreaterThan(0);
+      expect(capabilities.cardinality.length, type).toBeGreaterThan(0);
+      expect(capabilities.aggregation.caveats.length, type).toBeGreaterThan(0);
+      expect(capabilities.features, type).toContain('transform');
+      for (const field of capabilities.fieldRoles) {
+        expect(field.path.length, type).toBeGreaterThan(0);
+        expect(field.types.length, type).toBeGreaterThan(0);
+      }
+    }
+    const info = new Map(listChartTypes().map((item) => [item.type, item.capabilities]));
+    expect(info.get('bar')?.aggregation.mode).toBe('rows');
+    expect(info.get('pie')?.aggregation).toMatchObject({ mode: 'aggregate', defaultOp: 'sum', operationPath: 'encoding.theta.aggregate' });
+    expect(info.get('treemap')?.aggregation).toMatchObject({ mode: 'aggregate', defaultOp: 'sum' });
+    expect(info.get('calendarHeatmap')?.aggregation.defaultOp).toBe('sum');
+    expect(info.get('slope')?.aggregation).toMatchObject({ mode: 'lookup', defaultOp: 'first' });
+    expect(info.get('heatmap')?.aggregation).toMatchObject({ mode: 'lookup', defaultOp: 'last' });
+    expect(info.get('choropleth')?.requirements.some((requirement) => requirement.code === 'geojson-join')).toBe(true);
+    expect(info.get('matrix')?.aggregation.operationPath).toBe('values[].op');
+  });
+
+  it('returns independent metadata copies as well as independent starter specs', () => {
+    const first = listChartTypes();
+    first[0].capabilities.fieldRoles[0].types.length = 0;
+    first[0].capabilities.aggregation.caveats.push('changed');
+    first[0].requiredChannels.length = 0;
+    const second = listChartTypes();
+    expect(second[0].capabilities.fieldRoles[0].types.length).toBeGreaterThan(0);
+    expect(second[0].capabilities.aggregation.caveats).not.toContain('changed');
+    expect(second[0].requiredChannels.length).toBeGreaterThan(0);
+  });
 });

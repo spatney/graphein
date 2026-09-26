@@ -2,6 +2,7 @@ import { CanvasLayer } from './canvasLayer';
 import { createDiv, fillParentStyle, setStyle } from './dom';
 import { getDevicePixelRatio } from './env';
 import { LabelLedger } from './labelLedger';
+import { EvidenceLedger } from './evidence';
 
 /**
  * A rendering Surface mounted inside a user-provided container. It owns a stack
@@ -37,6 +38,10 @@ export class Surface {
    * to detect clipped and colliding text for any chart type, cartesian or not.
    */
   readonly labels = new LabelLedger();
+  /** Logical marks and bounded geometry/paint counters for the current pass. */
+  readonly evidence = new EvidenceLedger();
+  /** DOM visuals may refresh measurements after scrolling or an in-place control change. */
+  collectEvidence?: () => void;
 
   constructor(container: HTMLElement) {
     this.container = container;
@@ -81,10 +86,10 @@ export class Surface {
     this.root.appendChild(interactionCanvas);
     this.root.appendChild(this.overlay);
     this.root.appendChild(this.a11y);
-    container.appendChild(this.root);
 
     this.marks = new CanvasLayer(marksCanvas);
     this.interaction = new CanvasLayer(interactionCanvas);
+    container.appendChild(this.root);
   }
 
   resize(width: number, height: number, dpr: number = getDevicePixelRatio()): void {
@@ -102,11 +107,16 @@ export class Surface {
     this.interaction.clear();
     this.overlay.replaceChildren();
     this.labels.clear();
+    this.evidence.reset({ width: this.width, height: this.height });
+    this.collectEvidence = undefined;
   }
 
   /** Remove all DOM created by this Surface. */
   destroy(): void {
-    this.clear();
-    this.root.remove();
+    try {
+      this.clear();
+    } finally {
+      this.root.remove();
+    }
   }
 }

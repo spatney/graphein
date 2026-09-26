@@ -107,6 +107,7 @@ function radiusScale(rows: readonly Datum[], field: string, plotSize: number): (
 }
 
 export function drawScatter(surface: Surface, model: CartesianModel): void {
+  surface.evidence?.begin('rows');
   const ctx = surface.marks.ctx;
   const spec = model.spec as ScatterSpec;
   const { plot, tokens } = model;
@@ -151,6 +152,10 @@ export function drawScatter(surface: Surface, model: CartesianModel): void {
   const originalCount = points.length;
   const drawPoints = shouldQuantize(originalCount, plot, !!sizeField) ? quantizePoints(points) : points;
   model.markStats = { drawn: drawPoints.length, original: originalCount };
+  surface.evidence?.data(model.markStats.original, 'rows', model.markStats.original - model.markStats.drawn);
+  for (const p of drawPoints) {
+    surface.evidence?.mark('point', p.x - p.r, p.y - p.r, p.r * 2, p.r * 2, p.color, 0.7 * p.alpha, plot, 1, undefined, p.alpha < 1);
+  }
 
   if (sizeField) drawPoints.sort((a, b) => b.r - a.r);
 

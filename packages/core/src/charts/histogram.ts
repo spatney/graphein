@@ -40,6 +40,7 @@ function drawBars(surface: Surface, model: HistogramModel): void {
     if (width <= 0 || height <= 0) continue;
 
     const x = left + gap / 2;
+    surface.evidence?.mark('bar', x, top, width, height, model.color, 1, plot);
     if (pen) {
       pen.rect(x, top, width, height, { stroke: model.color, fill: model.color });
       continue;
@@ -61,7 +62,9 @@ export function drawHistogram(
   size: Size,
   _context?: RenderContext,
 ): InteractionModel | void {
+  surface.evidence?.begin('aggregate');
   const model = buildHistogramModel(spec as HistogramSpec, tokens, size);
+  surface.evidence?.data(model.bins.reduce((n, bin) => n + (Number.isFinite(bin.count) ? bin.count : 0), 0), 'aggregate');
   drawAxesUnderlay(surface, model.base);
   drawBars(surface, model);
   drawOverlay(surface, model.base);

@@ -47,6 +47,20 @@ describe('aggregateValues', () => {
     expect(aggregateValues([], 'countDistinct')).toBeNull();
     expect(aggregateValues([null, undefined], 'first')).toBeNull();
   });
+
+  it('keeps representable aggregates finite and rejects an unrepresentable total', () => {
+    expect(aggregateValues([1e308, 1e308], 'mean')).toBe(1e308);
+    expect(aggregateValues([1e308, 1e308], 'median')).toBe(1e308);
+    expect(aggregateValues([-1e308, 1e308], 'median')).toBe(0);
+    expect(aggregateValues([1e308, 1e308, -1e308], 'sum')).toBe(1e308);
+    expect(aggregateValues([1e308, 1e308], 'sum')).toBeNull();
+  });
+
+  it('computes large-array extrema without spreading arguments', () => {
+    const values = Array.from({ length: 150_000 }, (_, index) => index);
+    expect(aggregateValues(values, 'min')).toBe(0);
+    expect(aggregateValues(values, 'max')).toBe(149_999);
+  });
 });
 
 describe('groupBy', () => {
@@ -85,7 +99,9 @@ describe('pivot', () => {
     });
 
     expect(result.rows.map((row) => row.label)).toEqual(['East', 'West', 'Grand Total']);
-    expect(result.rows.map((row) => row.cellsByColumnKey.get('')?.values[0])).toEqual([450, 250, 700]);
+    expect(result.rows.map((row) => row.cellsByColumnKey.get('')?.values[0])).toEqual([
+      450, 250, 700,
+    ]);
     expect(result.rows[2].cellsByColumnKey.get('')?.values[0]).toBe(
       (result.rows[0].cellsByColumnKey.get('')?.values[0] ?? 0) +
         (result.rows[1].cellsByColumnKey.get('')?.values[0] ?? 0),
@@ -100,7 +116,15 @@ describe('pivot', () => {
       includeGrandTotals: true,
     });
 
-    expect(result.rows.map((row) => row.label)).toEqual(['A', 'B', 'Total', 'A', 'B', 'Total', 'Grand Total']);
+    expect(result.rows.map((row) => row.label)).toEqual([
+      'A',
+      'B',
+      'Total',
+      'A',
+      'B',
+      'Total',
+      'Grand Total',
+    ]);
     expect(result.rows.map((row) => row.path)).toEqual([
       ['East', 'A'],
       ['East', 'B'],
@@ -110,7 +134,9 @@ describe('pivot', () => {
       ['West'],
       [],
     ]);
-    expect(result.rows.map((row) => row.cellsByColumnKey.get('')?.values[0])).toEqual([250, 200, 450, 50, 200, 250, 700]);
+    expect(result.rows.map((row) => row.cellsByColumnKey.get('')?.values[0])).toEqual([
+      250, 200, 450, 50, 200, 250, 700,
+    ]);
     expect(result.valueAt(['East'], [], 0)).toBe(450);
     expect(result.valueAt(['West'], [], 0)).toBe(250);
   });
@@ -157,20 +183,24 @@ describe('pivot', () => {
       { region: 'North', sales: 3 },
     ];
 
-    expect(pivot(unsorted, { rows: ['region'], values: [{ field: 'sales', op: 'sum' }] }).rows.map((row) => row.label)).toEqual([
-      'East',
-      'North',
-      'West',
-    ]);
     expect(
-      pivot(unsorted, { rows: ['region'], values: [{ field: 'sales', op: 'sum' }], sort: 'desc' }).rows.map(
+      pivot(unsorted, { rows: ['region'], values: [{ field: 'sales', op: 'sum' }] }).rows.map(
         (row) => row.label,
       ),
+    ).toEqual(['East', 'North', 'West']);
+    expect(
+      pivot(unsorted, {
+        rows: ['region'],
+        values: [{ field: 'sales', op: 'sum' }],
+        sort: 'desc',
+      }).rows.map((row) => row.label),
     ).toEqual(['West', 'North', 'East']);
     expect(
-      pivot(unsorted, { rows: ['region'], values: [{ field: 'sales', op: 'sum' }], sort: 'none' }).rows.map(
-        (row) => row.label,
-      ),
+      pivot(unsorted, {
+        rows: ['region'],
+        values: [{ field: 'sales', op: 'sum' }],
+        sort: 'none',
+      }).rows.map((row) => row.label),
     ).toEqual(['West', 'East', 'North']);
   });
 
@@ -193,5 +223,20 @@ describe('pivot', () => {
     expect(cellValue(0, 1)).toBe(200);
     expect(cellValue(1, 0)).toBe(50);
     expect(cellValue(1, 1)).toBe(200);
+  });
+
+  it('uses nested field access consistently for groups and values with direct-key precedence', () => {
+    const rows = [
+      { location: { region: 'West' }, measures: { sales: 100 } },
+      { 'location.region': 'East', location: { region: 'West' }, measures: { sales: 200 } },
+    ];
+    const result = pivot(rows, {
+      rows: ['location.region'],
+      values: [{ field: 'measures.sales', op: 'sum' }],
+    });
+    expect(result.rows.map((row) => row.label)).toEqual(['East', 'West']);
+    expect(result.valueAt(['East'], [], 0)).toBe(200);
+    expect(result.valueAt(['West'], [], 0)).toBe(100);
+    expect(groupBy(rows, ['location.region']).get('East')).toHaveLength(1);
   });
 });

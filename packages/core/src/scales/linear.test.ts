@@ -47,4 +47,13 @@ describe('linearScale', () => {
     expect(format(2)).toBe('2');
     expect(format(2.5)).toBe('2.5');
   });
+
+  it('maps and inverts opposite finite extremes without overflow', () => {
+    const scale = linearScale({ domain: [-1e308, 1e308], range: [0, 100] });
+    expect(scale.map(-1e308)).toBe(0);
+    expect(scale.map(0)).toBe(50);
+    expect(scale.map(1e308)).toBe(100);
+    expect(scale.invert(50)).toBe(0);
+    expect(scale.invert(75)).toBe(5e307);
+  });
 });

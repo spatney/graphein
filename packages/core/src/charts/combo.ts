@@ -58,7 +58,10 @@ function drawRightAxisLabels(surface: Surface, model: ComboModel): void {
   const f = tokens.font;
   const smallFont = fontString(f.size.small, f.family, f.weight.normal);
   const labelLeft = plot.x + plot.width + TICK_SIZE + 4;
-  const labelBudget = Math.max(0, frame.originX + frame.width - labelLeft - 2);
+  const available = Math.max(0, frame.originX + frame.width - labelLeft - 2);
+  const labelBudget = Math.max(0, Math.min(available, frame.y2LabelMaxWidth ?? available));
+  const layerIndex = model.layers.findIndex((layer) => layer.side === 'right');
+  const axisPath = `/layers/${layerIndex}/encoding/y`;
   const readable = (text: string, maxWidth: number): boolean =>
     maxWidth > 0 &&
     (measureText(text, smallFont).width <= maxWidth ||
@@ -69,6 +72,10 @@ function drawRightAxisLabels(surface: Surface, model: ComboModel): void {
   for (const t of ticks) {
     if (keptTicks.every((k) => Math.abs(k.pos - t.pos) >= minGap)) keptTicks.push(t);
   }
+  surface.labels?.omit({ role: 'axis-label', reason: 'unreadable', required: keptTicks.length === 0,
+    count: model.right.ticks.length - ticks.length, axis: 'y', path: axisPath });
+  surface.labels?.omit({ role: 'axis-label', reason: 'collision', required: false,
+    count: ticks.length - keptTicks.length, axis: 'y', path: axisPath });
 
   for (const t of keptTicks) {
     addOverlayText(surface, tokens, {
@@ -80,12 +87,17 @@ function drawRightAxisLabels(surface: Surface, model: ComboModel): void {
       transform: 'translateY(-50%)',
       maxWidth: labelBudget,
       role: 'axis-label',
+      axis: 'y',
+      path: axisPath,
     });
   }
 
-  if (model.right.title) {
+  if (model.right.title && frame.dropped.includes('axis-titles')) {
+    surface.labels?.omit({ role: 'axis-title', reason: 'frame', required: true,
+      example: model.right.title, path: `/layers/${layerIndex}` });
+  } else if (model.right.title) {
     addOverlayText(surface, tokens, {
-      left: frame.width - Math.round(f.size.base * 0.4),
+      left: frame.originX + frame.width - Math.round(f.size.base * 0.4),
       top: plot.y + plot.height / 2,
       text: model.right.title,
       color: tokens.color.text,
@@ -94,18 +106,17 @@ function drawRightAxisLabels(surface: Surface, model: ComboModel): void {
       transform: 'translate(-50%, -50%) rotate(90deg)',
       maxWidth: plot.height,
       role: 'axis-title',
+      axis: 'y',
+      path: `/layers/${layerIndex}`,
     });
   }
 }
 
 function prepareAxisLabels(model: ComboModel): void {
-  if (model.frame.density === 'compact') {
-    model.base.spec.encoding.y.title = undefined;
-    if (model.base.spec.axes?.y) model.base.spec.axes.y.title = undefined;
-    if (model.right) model.right.title = undefined;
-  }
+  if (model.wrappedXLabels) return;
+  if (model.spec.axes?.x?.labelAngle !== undefined) return;
   if (model.x.kind !== 'band' || model.xTicks.length <= 1) return;
-  const { font, spacing } = model.tokens;
+  const { font } = model.tokens;
   const smallFont = fontString(font.size.small, font.family, font.weight.normal);
   const budget = Math.max(0, model.frame.xLabelMaxWidth);
   const readable = (text: string): boolean =>
@@ -114,16 +125,6 @@ function prepareAxisLabels(model: ComboModel): void {
       ellipsize(text, budget, smallFont).length / Math.max(1, text.length) >= 0.5);
   model.xTicks = model.xTicks.filter((t) => readable(t.label));
   model.base.xTicks = model.xTicks;
-  model.frame.xLabelAngle = 0;
-
-  const widest = model.xTicks.reduce((m, t) => Math.max(m, measureText(t.label, smallFont).width), 0);
-  const slot = model.plot.width / Math.max(1, model.xTicks.length);
-  const minStep = Math.max(font.size.small * 1.35, widest + spacing.sm);
-  if (slot < minStep) {
-    const stride = Math.ceil(minStep / Math.max(slot, 1e-6));
-    model.xTicks = model.xTicks.filter((_, i) => i % stride === 0);
-    model.base.xTicks = model.xTicks;
-  }
   for (const lm of model.layers) lm.model.xTicks = model.xTicks;
 }
 
@@ -134,20 +135,48 @@ export function drawCombo(
   size: Size,
   context?: RenderContext,
 ): InteractionModel | void {
+  surface.evidence?.begin('derived');
   const model = buildComboModel(spec as ComboSpec, tokens, size);
+  const beforeLabels = model.xTicks.length;
   prepareAxisLabels(model);
+  if (model.base.spec.axes?.x?.labels !== false && model.base.spec.axes?.x?.show !== false) {
+    surface.labels?.omit({ role: 'axis-label', reason: 'unreadable', required: true,
+      count: beforeLabels - model.xTicks.length, axis: 'x', path: '/axes/x' });
+  }
   const emphasis = context?.emphasis ?? null;
   for (const lm of model.layers) lm.model.emphasis = emphasis;
+  const axisModel = model.wrappedXLabels ? { ...model.base,
+    xTicks: model.base.xTicks.map((tick) => ({ ...tick, label: '' })),
+    spec: { ...model.base.spec, axes: { ...model.base.spec.axes, x: { ...model.base.spec.axes?.x, labels: false } } },
+  } : model.base;
 
   // Gridlines + x baseline/ticks (primary axis), then the secondary axis marks.
-  drawAxesUnderlay(surface, model.base);
+  drawAxesUnderlay(surface, axisModel);
   drawRightAxisMarks(surface, model);
 
   // Layer marks, in declaration order (later layers paint on top).
+  const labelAngle = model.frame.xLabelAngle;
   for (const lm of model.layers) renderLayer(surface, lm);
+  model.frame.xLabelAngle = labelAngle;
+  // Rows can participate in several differently-bound layers; summing them is not source-row coverage.
+  surface.evidence?.unknownData('derived');
 
   // Axis/title/legend text (primary axis) + the secondary axis labels.
-  drawOverlay(surface, model.base);
+  drawOverlay(surface, axisModel);
+  if (model.wrappedXLabels) {
+    const width = Math.max(0, model.plot.width / model.xTicks.length - 8);
+    const lineHeight = Math.ceil(tokens.font.size.small * 1.2 + 2);
+    model.wrappedXLabels.forEach((lines, i) => {
+      for (let line = 0; line < lines.length; line++) {
+        const element = addOverlayText(surface, tokens, {
+          left: model.xTicks[i].pos, top: model.plot.y + model.plot.height + TICK_SIZE + 3 + line * lineHeight,
+          text: lines[line], color: tokens.color.textMuted, size: tokens.font.size.small,
+          maxWidth: width, transform: 'translateX(-50%)', role: 'axis-label', axis: 'x', path: '/encoding/x',
+        });
+        if (element) element.title = model.xTicks[i].label;
+      }
+    });
+  }
   drawRightAxisLabels(surface, model);
 
   // Hover/selection from the primary layer (shared-x crosshair).
@@ -155,5 +184,12 @@ export function drawCombo(
 }
 
 function renderLayer(surface: Surface, lm: ComboLayerModel): void {
-  MARK_RENDERERS[lm.mark](surface, lm.model);
+  if (lm.mark !== 'bar') {
+    MARK_RENDERERS[lm.mark](surface, lm.model);
+    return;
+  }
+  const model = lm.model;
+  drawBar(surface, { ...model, frame: { ...model.frame }, spec: {
+    ...model.spec, axes: { ...model.spec.axes, x: { ...model.spec.axes?.x, labels: false } },
+  } });
 }

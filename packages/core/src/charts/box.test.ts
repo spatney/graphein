@@ -90,17 +90,25 @@ describe('box stats and geometry', () => {
     expect(calls()).toBeGreaterThan(0);
   });
 
-  it('thins unreadable category labels before the overlay reports collisions', () => {
+  it('uses shared label fitting without pretending hostile labels need no adaptation', () => {
     const crowded = Array.from({ length: 44 }, (_, i) => ({
       category: `Enterprise Customer Success Operations — Western Region Division ${i}`,
       value: i % 9,
     }));
     const report = renderReport(boxSpec({ data: crowded, title: 'crowded boxes' }));
     const codes = report.diagnostics.filter((d) => d.severity === 'warning').map((d) => d.code);
-    expect(codes).not.toContain('label-collision');
+    expect(codes, JSON.stringify(report.diagnostics)).not.toContain('label-collision');
     expect(codes).not.toContain('text-occluded');
-    expect(codes).not.toContain('text-clipped');
-    expect(codes).not.toContain('axis-label-overlap');
+    expect(codes).toContain('text-clipped');
+    expect(codes).toContain('axis-label-overlap');
+    expect(report.evidence?.marks.byKind.box?.drawn).toBe(44);
+  });
+
+  it('computes finite quartiles between opposite finite extremes', () => {
+    const stats = computeStats([-1e308, 1e308], 'minMax')!;
+    expect(stats.q1).toBe(-5e307);
+    expect(stats.median).toBe(0);
+    expect(stats.q3).toBe(5e307);
   });
 });
 

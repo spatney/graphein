@@ -1,6 +1,7 @@
 import { niceDomain, tickStep, ticks } from '../ticks';
 import { formatNumber, precisionFromStep } from './format';
 import type { ContinuousScale } from './types';
+import { lerp, unlerp } from '../util/math';
 
 export interface LinearScaleOptions {
   domain: [number, number];
@@ -31,7 +32,7 @@ export function linearScale(opts: LinearScaleOptions): ContinuousScale {
         return r0;
       }
 
-      const mapped = r0 + ((value - d0) / (d1 - d0)) * (r1 - r0);
+      const mapped = lerp(r0, r1, unlerp(d0, d1, value));
       return clamp ? clampValue(mapped, Math.min(r0, r1), Math.max(r0, r1)) : mapped;
     },
     invert(pixel: number): number {
@@ -42,7 +43,7 @@ export function linearScale(opts: LinearScaleOptions): ContinuousScale {
       }
 
       const input = clamp ? clampValue(pixel, Math.min(r0, r1), Math.max(r0, r1)) : pixel;
-      return d0 + ((input - r0) / (r1 - r0)) * (d1 - d0);
+      return lerp(d0, d1, unlerp(r0, r1, input));
     },
     ticks(count = 10): number[] {
       return ticks(domain[0], domain[1], count);

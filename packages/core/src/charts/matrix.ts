@@ -20,6 +20,7 @@ const PATH_SEPARATOR = '\u0000';
 
 export function drawMatrix(surface: Surface, spec: ChartSpec, tokens: ThemeTokens, size: Size): void {
   if (spec.type !== 'matrix') return;
+  surface.evidence?.begin('aggregate');
   if (surface.headless) {
     drawMatrixCanvas(surface, spec, tokens, size);
     return;
@@ -32,6 +33,9 @@ function drawMatrixCanvas(surface: Surface, spec: MatrixSpec, tokens: ThemeToken
   const prepared = prepareMatrix(spec);
   paintTableCanvas({
     ctx: surface.marks.ctx,
+    evidence: surface.evidence,
+    labels: surface.labels,
+    dataRepresentation: 'aggregate',
     tokens,
     rect,
     columns: prepared.columns,
@@ -68,6 +72,9 @@ function renderMatrix(surface: Surface, spec: MatrixSpec, tokens: ThemeTokens, s
   surface.overlay.appendChild(host);
   const buildOpts: BuildTableOptions = {
     container: host,
+    evidence: surface.evidence,
+    labels: surface.labels,
+    dataRepresentation: 'aggregate',
     tokens,
     rect,
     columns: prepared.columns,
@@ -96,6 +103,13 @@ function renderMatrix(surface: Surface, spec: MatrixSpec, tokens: ThemeTokens, s
     sketch,
   };
   buildTable(buildOpts);
+  surface.collectEvidence = () => {
+    surface.evidence?.reset(size, spec.data?.length ?? 0, spec.background ?? tokens.color.background);
+    surface.evidence?.begin('aggregate');
+    if (surface.labels) surface.labels.records.splice(0, surface.labels.records.length,
+      ...surface.labels.records.filter((l) => l.role === 'title' || l.role === 'subtitle'));
+    buildOpts.refreshEvidence?.();
+  };
 
   if (sketch) {
     const overlay = createSketchGridCanvas(rect);
@@ -242,9 +256,12 @@ export function computeShowAsValue(
   showAs: NonNullable<MatrixSpec['values'][number]['showAs']> | undefined,
   denominator: number,
 ): number | null {
-  if (value == null) return null;
+  if (value == null || !Number.isFinite(value)) return null;
   if (!showAs || showAs === 'value') return value;
-  return denominator === 0 ? null : value / denominator;
+  // An overflowed denominator is not evidence of a zero-percent contribution.
+  if (!Number.isFinite(denominator) || denominator === 0) return null;
+  const ratio = value / denominator;
+  return Number.isFinite(ratio) ? ratio : null;
 }
 
 function computeShowAsDenominators(

@@ -73,7 +73,7 @@ jobs:
       - name: Build gallery
         run: npm run build --workspace @graphein/gallery
 
-      - name: Run visual tests
+      - name: Run geometry · a11y · motion · gallery contracts and canonical screenshots
         run: npm test --workspace @graphein/visual
 
       - name: Upload Playwright artifacts

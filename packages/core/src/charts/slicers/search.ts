@@ -14,10 +14,9 @@ import type { TextSelection } from '../../spec/selection';
 import type { RenderContext } from '../index';
 import { drawTitleBlock } from '../chrome';
 import { makeTextInput, mountSlicerShell } from '../../render/controls';
-import { paintCanvasText } from '../../render/overlayText';
 import { fontString } from '../../render/text';
 import { roundedRect } from '../../shape';
-import { currentValue, publish, slicerLabel } from './common';
+import { currentValue, publish, slicerLabel, observeSlicer, paintSlicerText } from './common';
 
 export function drawSearch(
   surface: Surface,
@@ -26,6 +25,7 @@ export function drawSearch(
   size: Size,
   context?: RenderContext,
 ): void {
+  surface.evidence?.begin('control');
   const s = spec as SearchSlicerSpec;
   if (surface.headless) {
     drawSearchCanvas(surface, s, tokens, size, context);
@@ -76,6 +76,7 @@ export function drawSearch(
   });
 
   shell.setClear(initial ? clear : null);
+  observeSlicer(surface, shell.host, () => [input], tokens, size, s.title);
 }
 
 function drawSearchCanvas(
@@ -92,6 +93,7 @@ function drawSearchCanvas(
   const text = value || (s.placeholder ?? `Search ${s.field}…`);
   const h = Math.min(42, Math.max(32, rect.height));
   const y = rect.y + Math.max(0, (rect.height - h) * 0.12);
+  surface.evidence?.mark('control', rect.x, y, rect.width, h, tokens.color.text);
 
   ctx.save();
   ctx.beginPath();
@@ -108,7 +110,7 @@ function drawSearchCanvas(
   ctx.beginPath();
   ctx.rect(rect.x + tokens.spacing.sm, y, Math.max(0, rect.width - tokens.spacing.sm * 2), h);
   ctx.clip();
-  paintCanvasText(ctx, {
+  paintSlicerText(surface, {
     x: rect.x + tokens.spacing.sm,
     y: y + h / 2,
     text,
@@ -116,6 +118,7 @@ function drawSearchCanvas(
     color: value ? tokens.color.text : tokens.color.textMuted,
     size: tokens.font.size.base,
     baseline: 'middle',
-  });
+  }, { background: tokens.color.surface,
+    clip: { x: rect.x + tokens.spacing.sm, y, width: Math.max(0, rect.width - tokens.spacing.sm * 2), height: h } });
   ctx.restore();
 }

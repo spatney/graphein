@@ -24,7 +24,11 @@ import type { RenderContext } from './index';
 import { rowAlpha } from './emphasis';
 
 /** Connector lines joining the top of one bar to the start of the next. */
-function drawConnectors(surface: Surface, model: WaterfallModel, alphaOf: (bar: WaterfallBar) => number): void {
+function drawConnectors(
+  surface: Surface,
+  model: WaterfallModel,
+  alphaOf: (bar: WaterfallBar) => number,
+): void {
   if (model.connectors.length === 0) return;
   const ctx = surface.marks.ctx;
   const color = model.tokens.color.axis;
@@ -64,12 +68,29 @@ function drawConnectors(surface: Surface, model: WaterfallModel, alphaOf: (bar: 
 }
 
 /** Paint the floating bars (rounded, colored by step direction / total). */
-function drawBars(surface: Surface, model: WaterfallModel, alphaOf: (bar: WaterfallBar) => number): void {
+function drawBars(
+  surface: Surface,
+  model: WaterfallModel,
+  alphaOf: (bar: WaterfallBar) => number,
+): void {
   const ctx = surface.marks.ctx;
   const pen = model.sketch ? new RoughPen(ctx, model.sketch) : null;
   for (const bar of model.bars) {
     const { rect } = bar;
     if (rect.width <= 0 || rect.height <= 0) continue;
+    surface.evidence?.mark(
+      'bar',
+      rect.x,
+      rect.y,
+      rect.width,
+      rect.height,
+      bar.color,
+      alphaOf(bar),
+      undefined,
+      1,
+      undefined,
+      alphaOf(bar) < 1,
+    );
     ctx.globalAlpha = alphaOf(bar);
     if (pen) {
       pen.rect(rect.x, rect.y, rect.width, rect.height, { stroke: bar.color, fill: bar.color });
@@ -100,8 +121,16 @@ function clamp(value: number, min: number, max: number): number {
   return Math.max(min, Math.min(max, value));
 }
 
-function boxesOverlap(a: { x: number; y: number; width: number; height: number }, b: { x: number; y: number; width: number; height: number }): boolean {
-  return a.x + a.width > b.x + 2 && b.x + b.width > a.x + 2 && a.y + a.height > b.y + 2 && b.y + b.height > a.y + 2;
+function boxesOverlap(
+  a: { x: number; y: number; width: number; height: number },
+  b: { x: number; y: number; width: number; height: number },
+): boolean {
+  return (
+    a.x + a.width > b.x + 2 &&
+    b.x + b.width > a.x + 2 &&
+    a.y + a.height > b.y + 2 &&
+    b.y + b.height > a.y + 2
+  );
 }
 
 /** Per-bar value labels, centered just above each bar's top edge. */
@@ -117,12 +146,31 @@ function drawLabels(surface: Surface, model: WaterfallModel): void {
     const text = barLabelText(bar, model.format);
     const textW = measureText(text, font).width;
     const budget = Math.min(Math.max(0, bar.rect.width + 12), Math.max(0, surface.width - 2));
-    if (budget < 12 || (textW > budget && budget < textW * 0.5)) continue;
+    if (budget < 12 || (textW > budget && budget < textW * 0.5)) {
+      surface.labels?.omit({
+        role: 'data-label',
+        reason: 'unreadable',
+        required: false,
+        example: text,
+        path: '/labels',
+      });
+      continue;
+    }
     const left = clamp(bar.rect.x + bar.rect.width / 2 - budget / 2, 1, surface.width - budget - 1);
     const above = bar.rect.y - lineH - 3;
-    const top = above >= plot.y ? above : clamp(bar.rect.y + 2, plot.y, plot.y + plot.height - lineH);
+    const top =
+      above >= plot.y ? above : clamp(bar.rect.y + 2, plot.y, plot.y + plot.height - lineH);
     const box = { x: left, y: top, width: Math.min(textW, budget), height: lineH };
-    if (placed.some((p) => boxesOverlap(p, box))) continue;
+    if (placed.some((p) => boxesOverlap(p, box))) {
+      surface.labels?.omit({
+        role: 'data-label',
+        reason: 'collision',
+        required: false,
+        example: text,
+        path: '/labels',
+      });
+      continue;
+    }
     placed.push(box);
     addOverlayText(surface, tokens, {
       left,
@@ -145,8 +193,11 @@ export function drawWaterfall(
   size: Size,
   context?: RenderContext,
 ): InteractionModel | void {
+  surface.evidence?.begin('derived');
   const waterfall = spec as WaterfallSpec;
   const model = buildWaterfallModel(waterfall, tokens, size);
+  const represented = model.bars.filter((bar) => bar.sourceIndex !== undefined).length;
+  surface.evidence?.data(represented, 'derived');
   const emphasis = context?.emphasis ?? null;
   const stageField = waterfall.encoding.stage.field;
   const alphaOf = (bar: WaterfallBar): number =>
@@ -158,7 +209,19 @@ export function drawWaterfall(
   drawLabels(surface, model);
   drawOverlay(surface, model.base);
 
-  if (model.bars.length === 0) return;
+  if (model.bars.length === 0) {
+    addOverlayText(surface, tokens, {
+      left: model.plot.x,
+      top: model.plot.y + Math.max(0, (model.plot.height - tokens.font.size.small * 1.2) / 2),
+      width: model.plot.width,
+      text: 'No usable changes',
+      color: tokens.color.textMuted,
+      size: tokens.font.size.small,
+      align: 'center',
+      role: 'other',
+    });
+    return;
+  }
 
   const { plot, format } = model;
   const valueLabel = waterfall.encoding.value.title ?? waterfall.encoding.value.field;

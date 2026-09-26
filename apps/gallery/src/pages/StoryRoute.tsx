@@ -19,10 +19,11 @@ import {
   SpectrumBar,
   Stat,
 } from '../components/ui/primitives';
-import { fullSpecJson } from '../lib/chart';
+import { applyChartTheme, fullSpecJson } from '../lib/chart';
 import { stashForPlayground } from '../lib/playground';
 import { allStories, storyById } from '../stories/registry';
 import { defaultArgs, type Story, type StoryArgs } from '../stories/types';
+import { useTheme } from '../state/theme';
 
 const WIDTHS = [
   { id: 'full', label: 'Full', max: undefined as number | undefined },
@@ -71,8 +72,10 @@ function StoryDetail({ story }: { story: Story }) {
   const [args, setArgs] = useState<StoryArgs>(() => defaultArgs(story));
   const [report, setReport] = useState<RenderReport | null>(null);
   const [width, setWidth] = useState<(typeof WIDTHS)[number]['id']>(story.wide ? 'full' : 'wide');
+  const { theme, sketch } = useTheme();
 
   const spec = useMemo(() => story.spec(args), [story, args]);
+  const effectiveSpec = useMemo(() => applyChartTheme(spec, theme, sketch), [spec, theme, sketch]);
   const height = story.height ?? (story.wide ? 460 : 420);
   const maxWidth = WIDTHS.find((w) => w.id === width)?.max;
   const hasControls = (story.controls?.length ?? 0) > 0;
@@ -87,14 +90,14 @@ function StoryDetail({ story }: { story: Story }) {
     {
       id: 'spec',
       label: 'Spec',
-      content: <SpecViewer spec={spec} maxHeight={560} />,
+      content: <SpecViewer spec={effectiveSpec} maxHeight={560} />,
     },
     {
       id: 'react',
       label: 'React',
       content: (
         <CodeBlock
-          code={story.reactCode ?? reactSnippet(fullSpecJson(spec), height)}
+          code={story.reactCode ?? reactSnippet(fullSpecJson(effectiveSpec), height)}
           lang="tsx"
           title="@graphein/react"
           maxHeight={560}
@@ -151,7 +154,7 @@ function StoryDetail({ story }: { story: Story }) {
                 ))}
               </div>
               <div className="mt-7 flex flex-wrap gap-3">
-                <PlaygroundButton spec={spec}>Edit in Visual Playground</PlaygroundButton>
+                <PlaygroundButton spec={effectiveSpec}>Edit in Visual Playground</PlaygroundButton>
                 <Button
                   type="button"
                   variant="outline"
@@ -230,7 +233,7 @@ function StoryDetail({ story }: { story: Story }) {
                 Send the current ChartSpec to the Visual Playground to edit its data and config live.
               </p>
               <div className="mt-4">
-                <PlaygroundButton spec={spec}>Open current spec</PlaygroundButton>
+                <PlaygroundButton spec={effectiveSpec}>Open current spec</PlaygroundButton>
               </div>
             </Card>
           </aside>

@@ -13,10 +13,11 @@ import { applyTransforms } from '../spec/transform';
 import { validateSpec } from '../spec/validate';
 import { resolveTheme, withSketchFont, ensureSketchFont, type ThemeTokens } from '../theme';
 import { Surface } from '../render/surface';
+import { measureContentSize } from '../render/dom';
 import type { CanvasLayer } from '../render/canvasLayer';
 import { getDevicePixelRatio } from '../render/env';
 import { fontsLoading, onFontsReady } from '../render/fonts';
-import { buildCartesianModel, type CartesianChartSpec, type CartesianModel } from './cartesian';
+import { buildCartesianModel, seriesColorDomain, type CartesianChartSpec, type CartesianModel } from './cartesian';
 import { buildRenderReport, type RenderReport } from './report';
 import { createInspector } from './inspect';
 import { renderDebugView } from './debug';
@@ -50,7 +51,7 @@ import { resolveValueRef } from '../pivot';
 import type { RenderContext } from '../charts';
 import type { LegendHitRegion } from '../interaction';
 import type { SelectionValue } from '../spec/selection';
-import { toKey } from '../util/data';
+import { inferType, toKey } from '../util/data';
 import { applyA11y } from '../a11y';
 import {
   animate,
@@ -66,6 +67,11 @@ export type SelectionChangeListener = (name: string, value: SelectionValue | nul
 
 /** Options for {@link render}. */
 export interface RenderOptions {
+  /**
+   * Paint final frames without entrance/update animation, preserving spec.animation.
+   * Re-read on every draw so a scoped caller can restore this option after a pass.
+   */
+  synchronous?: boolean;
   /**
    * A shared selection bus. Pass the same store to multiple `render()` calls to
    * link them (cross-highlight / cross-filter). Omit to give the chart its own
@@ -237,6 +243,14 @@ function specLegendParam(spec: ChartSpec): string | null {
   return enc?.series?.field ?? enc?.color?.field ?? null;
 }
 
+function seriesFieldIdentity(spec: CartesianChartSpec, data: Datum[]): string | undefined {
+  if (spec.encoding.series?.field) return spec.encoding.series.field;
+  const color = spec.encoding.color;
+  if (!color?.field) return undefined;
+  const type = color.type ?? (data.length ? inferType(data, color.field) : 'nominal');
+  return type === 'quantitative' ? undefined : color.field;
+}
+
 function resolveContainer(target: HTMLElement | string): HTMLElement {
   if (typeof target === 'string') {
     const el = document.querySelector(target);
@@ -248,8 +262,9 @@ function resolveContainer(target: HTMLElement | string): HTMLElement {
 
 function resolveSize(container: HTMLElement, spec: ChartSpec): Size {
   const d = spec.dimensions;
-  const width = d?.width ?? (container.clientWidth || 640);
-  const height = d?.height ?? (container.clientHeight || 400);
+  const content = measureContentSize(container);
+  const width = d?.width ?? (container.clientWidth > 0 ? content.width : 640);
+  const height = d?.height ?? (container.clientHeight > 0 ? content.height : 400);
   return { width: Math.max(1, width), height: Math.max(1, height) };
 }
 
@@ -319,6 +334,10 @@ export function render(
   let sketchFontArmed = false;
   // The diagnostics from the most recent draw(), exposed via instance.report().
   let lastReport: RenderReport | null = null;
+  let refreshReport: (() => RenderReport) | undefined;
+  // Palette history retains keys only; cross-filters never reseed it from a subset.
+  let retainedSeriesField: string | undefined;
+  let retainedColorKeys: string[] = [];
 
   // Memoize the transform pipeline so resize/redraw don't recompute it. Keyed on
   // the (immutable) spec.data and spec.transform references, so a new spec passed
@@ -373,14 +392,28 @@ export function render(
 
     const anim = resolveEntrance(currentSpec.animation, {
       reducedMotion: prefersReducedMotion(),
-      disabled: !animateEntrance || globalThis.__GRAPHEIN_DISABLE_ANIM === true,
+      disabled: !animateEntrance || options?.synchronous === true || globalThis.__GRAPHEIN_DISABLE_ANIM === true,
     });
 
     // Resolve interactivity for this frame: the rows after cross-filtering, and
     // the highlight (emphasis) to dim non-selected marks.
     const filterValues = resolveFilterValues(currentSpec.filter, store);
     const baseData = effectiveData();
+    const type = currentSpec.type;
+    let colorDomain: readonly string[] | undefined;
+    if (CARTESIAN_TYPES.has(type)) {
+      const sourceSpec = { ...currentSpec, data: baseData } as CartesianChartSpec;
+      const field = seriesFieldIdentity(sourceSpec, baseData);
+      if (field !== retainedSeriesField) retainedColorKeys = [];
+      retainedSeriesField = field;
+      retainedColorKeys = seriesColorDomain(sourceSpec, retainedColorKeys);
+      colorDomain = retainedColorKeys;
+    } else {
+      retainedSeriesField = undefined;
+      retainedColorKeys = [];
+    }
     const filtered = filterValues.length ? filterRows(baseData, filterValues) : baseData;
+    surface.evidence.reset(size, filtered.length, currentSpec.background ?? tokens.color.background);
     const effectiveSpec =
       filtered === (currentSpec.data ?? EMPTY_DATA)
         ? currentSpec
@@ -393,7 +426,6 @@ export function render(
     let facetRpt: RenderReport | undefined;
     let debugReport: RenderReport | undefined;
     let legendSelect: { cfg: LegendSelectionConfig; hits: LegendHitRegion[] } | null = null;
-    const type = currentSpec.type;
     // Remember the value a single-value visual resolves this frame (over the
     // possibly cross-filtered rows the renderer actually sees), so a later
     // update() can tween the number/needle from it — see update()'s valueTween.
@@ -411,10 +443,13 @@ export function render(
     // Faceting: a trellis grid of comparable panels on one canvas. Static in v1
     // (no per-panel interaction), so it short-circuits the normal dispatch.
     const facetLayout =
-      !currentSpec.debug && isFaceted(effectiveSpec) ? buildFacetModels(effectiveSpec, tokens, size) : null;
+      !currentSpec.debug && isFaceted(effectiveSpec) ? buildFacetModels(effectiveSpec, tokens, size, colorDomain) : null;
     if (currentSpec.debug) {
       const result = renderDebugView(surface, effectiveSpec, tokens, size, {
-        renderPreview: (host, previewSpec) => render(host, previewSpec, { inspect: false }),
+        renderPreview: (host, previewSpec) => render(host, previewSpec, {
+          inspect: false,
+          get synchronous() { return options?.synchronous; },
+        }),
       });
       preview = result.preview ?? undefined;
       debugReport = result.report;
@@ -424,7 +459,7 @@ export function render(
       facetRpt = facetReport(effectiveSpec, facetLayout, tokens, size);
     } else if (CARTESIAN_TYPES.has(type)) {
       const renderer = cartesianRenderers[type];
-      const model = buildCartesianModel(effectiveSpec as CartesianChartSpec, tokens, size);
+      const model = buildCartesianModel(effectiveSpec as CartesianChartSpec, tokens, { ...size, colorDomain });
       const legendCfg = applyLegendVisibility(model, store);
       if (legendCfg && model.legendHits?.length) legendSelect = { cfg: legendCfg, hits: model.legendHits };
       model.emphasis = emphasis;
@@ -481,6 +516,8 @@ export function render(
             entrance = runCustomProgress(anim, finishEntrance, (t) => {
               surface.overlay.replaceChildren();
               surface.marks.clear();
+              surface.labels.clear();
+              surface.evidence.reset(size, filtered.length, currentSpec.background ?? tokens.color.background);
               paintBackground(surface, tokens, currentSpec.background);
               renderer(surface, effectiveSpec, tokens, size, { ...ctx, [key]: t });
             });
@@ -498,13 +535,15 @@ export function render(
           // rAF frame rolls back to ~the old value and animates forward.
           const tween = resolveUpdate(currentSpec.animation, {
             reducedMotion: prefersReducedMotion(),
-            disabled: globalThis.__GRAPHEIN_DISABLE_ANIM === true,
+            disabled: options?.synchronous === true || globalThis.__GRAPHEIN_DISABLE_ANIM === true,
           });
           if (tween.enabled) {
             const key = COUNT_UP_TYPES.has(type) ? 'valueProgress' : 'sweepProgress';
             entrance = runCustomProgress(tween, finishEntrance, (t) => {
               surface.overlay.replaceChildren();
               surface.marks.clear();
+              surface.labels.clear();
+              surface.evidence.reset(size, filtered.length, currentSpec.background ?? tokens.color.background);
               paintBackground(surface, tokens, currentSpec.background);
               renderer(surface, effectiveSpec, tokens, size, {
                 ...ctx,
@@ -547,7 +586,7 @@ export function render(
 
     // Derive the machine-readable render report from the resolved model. Pure
     // (reads the model + theme, never the canvas), so it works headlessly too.
-    lastReport = debugReport ?? facetRpt ?? buildRenderReport({
+    refreshReport = () => debugReport ?? facetRpt ?? buildRenderReport({
       type,
       spec: currentSpec,
       data: filtered,
@@ -555,7 +594,10 @@ export function render(
       size,
       model: reportModel,
       labels: surface.labels.records,
+      suppressedLabels: surface.labels.suppressed,
+      evidence: surface.evidence.snapshot(),
     });
+    lastReport = refreshReport();
 
     // Animated entrances signal ready on their final frame; everything else now.
     if (!entrance) signalReady(surface);
@@ -571,6 +613,7 @@ export function render(
   // Entrance completion: mark ready, then apply any font-load correction that was
   // deferred so it wouldn't interrupt the animation.
   const finishEntrance = (): void => {
+    if (refreshReport) lastReport = refreshReport();
     signalReady(surface);
     if (pendingFontRefresh && !destroyed) {
       pendingFontRefresh = false;
@@ -652,7 +695,7 @@ export function render(
     const prevH = surface.height;
     const anim = resolveUpdate(next.animation, {
       reducedMotion: prefersReducedMotion(),
-      disabled: globalThis.__GRAPHEIN_DISABLE_ANIM === true,
+      disabled: options?.synchronous === true || globalThis.__GRAPHEIN_DISABLE_ANIM === true,
     });
     const wantFade =
       anim.enabled && CANVAS_MARK_TYPES.has(prevType) && CANVAS_MARK_TYPES.has(next.type);
@@ -723,7 +766,33 @@ export function render(
     }
   });
 
-  draw(true);
+  const destroy = (): void => {
+    if (destroyed) return;
+    destroyed = true;
+    unsubscribe();
+    hostListeners.clear();
+    entrance?.cancel();
+    updateTransition?.cancel();
+    observer?.disconnect();
+    inspector?.destroy();
+    interaction?.destroy();
+    try {
+      preview?.destroy();
+    } finally {
+      surface.destroy();
+    }
+  };
+
+  try {
+    draw(true);
+  } catch (error) {
+    try {
+      destroy();
+    } catch {
+      surface.root.remove();
+    }
+    throw error;
+  }
 
   return {
     get spec() {
@@ -732,6 +801,10 @@ export function render(
     surface,
     store,
     report(): RenderReport {
+      if (!destroyed) {
+        surface.collectEvidence?.();
+        if (refreshReport) lastReport = refreshReport();
+      }
       // Fall back to a minimal report if called before the first draw settles.
       return (
         lastReport ?? {
@@ -740,8 +813,10 @@ export function render(
           markCount: 0,
           seriesCount: 0,
           colorCount: 0,
-          ok: true,
-          diagnostics: [],
+          ok: false,
+          diagnostics: [{ code: 'render-evidence-incomplete', severity: 'warning',
+            message: 'No completed draw evidence is available yet.' }],
+          evidence: surface.evidence.snapshot(),
         }
       );
     },
@@ -767,18 +842,7 @@ export function render(
     resize(): void {
       draw(false);
     },
-    destroy(): void {
-      destroyed = true;
-      unsubscribe();
-      hostListeners.clear();
-      entrance?.cancel();
-      updateTransition?.cancel();
-      preview?.destroy();
-      observer?.disconnect();
-      inspector?.destroy();
-      interaction?.destroy();
-      surface.destroy();
-    },
+    destroy,
   };
 }
 
@@ -805,6 +869,7 @@ function runCartesianEntrance(
 
   const paintFrame = (t: number): void => {
     surface.marks.clear();
+    surface.evidence.reset({ width: surface.width, height: surface.height }, model.spec.data?.length ?? 0, bg);
     ctx.save();
     ctx.fillStyle = bg;
     ctx.fillRect(0, 0, surface.width, surface.height);

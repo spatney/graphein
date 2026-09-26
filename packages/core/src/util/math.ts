@@ -7,7 +7,17 @@ export function clamp(v: number, min: number, max: number): number {
 
 /** Linear interpolation. */
 export function lerp(a: number, b: number, t: number): number {
-  return a + (b - a) * t;
+  const span = b - a;
+  return Number.isFinite(span) ? a + span * t : a * (1 - t) + b * t;
+}
+
+/** Relative position in a domain, avoiding overflow for finite opposite extremes. */
+export function unlerp(a: number, b: number, value: number): number {
+  if (a === b) return 0;
+  const span = b - a;
+  const offset = value - a;
+  if (Number.isFinite(span) && Number.isFinite(offset)) return offset / span;
+  return (value / 2 - a / 2) / (b / 2 - a / 2);
 }
 
 /** Round to `dpr`-aligned device pixels for crisp 1px strokes. */

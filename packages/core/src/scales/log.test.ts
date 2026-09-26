@@ -51,4 +51,31 @@ describe('logScale', () => {
     expect(scale.map(1)).toBe(0);
     expect(scale.invert(50)).toBe(1);
   });
+
+  it('accepts tiny same-sign domains even when their product underflows', () => {
+    const scale = logScale({ domain: [1e-200, 1e-100], range: [0, 100] });
+    expect(scale.map(1e-150)).toBeCloseTo(50, 10);
+    expect(scale.ticks().every((value) => Number.isFinite(value) && value > 0)).toBe(true);
+  });
+
+  it('rejects non-finite domains explicitly', () => {
+    expect(() => logScale({ domain: [1, Infinity], range: [0, 100] })).toThrow('finite');
+    expect(() => logScale({ domain: [NaN, 100], range: [0, 100] })).toThrow('finite');
+  });
+
+  it('supports fractional bases and bounds dense power ticks by the requested count', () => {
+    expect(logScale({ domain: [1, 16], range: [0, 100], base: 0.5 }).ticks()).toEqual([
+      1, 2, 4, 8, 16,
+    ]);
+    const dense = logScale({ domain: [1, 100], range: [0, 100], base: 1.000000001 });
+    const ticks = dense.ticks(6);
+    expect(ticks.length).toBeGreaterThan(1);
+    expect(ticks.length).toBeLessThanOrEqual(7);
+    expect(new Set(ticks).size).toBe(ticks.length);
+  });
+
+  it('keeps nice bounds within the representable finite log domain', () => {
+    const scale = logScale({ domain: [Number.MIN_VALUE, Number.MAX_VALUE], range: [0, 100] });
+    expect(scale.nice().domain.every((value) => Number.isFinite(value) && value > 0)).toBe(true);
+  });
 });

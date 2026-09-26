@@ -1,10 +1,23 @@
 import { describe, expect, it } from 'vitest';
 import type { Rect } from '../types';
-import { lineStrokeWidth, markerRadius, markerStroke, minimumBarGap, minimumBarWidth } from './metrics';
+import {
+  isolatedPoints,
+  lineStrokeWidth,
+  markerRadius,
+  markerStroke,
+  minimumBarGap,
+  minimumBarWidth,
+} from './metrics';
 
 const plot = (width: number, height: number): Rect => ({ x: 0, y: 0, width, height });
 
 describe('adaptive rendering metrics', () => {
+  it('finds isolated observations without joining across missing values', () => {
+    expect(isolatedPoints([1, NaN, 2, 3, NaN, 4], Number.isFinite)).toEqual([1, 4]);
+    expect(isolatedPoints([1, 2], Number.isFinite)).toEqual([]);
+    expect(isolatedPoints([NaN], Number.isFinite)).toEqual([]);
+  });
+
   it('floors line stroke width at the base size for small plots', () => {
     expect(lineStrokeWidth(plot(80, 60))).toBe(2);
     expect(lineStrokeWidth(plot(80, 60), 3)).toBe(3);

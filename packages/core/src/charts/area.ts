@@ -19,7 +19,8 @@ import { RoughPen } from '../rough';
 import type { Point } from '../types';
 import { maxFinite, minFinite, verticalFill } from './fill';
 import { seriesEmphasisMode, type SeriesEmphasisMode } from './emphasis';
-import { lineStrokeWidth, markerRadius, markerStroke } from '../render/metrics';
+import { isolatedPoints, lineStrokeWidth, markerRadius, markerStroke } from '../render/metrics';
+import { recordRuns } from '../render/evidence';
 
 /** Longest single-band point run — drives density-aware marker sizing. */
 function maxBandLength(bands: BandPoints[]): number {
@@ -34,9 +35,11 @@ function maxBandLength(bands: BandPoints[]): number {
 interface BandPoints {
   series: ResolvedSeries;
   points: AreaPoint[];
+  markers: AreaPoint[];
   alpha: number;
   mode: SeriesEmphasisMode;
   matchPoints: Point[];
+  usableRows: number;
 }
 
 /** Build per-series area bands, stacking cumulatively in value-space when asked. */
@@ -52,6 +55,7 @@ function buildBands(model: CartesianModel, stacked: boolean): BandPoints[] {
     const mode = seriesEmphasisMode(model.emphasis, series);
     const matchPoints: Point[] = [];
     const points: Array<AreaPoint & { sortKey: number }> = [];
+    let usableRows = 0;
     for (const row of series.rows) {
       const xv = readX(row);
       const px = model.x.pixel(xv);
@@ -71,7 +75,8 @@ function buildBands(model: CartesianModel, stacked: boolean): BandPoints[] {
           y1,
           sortKey: px == null ? Number.POSITIVE_INFINITY : px,
         });
-        if (model.emphasis?.match(row) && px != null && !Number.isNaN(y1)) matchPoints.push({ x: px, y: y1 });
+        if (model.emphasis?.match(row) && px != null && !Number.isNaN(y1))
+          matchPoints.push({ x: px, y: y1 });
       } else {
         const y1 = missing ? NaN : model.y.pixel(value);
         points.push({
@@ -80,8 +85,12 @@ function buildBands(model: CartesianModel, stacked: boolean): BandPoints[] {
           y1,
           sortKey: px == null ? Number.POSITIVE_INFINITY : px,
         });
-        if (model.emphasis?.match(row) && px != null && !Number.isNaN(y1)) matchPoints.push({ x: px, y: y1 });
+        if (model.emphasis?.match(row) && px != null && !Number.isNaN(y1))
+          matchPoints.push({ x: px, y: y1 });
       }
+      const last = points[points.length - 1];
+      if (Number.isFinite(last.x) && Number.isFinite(last.y1) && Number.isFinite(last.y0))
+        usableRows++;
     }
     points.sort((a, b) => a.sortKey - b.sortKey);
     const band: AreaPoint[] = points.map(({ x, y0, y1 }) => ({ x, y0, y1 }));
@@ -92,7 +101,19 @@ function buildBands(model: CartesianModel, stacked: boolean): BandPoints[] {
           gap: () => ({ x: NaN, y0: NaN, y1: NaN }),
         })
       : band;
-    return { series, points: reduced, alpha: mode === 'all' ? 1 : (model.emphasis?.dim ?? 1), mode, matchPoints };
+    const markers = isolatedPoints(
+      reduced,
+      (point) => Number.isFinite(point.x) && Number.isFinite(point.y0) && Number.isFinite(point.y1),
+    );
+    return {
+      series,
+      points: reduced,
+      markers,
+      alpha: mode === 'all' ? 1 : (model.emphasis?.dim ?? 1),
+      mode,
+      matchPoints,
+      usableRows,
+    };
   });
 }
 
@@ -140,6 +161,17 @@ function drawAreaSketch(
     if (alpha !== 1) ctx.globalAlpha = prev;
   }
 
+  for (const { series, markers, alpha } of bands) {
+    ctx.globalAlpha = alpha;
+    for (const point of markers) {
+      pen.circle(point.x, point.y1, markerR, {
+        fill: series.color,
+        stroke: model.tokens.color.background,
+        strokeWidth: markerSW,
+      });
+    }
+  }
+
   for (const { series, mode, matchPoints } of bands) {
     if (mode !== 'partial') continue;
     ctx.globalAlpha = 1;
@@ -155,6 +187,7 @@ function drawAreaSketch(
 }
 
 export function drawArea(surface: Surface, model: CartesianModel): void {
+  surface.evidence?.begin('rows');
   const ctx = surface.marks.ctx;
   const spec = model.spec as AreaSpec;
   const { plot, tokens } = model;
@@ -172,6 +205,52 @@ export function drawArea(surface: Surface, model: CartesianModel): void {
   const strokeWidth = lineStrokeWidth(plot, Math.max(1.5, tokens.stroke.base));
   const markerR = markerRadius(plot, maxBandLength(bands));
   const markerSW = markerStroke(markerR);
+  let represented = 0;
+  let reduced = 0;
+  for (const b of bands) {
+    const runs = recordRuns(
+      surface.evidence,
+      b.points,
+      b.series.color,
+      (stacked ? 1 : 0.95) * b.alpha,
+      plot,
+      strokeWidth,
+      true,
+      undefined,
+      b.alpha < 1,
+    );
+    represented += b.usableRows;
+    reduced += Math.max(0, b.usableRows - runs.observations);
+    for (const point of b.markers) {
+      surface.evidence?.mark(
+        'point',
+        point.x - markerR,
+        point.y1 - markerR,
+        markerR * 2,
+        markerR * 2,
+        b.series.color,
+        b.alpha,
+        plot,
+        1,
+        undefined,
+        b.alpha < 1,
+      );
+    }
+    if (b.mode === 'partial')
+      for (const p of b.matchPoints) {
+        surface.evidence?.mark(
+          'point',
+          p.x - markerR,
+          p.y - markerR,
+          markerR * 2,
+          markerR * 2,
+          b.series.color,
+          1,
+          plot,
+        );
+      }
+  }
+  surface.evidence?.data(represented, 'rows', reduced);
 
   ctx.save();
   ctx.beginPath();
@@ -179,7 +258,16 @@ export function drawArea(surface: Surface, model: CartesianModel): void {
   ctx.clip();
 
   if (model.sketch) {
-    drawAreaSketch(ctx, model, bands, new RoughPen(ctx, model.sketch), stacked, strokeWidth, markerR, markerSW);
+    drawAreaSketch(
+      ctx,
+      model,
+      bands,
+      new RoughPen(ctx, model.sketch),
+      stacked,
+      strokeWidth,
+      markerR,
+      markerSW,
+    );
     ctx.restore();
     return;
   }
@@ -221,6 +309,19 @@ export function drawArea(surface: Surface, model: CartesianModel): void {
     ctx.globalAlpha = (stacked ? 1 : 0.95) * alpha;
     ctx.stroke();
     ctx.globalAlpha = 1;
+  }
+
+  for (const { series, markers, alpha } of bands) {
+    ctx.fillStyle = series.color;
+    ctx.strokeStyle = tokens.color.background;
+    ctx.lineWidth = markerSW;
+    ctx.globalAlpha = alpha;
+    for (const point of markers) {
+      ctx.beginPath();
+      ctx.arc(point.x, point.y1, markerR, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.stroke();
+    }
   }
 
   for (const { series, mode, matchPoints } of bands) {

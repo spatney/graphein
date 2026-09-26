@@ -1,8 +1,9 @@
 import { useNavigate } from 'react-router-dom';
 import type { ChartSpec, DashboardSpec } from 'graphein';
-import { summarizeSpecJson } from '../../lib/chart';
+import { fullSpecJson, summarizeSpecJson } from '../../lib/chart';
 import { stashForPlayground } from '../../lib/playground';
 import { CodeBlock } from '../ui/CodeBlock';
+import { CopyButton } from '../ui/CopyButton';
 
 export interface SpecViewerProps {
   spec: ChartSpec | DashboardSpec;
@@ -18,6 +19,10 @@ export function SpecViewer({ spec, playground = true, maxHeight = 460 }: SpecVie
 
   return (
     <div className="space-y-2">
+      <div className="flex items-center justify-between gap-2 text-xs text-faint">
+        <span>Preview may abbreviate data. Copy includes every row and geometry.</span>
+        <CopyButton value={fullSpecJson(spec)} label="Copy full spec" />
+      </div>
       {playground && (
         <div className="flex justify-end">
           <button
@@ -32,7 +37,7 @@ export function SpecViewer({ spec, playground = true, maxHeight = 460 }: SpecVie
           </button>
         </div>
       )}
-      <CodeBlock code={json} lang="json" title="ChartSpec" maxHeight={maxHeight} />
+      <CodeBlock code={json} lang="json" title="ChartSpec preview" copy={false} maxHeight={maxHeight} />
     </div>
   );
 }

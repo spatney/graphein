@@ -1,10 +1,16 @@
 import { defineConfig } from '@playwright/test';
+import { PIXEL_TOLERANCE } from './comparison';
 
-const port = 4317;
+if (process.platform !== 'linux' && process.argv.some((argument) => argument === '-u' || argument.startsWith('--update-snapshots'))) {
+  throw new Error('Canonical snapshots must only be updated in the pinned Linux Playwright image. Use test:behavior on Windows/macOS.');
+}
+
+const port = Number(process.env.GRAPHEIN_VISUAL_PORT ?? 4317);
+if (!Number.isInteger(port) || port < 1 || port > 65535) {
+  throw new Error('GRAPHEIN_VISUAL_PORT must be a TCP port from 1 to 65535.');
+}
 const baseURL = process.env.GRAPHEIN_GALLERY ?? `http://127.0.0.1:${port}`;
-const galleryCommand = process.env.CI
-  ? 'npm run preview --workspace @graphein/gallery -- --host 127.0.0.1'
-  : 'npm run dev --workspace @graphein/gallery -- --host 127.0.0.1';
+const galleryCommand = `npm run ${process.env.CI ? 'preview' : 'dev'} --workspace @graphein/gallery -- --host 127.0.0.1 --port ${port}`;
 
 export default defineConfig({
   testDir: '.',
@@ -21,9 +27,8 @@ export default defineConfig({
     toHaveScreenshot: {
       animations: 'disabled',
       caret: 'hide',
-      maxDiffPixelRatio: 0.003,
+      ...PIXEL_TOLERANCE,
       scale: 'device',
-      threshold: 0.2,
     },
   },
   use: {

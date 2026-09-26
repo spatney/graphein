@@ -11,6 +11,7 @@ import type { Datum, FieldType } from '../types';
 
 /** Read a (possibly nested, dot-separated) field from a record. */
 export function getField(datum: Datum, field: string): unknown {
+  if (datum == null || typeof datum !== 'object') return undefined;
   if (field in datum) return datum[field];
   if (field.indexOf('.') === -1) return undefined;
   let cur: unknown = datum;
@@ -23,6 +24,7 @@ export function getField(datum: Datum, field: string): unknown {
 
 /** True when a record carries `field` as a (possibly nested) column key. */
 export function hasField(datum: Datum, field: string): boolean {
+  if (datum == null || typeof datum !== 'object') return false;
   if (field in datum) return true;
   if (field.indexOf('.') === -1) return false;
   let cur: unknown = datum;
@@ -35,20 +37,20 @@ export function hasField(datum: Datum, field: string): boolean {
 
 /** Build a fast accessor for a field. */
 export function accessor(field: string): (d: Datum) => unknown {
-  if (field.indexOf('.') === -1) return (d) => d[field];
+  if (field.indexOf('.') === -1) return (d) => d?.[field];
   return (d) => getField(d, field);
 }
 
 /** Coerce a value to a finite number, or NaN when it cannot be represented. */
 export function toNumber(value: unknown): number {
-  if (typeof value === 'number') return value;
+  if (typeof value === 'number') return Number.isFinite(value) ? value : NaN;
   if (typeof value === 'boolean') return value ? 1 : 0;
   if (value instanceof Date) return value.getTime();
   if (typeof value === 'string') {
     const trimmed = value.trim();
     if (trimmed === '') return NaN;
     const n = Number(trimmed);
-    return Number.isNaN(n) ? NaN : n;
+    return Number.isFinite(n) ? n : NaN;
   }
   return NaN;
 }
@@ -121,7 +123,7 @@ export function extentOf(values: readonly number[]): [number, number] | null {
   let min = Infinity;
   let max = -Infinity;
   for (const n of values) {
-    if (Number.isNaN(n)) continue;
+    if (!Number.isFinite(n)) continue;
     if (n < min) min = n;
     if (n > max) max = n;
   }
@@ -193,12 +195,12 @@ export function inferType(data: readonly Datum[], field: string): FieldType {
     const v = read(d);
     if (v == null || v === '') continue;
     total++;
-    if (typeof v === 'number') {
+    if (typeof v === 'number' && Number.isFinite(v)) {
       numbers++;
-    } else if (v instanceof Date) {
+    } else if (v instanceof Date && toDate(v)) {
       dates++;
     } else if (typeof v === 'string') {
-      if (!Number.isNaN(Number(v)) && v.trim() !== '') numbers++;
+      if (Number.isFinite(Number(v)) && v.trim() !== '') numbers++;
       else if (looksTemporal(v)) dates++;
     }
     if (total >= 200) break;
@@ -212,18 +214,40 @@ export function inferType(data: readonly Datum[], field: string): FieldType {
 const TEMPORAL_RE =
   /^\d{4}-\d{2}(-\d{2})?([ T]\d{2}:\d{2})?|^\d{4}\/\d{1,2}\/\d{1,2}|^\d{1,2}\/\d{1,2}\/\d{2,4}/;
 
-function looksTemporal(s: string): boolean {
+export function looksTemporal(s: string): boolean {
   if (!TEMPORAL_RE.test(s)) return false;
-  return !Number.isNaN(Date.parse(s));
+  return toDate(s) !== null;
 }
 
-/** Sum a numeric field across rows (ignoring non-numeric). */
+/**
+ * Sum finite numeric values, ignoring missing/non-numeric values. Returns NaN
+ * when the total is outside the finite number range, rather than an infinity
+ * that could contaminate downstream scales.
+ */
 export function sumField(rows: readonly Datum[], field: string): number {
   const read = accessor(field);
   let total = 0;
+  let magnitude = 0;
   for (const d of rows) {
     const n = toNumber(read(d));
-    if (!Number.isNaN(n)) total += n;
+    if (Number.isNaN(n)) continue;
+    magnitude = Math.max(magnitude, Math.abs(n));
+    total += n;
   }
-  return total;
+  if (Number.isFinite(total)) return total;
+
+  // An intermediate sum can overflow even when later cancellation makes the
+  // final result representable. Rescale only this exceptional case.
+  let scaled = 0;
+  let correction = 0;
+  for (const d of rows) {
+    const n = toNumber(read(d));
+    if (Number.isNaN(n)) continue;
+    const value = n / magnitude - correction;
+    const next = scaled + value;
+    correction = (next - scaled) - value;
+    scaled = next;
+  }
+  const result = scaled * magnitude;
+  return Number.isFinite(result) ? result : NaN;
 }

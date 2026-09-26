@@ -33,9 +33,10 @@ interface PieSlice {
   category: unknown;
   startAngle: number;
   endAngle: number;
+  sourceRows: number;
 }
 
-type LegendPosition = 'top' | 'right' | 'bottom';
+type LegendPosition = 'top' | 'right' | 'bottom' | 'left';
 
 function clamp(value: number, min: number, max: number): number {
   return Math.min(max, Math.max(min, value));
@@ -46,7 +47,7 @@ function resolveLegendPosition(spec: PieSpec, width: number, height: number): Le
   if (spec.legend && typeof spec.legend === 'object' && spec.legend.show === false) return null;
 
   const requested = spec.legend && typeof spec.legend === 'object' ? spec.legend.position : undefined;
-  if (requested === 'top' || requested === 'bottom' || requested === 'right') return requested;
+  if (requested === 'top' || requested === 'bottom' || requested === 'right' || requested === 'left') return requested;
 
   return height > 0 && width / height > 2.2 ? 'bottom' : 'right';
 }
@@ -95,6 +96,7 @@ function buildSlices(spec: PieSpec, palette: string[]): PieSlice[] {
       color: rgbaToCss(rgba),
       rgba,
       category: group.category,
+      sourceRows: group.values.length,
     });
     total += value;
   }
@@ -160,6 +162,8 @@ export function drawPie(
   size: Size,
   context?: RenderContext,
 ): InteractionModel | void {
+  surface.evidence?.begin('aggregate');
+  surface.evidence?.data(0, 'aggregate');
   const pie = spec as PieSpec;
   const ctx = surface.marks.ctx;
   const colorField = pie.encoding.color.field;
@@ -180,6 +184,9 @@ export function drawPie(
     pie.legend == null &&
     legendEntries.some((entry) => measureText(entry.label, labelFont).width > content.width * 0.25);
   const legendPosition = suppressAutoLegend ? null : resolveLegendPosition(pie, content.width, content.height);
+  if (suppressAutoLegend) surface.labels?.omit({
+    role: 'legend', reason: 'space', required: false, count: legendEntries.length, path: '/legend',
+  });
   const area = legendPosition
     ? drawCategoricalLegend(surface, tokens, content, legendEntries, legendPosition)
     : content;
@@ -234,6 +241,13 @@ export function drawPie(
   const cy = labelPlan ? labelPlan.cy : initialCy;
   const outerRadius = labelPlan ? labelPlan.outerR : initialOuterR;
   const innerRadius = labelPlan ? labelPlan.innerR : initialInnerR;
+  surface.evidence?.data(slices.reduce((n, s) => n + s.sourceRows, 0), 'aggregate');
+  if (labelPlan && labelCfg && sweepT >= 1) {
+    const eligible = slices.filter((s) => s.value / total >= labelCfg.minShare).length;
+    const identifiesCategories = labelCfg.content !== 'percent' && labelCfg.content !== 'value';
+    surface.labels?.omit({ role: 'data-label', reason: 'space', required: legendPosition == null && identifiesCategories,
+      count: Math.max(0, eligible - labelPlan.inside.length - labelPlan.outside.length), path: '/labels' });
+  }
 
   ctx.save();
   ctx.lineWidth = 1.5;
@@ -251,6 +265,7 @@ export function drawPie(
         fill: slice.color,
         stroke: separator,
       });
+      surface.evidence?.mark('slice', cx - outerRadius, cy - outerRadius, outerRadius * 2, outerRadius * 2, slice.color, alpha, undefined, 1, undefined, alpha < 1);
       if (alpha !== 1) ctx.globalAlpha = 1;
     }
     ctx.restore();
@@ -270,6 +285,8 @@ export function drawPie(
       ctx.fillStyle = slice.color;
       ctx.fill();
       ctx.stroke();
+      surface.evidence?.mark('slice', cx - outerRadius, cy - outerRadius, outerRadius * 2, outerRadius * 2,
+        slice.color, sliceAlpha(slice), undefined, 1, undefined, sliceAlpha(slice) < 1);
       ctx.globalAlpha = 1;
     }
 

@@ -13,15 +13,16 @@
  * generate → validate → render → critique entirely on the server.
  */
 
-import type { Datum, Size } from '../types';
+import type { Datum, Rect, Size } from '../types';
 import type { ChartSpec } from '../spec/types';
 import { resolveSketch } from '../spec/sketch';
 import { applyTransforms } from '../spec/transform';
 import { resolveTheme, withSketchFont } from '../theme';
 import type { Surface } from '../render/surface';
 import { LabelLedger } from '../render/labelLedger';
-import { buildCartesianModel, type CartesianChartSpec } from './cartesian';
-import { buildRenderReport, type RenderReport } from './report';
+import { EvidenceLedger } from '../render/evidence';
+import { buildCartesianModel, seriesColorDomain, type CartesianChartSpec } from './cartesian';
+import { buildRenderReport, type RenderReport, type DashboardRenderReport, type AnyRenderReport } from './report';
 import { drawDebugCanvas } from './debug';
 import { isFaceted, buildFacetModels, drawFacet, facetReport } from './facet';
 import { drawAxesUnderlay, drawOverlay } from '../axes';
@@ -37,7 +38,9 @@ import {
   drawTrendlineLabels,
   type RenderContext,
 } from '../charts';
-import { createSelectionStore } from '../interaction/store';
+import { createSelectionStore, type SelectionStore } from '../interaction/store';
+import { resolveFilterValues, resolveEmphasis, DIM_ALPHA } from '../interaction/select';
+import { filterRows } from '../interaction/predicate';
 
 /** A minimal 2D-context target. Pass `interaction` if any renderer needs it. */
 export interface HeadlessTarget {
@@ -49,6 +52,12 @@ export interface HeadlessTarget {
   width: number;
   /** Logical (CSS-pixel) height to draw at. */
   height: number;
+  /** Visible clip already applied by a composing caller, in this target's coordinates. */
+  clip?: Rect;
+  /** Shared selection state for composed static views; absent means a private store. */
+  store?: SelectionStore;
+  /** The composing host already provides card chrome (same convention as render options). */
+  frame?: boolean;
 }
 
 /**
@@ -72,11 +81,12 @@ function headlessTokens(spec: ChartSpec) {
  * DOM-only) kpi, table, matrix, slicers and dashboard, which now paint a static
  * canvas snapshot so the whole catalog validates server-side.
  */
-export function renderToContext(target: HeadlessTarget, spec: ChartSpec): RenderReport {
+export function renderToContext(target: HeadlessTarget, spec: DashboardSpec): DashboardRenderReport;
+export function renderToContext(target: HeadlessTarget, spec: ChartSpec): RenderReport;
+export function renderToContext(target: HeadlessTarget, spec: ChartSpec | DashboardSpec): AnyRenderReport;
+export function renderToContext(target: HeadlessTarget, spec: ChartSpec | DashboardSpec): AnyRenderReport {
+  if (spec.type === 'dashboard') return renderDashboardToContext(target, spec);
   const type = spec.type;
-  if ((type as string) === 'dashboard') {
-    return renderDashboardToContext(target, spec as unknown as DashboardSpec);
-  }
 
   const ctx = target.marks;
   const size: Size = { width: target.width, height: target.height };
@@ -90,6 +100,7 @@ export function renderToContext(target: HeadlessTarget, spec: ChartSpec): Render
     marks: { ctx },
     interaction: { ctx: target.interaction ?? ctx },
     labels: new LabelLedger(),
+    evidence: new EvidenceLedger(),
   } as unknown as Surface;
 
   // Background.
@@ -101,22 +112,32 @@ export function renderToContext(target: HeadlessTarget, spec: ChartSpec): Render
 
   // Apply declarative transforms (same as the browser data-prep step).
   const src: Datum[] = spec.data ?? [];
-  const data: Datum[] = spec.transform?.length ? applyTransforms(spec.transform, src) : src;
+  const baseData: Datum[] = spec.transform?.length ? applyTransforms(spec.transform, src) : src;
+  const colorDomain = CARTESIAN_TYPES.has(type)
+    ? seriesColorDomain({ ...spec, data: baseData } as CartesianChartSpec)
+    : undefined;
+  const store = target.store ?? createSelectionStore();
+  for (const param of spec.params ?? []) {
+    if (param.value !== undefined && store.get(param.name) == null) store.set(param.name, param.value ?? null);
+  }
+  const filters = resolveFilterValues(spec.filter, store);
+  const data = filters.length ? filterRows(baseData, filters) : baseData;
   const effectiveSpec = data === src ? spec : ({ ...spec, data } as ChartSpec);
+  surface.evidence.reset(size, data.length, bg, target.clip);
 
   // Debug view: no DOM headless, so paint a plain-text dump (type + validation
   // summary + spec JSON). The report still describes the underlying chart.
   if (spec.debug) {
     drawDebugCanvas(surface, effectiveSpec, tokens, size);
     const model = CARTESIAN_TYPES.has(type)
-      ? buildCartesianModel(effectiveSpec as CartesianChartSpec, tokens, size)
+      ? buildCartesianModel(effectiveSpec as CartesianChartSpec, tokens, { ...size, colorDomain })
       : undefined;
     return buildRenderReport({ type, spec, data, tokens, size, model });
   }
 
   // Faceting: a trellis grid of comparable panels on one canvas.
   if (isFaceted(effectiveSpec)) {
-    const layout = buildFacetModels(effectiveSpec, tokens, size);
+    const layout = buildFacetModels(effectiveSpec, tokens, size, colorDomain);
     if (layout) {
       drawFacet(surface, effectiveSpec, layout, tokens);
       return facetReport(effectiveSpec, layout, tokens, size);
@@ -126,7 +147,8 @@ export function renderToContext(target: HeadlessTarget, spec: ChartSpec): Render
   let reportModel;
   if (CARTESIAN_TYPES.has(type)) {
     const renderer = cartesianRenderers[type];
-    const model = buildCartesianModel(effectiveSpec as CartesianChartSpec, tokens, size);
+    const model = buildCartesianModel(effectiveSpec as CartesianChartSpec, tokens, { ...size, colorDomain });
+    model.emphasis = resolveEmphasis(spec.highlight, store, DIM_ALPHA);
     reportModel = model;
     drawAxesUnderlay(surface, model);
     if (renderer) renderer(surface, model);
@@ -141,12 +163,12 @@ export function renderToContext(target: HeadlessTarget, spec: ChartSpec): Render
       throw new Error(`Graphein: no renderer registered for chart type "${type}".`);
     }
     const rctx: RenderContext = {
-      emphasis: null,
-      store: createSelectionStore(),
-      param: undefined,
-      def: undefined,
-      sourceData: src,
-      framed: false,
+      emphasis: resolveEmphasis(spec.highlight, store, DIM_ALPHA),
+      store,
+      param: spec.params?.[0]?.name,
+      def: spec.params?.[0]?.select,
+      sourceData: baseData,
+      framed: target.frame === true,
       requestRedraw: () => {},
     };
     renderer(surface, effectiveSpec, tokens, size, rctx);
@@ -160,5 +182,7 @@ export function renderToContext(target: HeadlessTarget, spec: ChartSpec): Render
     size,
     model: reportModel,
     labels: surface.labels.records,
+    suppressedLabels: surface.labels.suppressed,
+    evidence: surface.evidence.snapshot(),
   });
 }

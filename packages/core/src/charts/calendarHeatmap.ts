@@ -8,22 +8,37 @@ import { resolveSketch } from '../spec/sketch';
 import type { CalendarHeatmapSpec, ChartSpec } from '../spec/types';
 import type { ThemeTokens } from '../theme';
 import type { Datum, Rect, Size } from '../types';
-import { accessor, toDate, toNumber } from '../util/data';
+import { accessor, extentOf, sumField, toDate, toNumber } from '../util/data';
 import type { InteractionModel } from '../interaction/types';
 import type { RenderContext } from './index';
 import { addOverlayText, CHROME_PAD, drawTitleBlock } from './chrome';
 import { rowAlpha } from './emphasis';
+import { drawCellBoundary } from './boundary';
 
 const DAY_MS = 86_400_000;
 const GAP = 2;
 const WEEKDAY_LABELS = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'] as const;
-const MONTH_LABELS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'] as const;
+const MONTH_LABELS = [
+  'Jan',
+  'Feb',
+  'Mar',
+  'Apr',
+  'May',
+  'Jun',
+  'Jul',
+  'Aug',
+  'Sep',
+  'Oct',
+  'Nov',
+  'Dec',
+] as const;
 
 export interface CalendarDayValue {
   isoDate: string;
   date: Date;
   value: number;
   row?: Datum;
+  sourceRows?: number;
 }
 
 export interface CalendarGridCell {
@@ -80,7 +95,14 @@ function addDays(date: Date, days: number): Date {
   return d;
 }
 
-function drawRoundedCell(ctx: CanvasRenderingContext2D, x: number, y: number, w: number, h: number, radius: number): void {
+function drawRoundedCell(
+  ctx: CanvasRenderingContext2D,
+  x: number,
+  y: number,
+  w: number,
+  h: number,
+  radius: number,
+): void {
   ctx.beginPath();
   roundedRect(ctx, x, y, w, h, radius);
   ctx.fill();
@@ -98,11 +120,18 @@ function noData(surface: Surface, tokens: ThemeTokens, content: Rect): void {
   });
 }
 
-function normalizeDays(days: ReadonlyMap<string, number> | readonly CalendarDayValue[]): CalendarDayValue[] {
+function normalizeDays(
+  days: ReadonlyMap<string, number> | readonly CalendarDayValue[],
+): CalendarDayValue[] {
   if (Array.isArray(days)) {
     return days
-      .filter((d) => Number.isFinite(d.value))
-      .map((d) => ({ isoDate: isoDay(d.date), date: startOfLocalDay(d.date), value: d.value, row: d.row }));
+      .filter((d) => Number.isFinite(d.value) && toDate(d.date) !== null)
+      .map((d) => ({
+        isoDate: isoDay(d.date),
+        date: startOfLocalDay(d.date),
+        value: d.value,
+        row: d.row,
+      }));
   }
   const out: CalendarDayValue[] = [];
   const dayMap = days as ReadonlyMap<string, number>;
@@ -114,11 +143,21 @@ function normalizeDays(days: ReadonlyMap<string, number> | readonly CalendarDayV
   return out;
 }
 
-export function buildCalendarGrid(days: ReadonlyMap<string, number> | readonly CalendarDayValue[]): CalendarGrid {
+export function buildCalendarGrid(
+  days: ReadonlyMap<string, number> | readonly CalendarDayValue[],
+): CalendarGrid {
   const values = normalizeDays(days).sort((a, b) => daySerial(a.date) - daySerial(b.date));
   if (values.length === 0) {
     const today = startOfLocalDay(new Date(0));
-    return { start: today, end: today, minDay: today, maxDay: today, weeks: 0, cells: [], byIsoDate: new Map() };
+    return {
+      start: today,
+      end: today,
+      minDay: today,
+      maxDay: today,
+      weeks: 0,
+      cells: [],
+      byIsoDate: new Map(),
+    };
   }
 
   const minDay = values[0].date;
@@ -152,7 +191,7 @@ export function buildCalendarGrid(days: ReadonlyMap<string, number> | readonly C
 function collectDays(spec: CalendarHeatmapSpec): CalendarDayValue[] {
   const readDate = accessor(spec.encoding.date.field);
   const readColor = accessor(spec.encoding.color.field);
-  const totals = new Map<string, { date: Date; value: number; row: Datum }>();
+  const totals = new Map<string, { date: Date; rows: Datum[] }>();
 
   for (const row of spec.data ?? []) {
     const date = toDate(readDate(row as Datum));
@@ -161,11 +200,17 @@ function collectDays(spec: CalendarHeatmapSpec): CalendarDayValue[] {
     const day = startOfLocalDay(date);
     const isoDate = isoDay(day);
     const current = totals.get(isoDate);
-    if (current) current.value += value;
-    else totals.set(isoDate, { date: day, value, row: row as Datum });
+    if (current) current.rows.push(row);
+    else totals.set(isoDate, { date: day, rows: [row] });
   }
 
-  return [...totals.entries()].map(([isoDate, { date, value, row }]) => ({ isoDate, date, value, row }));
+  const days: CalendarDayValue[] = [];
+  for (const [isoDate, { date, rows }] of totals) {
+    const value = sumField(rows, spec.encoding.color.field);
+    if (Number.isFinite(value))
+      days.push({ isoDate, date, value, row: rows[0], sourceRows: rows.length });
+  }
+  return days;
 }
 
 function monthAnchors(grid: CalendarGrid): { label: string; week: number }[] {
@@ -196,6 +241,8 @@ export function drawCalendarHeatmap(
   size: Size,
   context?: RenderContext,
 ): InteractionModel | void {
+  surface.evidence?.begin('aggregate');
+  surface.evidence?.data(0, 'aggregate');
   const cal = spec as CalendarHeatmapSpec;
   const ctx = surface.marks.ctx;
   const emphasis = context?.emphasis ?? null;
@@ -211,18 +258,32 @@ export function drawCalendarHeatmap(
 
   const labelSize = tokens.font.size.tiny;
   const labelFont = fontString(labelSize, tokens.font.family, tokens.font.weight.normal);
-  const leftGutter = Math.ceil(Math.max(...['Mon', 'Wed', 'Fri'].map((d) => measureText(d, labelFont).width)) + tokens.spacing.sm);
-  const labelHeight = Math.ceil(labelSize * 1.7) + 2;
+  const leftGutter = Math.ceil(
+    Math.max(...['Mon', 'Wed', 'Fri'].map((d) => measureText(d, labelFont).width)) +
+      tokens.spacing.sm,
+  );
+  const anchors = monthAnchors(grid);
+  const monthWidths = anchors.map((anchor) => measureText(anchor.label, labelFont).width);
+  const labelLineHeight = Math.ceil(labelSize * 1.2) + 2;
+  let labelHeight = Math.ceil(labelSize * 1.7) + 2;
   const availableW = Math.max(0, content.width - leftGutter);
-  const availableH = Math.max(0, content.height - labelHeight);
   // Fill the container on both axes. Cells prefer to be square, but may stretch
   // (up to MAX_ASPECT:1) toward the roomier axis so a year of days uses the whole
   // extent instead of a thin centered band. No fixed cap — size scales with the card.
   const MAX_ASPECT = 1.75;
   const rawW = (availableW - GAP * Math.max(0, grid.weeks - 1)) / grid.weeks;
+  const firstRawH = (Math.max(0, content.height - labelHeight) - GAP * 6) / 7;
+  const firstStepX = Math.floor(Math.max(1, Math.min(rawW, firstRawH * MAX_ASPECT))) + GAP;
+  const staggerMonths = anchors.some(
+    (anchor, i) =>
+      i > 0 && (anchor.week - anchors[i - 1].week) * firstStepX < monthWidths[i - 1] + 3,
+  );
+  if (staggerMonths) labelHeight += labelLineHeight;
+  const availableH = Math.max(0, content.height - labelHeight);
   const rawH = (availableH - GAP * 6) / 7;
   const cellW = Math.floor(Math.max(1, Math.min(rawW, rawH * MAX_ASPECT)));
-  const cellH = Math.floor(Math.max(1, Math.min(rawH, rawW * MAX_ASPECT)));
+  const weekdayMinH = Math.ceil((labelSize * 1.2) / 2) - GAP;
+  const cellH = Math.floor(Math.max(1, Math.min(rawH, Math.max(weekdayMinH, rawW * MAX_ASPECT))));
 
   if (!Number.isFinite(cellW) || !Number.isFinite(cellH) || cellW <= 0 || cellH <= 0) {
     noData(surface, tokens, content);
@@ -243,49 +304,87 @@ export function drawCalendarHeatmap(
     height: gridH,
   };
   const values = days.map((d) => d.value);
-  const min = Math.min(...values);
-  const max = Math.max(...values);
+  const [min, max] = extentOf(values)!;
   const interp = sequential(cal.scheme ?? 'teal');
   const cscale = sequentialColorScale({ domain: [min, max], interpolator: interp });
   const sketch = resolveSketch(spec);
   const pen = sketch ? new RoughPen(ctx, sketch) : null;
   const radius = Math.min(3, tokens.radius.sm, Math.min(cellW, cellH) / 3);
   const laidOut = new Map<string, LaidOutCell>();
+  surface.evidence?.data(
+    days.reduce((n, d) => n + (d.sourceRows ?? 0), 0),
+    'aggregate',
+  );
 
   ctx.save();
   for (const c of grid.cells) {
     const x = gridRect.x + c.week * stepX;
     const y = gridRect.y + c.weekday * stepY;
-    const fill = c.present && c.value !== undefined ? rgbaToCss(cscale.map(c.value)) : tokens.color.surface;
+    const fill =
+      c.present && c.value !== undefined ? rgbaToCss(cscale.map(c.value)) : tokens.color.surface;
     laidOut.set(c.isoDate, { ...c, x, y, w: cellW, h: cellH, fill });
 
-    ctx.globalAlpha = c.present ? rowAlpha(emphasis, c.row ?? { [dateField]: c.isoDate }) : 1;
+    const alpha = c.present ? rowAlpha(emphasis, c.row ?? { [dateField]: c.isoDate }) : 1;
+    ctx.globalAlpha = alpha;
     if (pen) {
       pen.rect(x, y, cellW, cellH, {
         fill,
         fillStyle: 'solid',
-        stroke: c.present ? fill : tokens.color.border,
       });
     } else {
       ctx.fillStyle = fill;
       drawRoundedCell(ctx, x, y, cellW, cellH, radius);
-      ctx.strokeStyle = tokens.color.border;
-      ctx.lineWidth = 1;
-      ctx.strokeRect(x + 0.5, y + 0.5, Math.max(0, cellW - 1), Math.max(0, cellH - 1));
     }
+    const boundary = drawCellBoundary(ctx, x, y, cellW, cellH, radius, tokens, alpha, pen);
+    if (c.present)
+      surface.evidence?.mark(
+        'cell',
+        x,
+        y,
+        cellW,
+        cellH,
+        fill,
+        alpha,
+        undefined,
+        1,
+        undefined,
+        alpha < 1,
+        boundary,
+      );
     ctx.globalAlpha = 1;
   }
   ctx.restore();
 
-  for (const m of monthAnchors(grid)) {
+  const rowEnds = Array.from({ length: staggerMonths ? 2 : 1 }, () => -Infinity);
+  anchors.forEach((m, i) => {
+    const width = monthWidths[i] + 1;
+    const left = Math.max(
+      content.x,
+      Math.min(gridRect.x + m.week * stepX, content.x + content.width - width),
+    );
+    const row = rowEnds.findIndex((end) => left >= end + 2);
+    if (row < 0) {
+      surface.labels?.omit({
+        role: 'axis-label',
+        reason: 'collision',
+        required: true,
+        example: m.label,
+        path: '/encoding/date',
+      });
+      return;
+    }
+    rowEnds[row] = left + width;
     addOverlayText(surface, tokens, {
-      left: gridRect.x + m.week * stepX,
-      top: gridRect.y - labelHeight,
+      left,
+      top: gridRect.y - labelHeight + row * labelLineHeight,
+      width,
       text: m.label,
       color: tokens.color.textMuted,
       size: labelSize,
+      role: 'axis-label',
+      path: '/encoding/date',
     });
-  }
+  });
 
   for (const weekday of [1, 3, 5]) {
     addOverlayText(surface, tokens, {
@@ -297,17 +396,33 @@ export function drawCalendarHeatmap(
       size: labelSize,
       align: 'right',
       transform: 'translateY(-50%)',
+      role: 'axis-label',
+      path: '/encoding/date',
     });
   }
 
   const colorLabel = cal.encoding.color.title ?? cal.encoding.color.field;
   const hitCell = (px: number, py: number): LaidOutCell | null => {
-    if (px < gridRect.x || py < gridRect.y || px > gridRect.x + gridRect.width || py > gridRect.y + gridRect.height) return null;
+    if (
+      px < gridRect.x ||
+      py < gridRect.y ||
+      px > gridRect.x + gridRect.width ||
+      py > gridRect.y + gridRect.height
+    )
+      return null;
     const week = Math.floor((px - gridRect.x) / stepX);
     const weekday = Math.floor((py - gridRect.y) / stepY);
     const x = gridRect.x + week * stepX;
     const y = gridRect.y + weekday * stepY;
-    if (week < 0 || week >= grid.weeks || weekday < 0 || weekday > 6 || px > x + cellW || py > y + cellH) return null;
+    if (
+      week < 0 ||
+      week >= grid.weeks ||
+      weekday < 0 ||
+      weekday > 6 ||
+      px > x + cellW ||
+      py > y + cellH
+    )
+      return null;
     const match = grid.cells.find((c) => c.week === week && c.weekday === weekday);
     if (!match || !match.present) return null;
     return laidOut.get(match.isoDate) ?? null;
@@ -324,7 +439,13 @@ export function drawCalendarHeatmap(
         anchorY: py,
         content: {
           title: humanDate(c.date),
-          rows: [{ swatch: c.fill, label: colorLabel, value: formatValue(c.value, cal.encoding.color.format) }],
+          rows: [
+            {
+              swatch: c.fill,
+              label: colorLabel,
+              value: formatValue(c.value, cal.encoding.color.format),
+            },
+          ],
         },
       };
     },

@@ -109,4 +109,13 @@ describe('drawDateRange', () => {
     expect(s.overlay.textContent).toContain('No date range for "day".');
     expect(s.overlay.querySelector('[role="slider"]')).toBeNull();
   });
+
+  it('uses nested date fields and keeps explicit formatted browser bounds', () => {
+    const data = [{ event: { day: '2024-01-01' } }, { event: { day: '2024-01-31' } }];
+    const s = surface();
+    drawDateRange(s, { type: 'dateRange', field: 'event.day', format: '%Y/%m/%d', data }, tokens, size);
+    expect(s.overlay.querySelectorAll('[role="slider"]')).toHaveLength(2);
+    expect(s.overlay.textContent).toContain('2024/01/01');
+    expect(s.overlay.textContent).toContain('2024/01/31');
+  });
 });

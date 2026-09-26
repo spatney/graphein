@@ -10,7 +10,8 @@ import type { ThemeTokens } from '../theme';
 import type { Rect, Size } from '../types';
 import { accessor, toKey, toNumber } from '../util/data';
 import type { InteractionModel, TooltipRow } from '../interaction/types';
-import { boxesOverlap } from '../render/labelLedger';
+import { boxesOverlap, fitLabel } from '../render/labelLedger';
+import type { MarkBoundary } from '../render/evidence';
 import { addOverlayText, drawTitleBlock } from './chrome';
 
 export interface SNode {
@@ -349,12 +350,36 @@ function strokeLink(ctx: CanvasRenderingContext2D, l: SLink, color: string): voi
   ctx.stroke();
 }
 
+function paintLink(ctx: CanvasRenderingContext2D, link: SLink, boundary: MarkBoundary): void {
+  const x0 = link.source.x1;
+  const x1 = link.target.x0;
+  const middle = (x0 + x1) / 2;
+  const half = link.width / 2;
+  ctx.save();
+  ctx.beginPath();
+  ctx.moveTo(x0, link.sy - half);
+  ctx.bezierCurveTo(middle, link.sy - half, middle, link.ty - half, x1, link.ty - half);
+  ctx.lineTo(x1, link.ty + half);
+  ctx.bezierCurveTo(middle, link.ty + half, middle, link.sy + half, x0, link.sy + half);
+  ctx.closePath();
+  ctx.fillStyle = link.source.color;
+  ctx.globalAlpha = 0.4;
+  ctx.fill();
+  ctx.strokeStyle = boundary.color;
+  ctx.globalAlpha = boundary.opacity;
+  ctx.lineWidth = boundary.width;
+  ctx.stroke();
+  ctx.restore();
+}
+
 export function drawSankey(
   surface: Surface,
   spec: ChartSpec,
   tokens: ThemeTokens,
   size: Size,
 ): InteractionModel | void {
+  surface.evidence?.begin('rows');
+  surface.evidence?.data(0);
   const sankey = spec as SankeySpec;
   const content = drawTitleBlock(surface, tokens, size, sankey.title);
   const f = tokens.font;
@@ -363,19 +388,19 @@ export function drawSankey(
 
   const labelFont = fontString(f.size.small, f.family, f.weight.medium);
   const valueFont = fontString(f.size.tiny, f.family, f.weight.normal);
-  const showValues = sankey.nodeValues !== false;
+  const valuesRequested = sankey.nodeValues !== false;
+  const LABEL_GAP = 6;
+  const capGutter = content.width * 0.3;
   // Only the outermost columns render labels *outward* (into a gutter); interior
   // labels draw inward over the flows. So reserve horizontal room for the first
   // and last columns' labels only — not a symmetric gutter on both edges, which
   // previously left the whole opposite side empty.
   const labelExtent = (n: SNode): number => {
     const nameW = measureText(n.name, labelFont).width;
-    const valW = showValues ? measureText(formatValue(n.value, sankey.encoding.value.format), valueFont).width : 0;
-    return Math.max(nameW, valW);
+    const valW = valuesRequested ? measureText(formatValue(n.value, sankey.encoding.value.format), valueFont).width : 0;
+    return Math.max(nameW, valW <= capGutter - LABEL_GAP - 4 ? valW : 0);
   };
   const colExtent = (col: SNode[]): number => col.reduce((m, n) => Math.max(m, labelExtent(n)), 0);
-  const LABEL_GAP = 6;
-  const capGutter = content.width * 0.3;
   const leftGutter = Math.min(colExtent(graph.columns[0] ?? []) + LABEL_GAP + 4, capGutter);
   const rightGutter =
     graph.maxLayer > 0 ? Math.min(colExtent(graph.columns[graph.maxLayer] ?? []) + LABEL_GAP + 4, capGutter) : 0;
@@ -389,6 +414,7 @@ export function drawSankey(
   };
 
   layout(graph, area, nodeWidth, pad);
+  surface.evidence?.data(graph.links.length);
 
   const ctx = surface.marks.ctx;
   ctx.save();
@@ -396,7 +422,13 @@ export function drawSankey(
 
   // Links first (widest underneath), colored by source node.
   const sorted = [...graph.links].sort((a, b) => b.width - a.width);
-  for (const l of sorted) strokeLink(ctx, l, withAlpha(l.source.color, 0.4));
+  const boundary: MarkBoundary = { color: tokens.color.textMuted, opacity: 0.7, width: 1 };
+  for (const l of sorted) {
+    paintLink(ctx, l, boundary);
+    surface.evidence?.mark('link', Math.min(l.source.x1, l.target.x0) - 0.5, Math.min(l.sy, l.ty) - l.width / 2 - 0.5,
+      Math.abs(l.target.x0 - l.source.x1) + 1, Math.abs(l.ty - l.sy) + l.width + 1,
+      l.source.color, 0.4, undefined, 1, undefined, false, boundary);
+  }
 
   // Nodes.
   const radius = Math.min(3, tokens.radius.sm);
@@ -412,6 +444,7 @@ export function drawSankey(
       roundedRect(ctx, n.x0, n.y0, nodeWidth, h, Math.min(radius, h / 2));
       ctx.fill();
     }
+    surface.evidence?.mark('node', n.x0, n.y0, nodeWidth, h, n.color);
   }
   ctx.restore();
 
@@ -421,6 +454,7 @@ export function drawSankey(
   const labelRows = graph.nodes.map((n) => {
     const outerLeft = n.layer === 0;
     const outerRight = n.layer === graph.maxLayer && graph.maxLayer > 0;
+    const centered = !outerLeft && !outerRight;
     const labelRight = outerRight ? true : outerLeft ? false : n.x0 < mid;
     let left = labelRight ? n.x1 + LABEL_GAP : n.x0 - LABEL_GAP;
     const nextCol = graph.columns[n.layer + 1] ?? [];
@@ -433,6 +467,10 @@ export function drawSankey(
       outerLeft || prevCol.length === 0 ? content.x : Math.max(...prevCol.map((node) => node.x1)) + LABEL_GAP;
     let maxWidth = labelRight ? rightLimit - left : left - leftLimit;
     maxWidth = Math.max(0, Math.min(content.width * 0.32, maxWidth));
+    if (centered) {
+      maxWidth = Math.max(0, Math.min(content.width * 0.32, rightLimit - leftLimit - 12));
+      left = (n.x0 + n.x1) / 2;
+    }
     if (labelRight) {
       left = clamp(left, content.x, content.x + content.width - 1);
     } else {
@@ -442,12 +480,17 @@ export function drawSankey(
       node: n,
       key: `${n.layer}:${labelRight ? 'r' : 'l'}`,
       labelRight,
+      centered,
       cy: center(n),
       left,
       maxWidth,
     };
   });
   const rowGap = 2;
+  const fullRowHeight = f.size.small * 1.2 + rowGap + f.size.tiny * 1.2;
+  const densest = graph.columns.reduce((n, column) => Math.max(n, column.length), 0);
+  const showValues = valuesRequested && densest * fullRowHeight <= content.height &&
+    labelRows.every((row) => measureText(formatValue(row.node.value, sankey.encoding.value.format), valueFont).width <= row.maxWidth);
   const rowHeight = showValues
     ? f.size.small * 1.2 + rowGap + f.size.tiny * 1.2
     : f.size.small * 1.2;
@@ -476,19 +519,18 @@ export function drawSankey(
     });
   }
   const drawableRows = labelRows.filter(
-    (row) =>
-      keep.has(row.node) &&
-      row.maxWidth >= 8 &&
-      measureText(row.node.name, labelFont).width <= row.maxWidth &&
-      (!showValues ||
-        measureText(formatValue(row.node.value, sankey.encoding.value.format), valueFont).width <= row.maxWidth),
+    (row) => {
+      const fitted = fitLabel(row.node.name, row.maxWidth, labelFont).text;
+      return keep.has(row.node) && row.maxWidth >= 8 && fitted !== '…' &&
+        fitted.length / Math.max(1, row.node.name.length) >= 0.5;
+    },
   );
   const accepted: typeof drawableRows = [];
   const occupied: Rect[] = [];
   const labelBoxFor = (row: (typeof drawableRows)[number], text: string, font: string, sizePx: number, top: number): Rect => {
     const width = Math.min(measureText(text, font).width, row.maxWidth);
     return {
-      x: row.labelRight ? row.left : row.left - width,
+      x: row.centered ? row.left - width / 2 : row.labelRight ? row.left : row.left - width,
       y: top - (sizePx * 1.2) / 2,
       width,
       height: sizePx * 1.2,
@@ -518,10 +560,18 @@ export function drawSankey(
     occupied.push(...boxes);
     accepted.push(row);
   }
+  surface.labels?.omit({ role: 'data-label', reason: 'unreadable', required: true,
+    count: labelRows.length - drawableRows.length, path: '/encoding/source' });
+  surface.labels?.omit({ role: 'data-label', reason: 'collision', required: true,
+    count: drawableRows.length - accepted.length, path: '/encoding/source' });
+  if (valuesRequested && !showValues) surface.labels?.omit({
+    role: 'data-label', reason: 'space', required: false, count: accepted.length, path: '/nodeValues',
+  });
   for (const row of accepted.sort((a, b) => a.node.index - b.node.index)) {
     const n = row.node;
     const cy = adjustedY.get(n) ?? row.cy;
-    const transform = row.labelRight ? 'translateY(-50%)' : 'translate(-100%,-50%)';
+    const transform = row.centered ? 'translate(-50%,-50%)' : row.labelRight ? 'translateY(-50%)' : 'translate(-100%,-50%)';
+    const pill = row.centered ? { background: tokens.color.surface, border: tokens.color.border, padX: 5, padY: 1 } : undefined;
     addOverlayText(surface, tokens, {
       left: row.left,
       top: showValues ? cy - f.size.small * 0.62 : cy,
@@ -531,6 +581,7 @@ export function drawSankey(
       weight: f.weight.medium,
       transform,
       maxWidth: row.maxWidth,
+      pill,
     });
     if (showValues) {
       addOverlayText(surface, tokens, {
@@ -541,6 +592,7 @@ export function drawSankey(
         size: f.size.tiny,
         transform,
         maxWidth: row.maxWidth,
+        pill,
       });
     }
   }

@@ -19,9 +19,11 @@ import type { Datum, Size } from '../types';
 import type { ChartSpec, FacetConfig } from '../spec/types';
 import type { ThemeTokens } from '../theme';
 import type { Surface } from '../render/surface';
+import { accessor } from '../util/data';
 import {
   computeFrame,
   type Frame,
+  type FrameInput,
   type LegendItem,
   type PositionedLegendItem,
   type TitleInput,
@@ -32,7 +34,15 @@ import {
   type CartesianModel,
   type SharedScales,
 } from './cartesian';
-import { buildRenderReport, type RenderDiagnostic, type RenderReport, type ReportSeverity } from './report';
+import {
+  buildRenderReport,
+  mergeRenderEvidence,
+  type RenderDiagnostic,
+  type RenderReport,
+  type ReportSeverity,
+} from './report';
+import { EvidenceLedger, type RenderEvidence } from '../render/evidence';
+import { LabelLedger, type LabelRecord, type SuppressedLabel } from '../render/labelLedger';
 import { drawAxesUnderlay, drawOverlay, drawTitle, drawLegend } from '../axes';
 import {
   cartesianRenderers,
@@ -43,7 +53,12 @@ import {
 } from '../charts';
 
 /** Cartesian chart kinds that can be split into a facet grid. */
-export const FACETABLE_TYPES: ReadonlySet<string> = new Set<string>(['line', 'area', 'bar', 'scatter']);
+export const FACETABLE_TYPES: ReadonlySet<string> = new Set<string>([
+  'line',
+  'area',
+  'bar',
+  'scatter',
+]);
 
 const FACET_GAP = 16;
 const FACET_PADDING = { top: 0, right: 0, bottom: 0, left: 0 };
@@ -53,6 +68,8 @@ const SEVERITY_RANK: Record<ReportSeverity, number> = { error: 0, warning: 1, in
 export interface FacetPanel {
   value: string;
   model: CartesianModel;
+  report?: RenderReport;
+  compactAxes?: Array<'x' | 'y'>;
 }
 
 /** The resolved layout of a faceted chart — the header frame plus panel models. */
@@ -65,8 +82,12 @@ export interface FacetLayout {
   panels: FacetPanel[];
   /** Positioned shared legend items (multi-series only). */
   legendItems?: PositionedLegendItem[];
+  legendCount?: number;
   /** A representative panel model (panels[0]) for token/legend draw. */
   repModel: CartesianModel;
+  labels?: LabelRecord[];
+  suppressedLabels?: SuppressedLabel[];
+  evidence?: RenderEvidence;
 }
 
 /** True when `spec` declares a usable facet on a facet-eligible cartesian type. */
@@ -85,11 +106,16 @@ function facetKey(v: unknown): string {
 }
 
 /** Distinct facet values in render order. */
-function facetValues(data: Datum[], field: string, sort: 'ascending' | 'descending' | 'none'): string[] {
+function facetValues(
+  data: Datum[],
+  field: string,
+  sort: 'ascending' | 'descending' | 'none',
+): string[] {
   const seen = new Set<string>();
   const order: string[] = [];
+  const read = accessor(field);
   for (const row of data) {
-    const key = facetKey((row as Record<string, unknown>)[field]);
+    const key = facetKey(read(row));
     if (!seen.has(key)) {
       seen.add(key);
       order.push(key);
@@ -97,7 +123,9 @@ function facetValues(data: Datum[], field: string, sort: 'ascending' | 'descendi
   }
   if (sort === 'none') return order;
   const numeric = order.length > 0 && order.every((s) => s !== '' && Number.isFinite(Number(s)));
-  const sorted = [...order].sort((a, b) => (numeric ? Number(a) - Number(b) : a < b ? -1 : a > b ? 1 : 0));
+  const sorted = [...order].sort((a, b) =>
+    numeric ? Number(a) - Number(b) : a < b ? -1 : a > b ? 1 : 0,
+  );
   if (sort === 'descending') sorted.reverse();
   return sorted;
 }
@@ -148,8 +176,14 @@ function panelSpec(spec: ChartSpec, data: Datum[], value: string): CartesianChar
  * Resolve a faceted spec into a grid of panel models sharing one set of scales.
  * Returns `null` when there is nothing to facet (no rows / no distinct values),
  * so the caller can fall back to the normal single-chart path.
+ * Retained/unfiltered color keys seed the reference model's shared color map.
  */
-export function buildFacetModels(spec: ChartSpec, tokens: ThemeTokens, size: Size): FacetLayout | null {
+export function buildFacetModels(
+  spec: ChartSpec,
+  tokens: ThemeTokens,
+  size: Size,
+  colorDomain?: readonly string[],
+): FacetLayout | null {
   const facet = (spec as { facet?: FacetConfig }).facet;
   if (!facet) return null;
   const field = facet.field;
@@ -159,15 +193,16 @@ export function buildFacetModels(spec: ChartSpec, tokens: ThemeTokens, size: Siz
 
   // Group rows by facet value.
   const subsets = new Map<string, Datum[]>();
+  const readFacet = accessor(field);
   for (const v of values) subsets.set(v, []);
   for (const row of data) {
-    subsets.get(facetKey((row as Record<string, unknown>)[field]))?.push(row);
+    subsets.get(facetKey(readFacet(row)))?.push(row);
   }
 
   // Reference model over the FULL dataset → its scales/colors are the shared
   // state every panel reuses, so the panels stay directly comparable.
   const refSpec = { ...(spec as object), facet: undefined } as CartesianChartSpec;
-  const refModel = buildCartesianModel(refSpec, tokens, size);
+  const refModel = buildCartesianModel(refSpec, tokens, { ...size, colorDomain });
   const shared: SharedScales = {
     categories: refModel.x.categories ? [...refModel.x.categories] : undefined,
     xDomain: refModel.x.continuous
@@ -178,40 +213,77 @@ export function buildFacetModels(spec: ChartSpec, tokens: ThemeTokens, size: Siz
   };
 
   const multiSeries = !!refModel.seriesField || refModel.series.length > 1;
-  const headerLegend: LegendItem[] | undefined = multiSeries
-    ? refModel.series.map((s) => ({ label: s.label, color: s.color, symbol: legendSymbol(spec.type) }))
-    : undefined;
+  const legendEnabled =
+    spec.legend !== false &&
+    !(typeof spec.legend === 'object' && spec.legend.show === false) &&
+    !(spec.legend === undefined && refModel.seriesField === field);
+  const headerLegend: LegendItem[] | undefined =
+    multiSeries && legendEnabled
+      ? refModel.series.map((s) => ({
+          label: s.label,
+          color: s.color,
+          symbol: legendSymbol(spec.type),
+        }))
+      : undefined;
 
   // Outer frame reserves the overall title + shared legend; its plot is the grid region.
-  const outerFrame = computeFrame({
+  const outerInput: FrameInput = {
     width: size.width,
     height: size.height,
     padding: FACET_PADDING,
     font: tokens.font,
     title: titleInput(spec.title),
-    legend: headerLegend ? { items: headerLegend, position: 'top' } : undefined,
-  });
+    legend: headerLegend
+      ? {
+          items: headerLegend,
+          position: typeof spec.legend === 'object' ? (spec.legend.position ?? 'top') : 'top',
+        }
+      : undefined,
+  };
+  let outerFrame = computeFrame(outerInput);
 
-  const region = outerFrame.plot;
   const n = values.length;
   const columns = Math.max(1, Math.min(facet.columns ?? autoColumns(n), n));
   const rows = Math.ceil(n / columns);
-  const cellW = Math.max(1, (region.width - FACET_GAP * (columns - 1)) / columns);
-  const cellH = Math.max(1, (region.height - FACET_GAP * (rows - 1)) / rows);
+  if (spec.legend === undefined && headerLegend && outerFrame.plot.height / rows < 48) {
+    outerFrame = computeFrame({ ...outerInput, legend: undefined });
+    outerFrame.dropped.push('legend');
+  }
+  const region = outerFrame.plot;
+  const gap = region.height / rows < 100 ? 4 : FACET_GAP;
+  const cellW = Math.max(1, (region.width - gap * (columns - 1)) / columns);
+  const cellH = Math.max(1, (region.height - gap * (rows - 1)) / rows);
+  const compact = cellH < 100;
+  const panelTokens: ThemeTokens = compact
+    ? {
+        ...tokens,
+        font: { ...tokens.font, size: { ...tokens.font.size, title: tokens.font.size.base } },
+      }
+    : tokens;
 
   const panels: FacetPanel[] = values.map((value, i) => {
     const col = i % columns;
     const row = Math.floor(i / columns);
-    const cx = region.x + col * (cellW + FACET_GAP);
-    const cy = region.y + row * (cellH + FACET_GAP);
-    const model = buildCartesianModel(panelSpec(spec, subsets.get(value) ?? [], value), tokens, {
+    const cx = region.x + col * (cellW + gap);
+    const cy = region.y + row * (cellH + gap);
+    const sub = panelSpec(spec, subsets.get(value) ?? [], value);
+    const compactAxes: Array<'x' | 'y'> = [];
+    if (compact) {
+      for (const axis of ['x', 'y'] as const) {
+        if ((spec as CartesianChartSpec).axes?.[axis] !== undefined) continue;
+        sub.axes = { ...sub.axes, [axis]: { show: false } };
+        compactAxes.push(axis);
+      }
+    }
+    const model = buildCartesianModel(sub, panelTokens, {
       width: cellW,
       height: cellH,
       originX: cx,
       originY: cy,
       shared,
+      ...(compact ? { titleGap: 2, minimumPlotSize: 8 } : {}),
     });
-    return { value, model };
+    return { value, model, compactAxes };
   });
 
   return {
@@ -221,6 +293,7 @@ export function buildFacetModels(spec: ChartSpec, tokens: ThemeTokens, size: Siz
     outerFrame,
     panels,
     legendItems: outerFrame.legendItems,
+    legendCount: headerLegend?.length ?? 0,
     repModel: panels[0].model,
   };
 }
@@ -230,18 +303,90 @@ export function buildFacetModels(spec: ChartSpec, tokens: ThemeTokens, size: Siz
  * then every panel through the full cartesian pipeline. Static — no interaction
  * in v1. The background is assumed already painted by the caller.
  */
-export function drawFacet(surface: Surface, spec: ChartSpec, layout: FacetLayout, tokens: ThemeTokens): void {
+export function drawFacet(
+  surface: Surface,
+  spec: ChartSpec,
+  layout: FacetLayout,
+  tokens: ThemeTokens,
+): void {
   drawTitle(surface, layout.outerFrame, spec as CartesianModel['spec'], tokens);
-  if (layout.legendItems) drawLegend(surface, layout.legendItems, layout.repModel);
-  for (const { model } of layout.panels) {
-    drawAxesUnderlay(surface, model);
+  if (layout.legendItems)
+    drawLegend(surface, layout.legendItems, { ...layout.repModel, frame: layout.outerFrame });
+  if (layout.outerFrame.dropped?.includes('legend'))
+    surface.labels?.omit({
+      role: 'legend',
+      reason: 'frame',
+      required: true,
+      count: layout.legendCount ?? 0,
+      path: '/legend',
+    });
+  for (const panel of layout.panels) {
+    const { model } = panel;
+    const panelSurface = Object.create(surface) as Surface;
+    const labels = new LabelLedger();
+    const evidence = new EvidenceLedger();
+    evidence.reset(
+      { width: surface.width, height: surface.height },
+      model.spec.data?.length ?? 0,
+      surface.evidence?.background,
+      surface.evidence?.visibleViewport(),
+    );
+    Object.defineProperties(panelSurface, {
+      labels: { value: labels },
+      evidence: { value: evidence },
+    });
+    for (const axis of panel.compactAxes ?? []) {
+      const count = axis === 'x' ? model.xTicks.length : model.yTicks.length;
+      if (count)
+        labels.omit({
+          role: 'axis-label',
+          reason: 'space',
+          required: true,
+          count,
+          axis,
+          path: `/axes/${axis}`,
+        });
+    }
+    drawAxesUnderlay(panelSurface, model);
     const renderer = cartesianRenderers[model.spec.type];
-    if (renderer) renderer(surface, model);
-    drawTrendlines(surface, model);
-    drawAnnotations(surface, model);
-    drawOverlay(surface, model);
-    drawAnnotationLabels(surface, model);
-    drawTrendlineLabels(surface, model);
+    if (renderer) renderer(panelSurface, model);
+    drawTrendlines(panelSurface, model);
+    drawAnnotations(panelSurface, model);
+    drawOverlay(panelSurface, model);
+    drawAnnotationLabels(panelSurface, model);
+    drawTrendlineLabels(panelSurface, model);
+    panel.report = buildRenderReport({
+      type: model.spec.type,
+      spec: model.spec,
+      data: model.spec.data ?? [],
+      tokens: model.tokens,
+      size: { width: surface.width, height: surface.height },
+      model,
+      labels: labels.records,
+      suppressedLabels: labels.suppressed,
+      evidence: evidence.snapshot(),
+    });
+    for (const label of labels.records) surface.labels?.add(label);
+    for (const omitted of labels.suppressed) surface.labels?.omit(omitted);
+  }
+  layout.labels = surface.labels?.records;
+  layout.suppressedLabels = surface.labels?.suppressed;
+  layout.evidence = mergeRenderEvidence(
+    layout.panels.flatMap((p) => (p.report?.evidence ? [p.report.evidence] : [])),
+    spec.data?.length ?? 0,
+  );
+  if (layout.panels.every((p) => p.report?.evidence?.coverage.data === 'complete')) {
+    const represented = layout.panels.reduce(
+      (n, p) => n + (p.report?.evidence?.data.representedRows ?? 0),
+      0,
+    );
+    layout.evidence.data = {
+      inputRows: spec.data?.length ?? 0,
+      representation: 'rows',
+      representedRows: represented,
+      omittedRows: Math.max(0, (spec.data?.length ?? 0) - represented),
+    };
+    layout.evidence.coverage.data = 'complete';
   }
 }
 
@@ -250,28 +395,66 @@ export function drawFacet(surface: Surface, spec: ChartSpec, layout: FacetLayout
  * counts sum, series/color counts take the panel maximum, diagnostics union by
  * code (most-severe first), and `ok` holds only if every panel is ok.
  */
-export function facetReport(spec: ChartSpec, layout: FacetLayout, tokens: ThemeTokens, size: Size): RenderReport {
+export function facetReport(
+  spec: ChartSpec,
+  layout: FacetLayout,
+  tokens: ThemeTokens,
+  size: Size,
+): RenderReport {
   let markCount = 0;
   let seriesCount = 0;
   let colorCount = 0;
   let ok = true;
   const byCode = new Map<string, RenderDiagnostic>();
-  for (const { model } of layout.panels) {
-    const r = buildRenderReport({
-      type: model.spec.type,
-      spec: model.spec as ChartSpec,
-      data: model.spec.data ?? [],
-      tokens,
-      size,
-      model,
-    });
+  for (const { model, value, report } of layout.panels) {
+    const r =
+      report ??
+      buildRenderReport({
+        type: model.spec.type,
+        spec: model.spec as ChartSpec,
+        data: model.spec.data ?? [],
+        tokens,
+        size,
+        model,
+      });
     markCount += r.markCount;
     seriesCount = Math.max(seriesCount, r.seriesCount);
     colorCount = Math.max(colorCount, r.colorCount);
     ok = ok && r.ok;
-    for (const d of r.diagnostics) if (!byCode.has(d.code)) byCode.set(d.code, d);
+    for (const d of r.diagnostics) {
+      if (
+        [
+          'label-collision',
+          'text-clipped',
+          'text-occluded',
+          'labels-suppressed',
+          'low-contrast-text',
+          'low-contrast-mark',
+        ].includes(d.code) &&
+        layout.labels
+      )
+        continue;
+      if (!byCode.has(d.code))
+        byCode.set(d.code, {
+          ...d,
+          details: { ...d.details, facet: value, facetField: layout.field },
+        });
+    }
   }
-  const diagnostics = [...byCode.values()].sort((a, b) => SEVERITY_RANK[a.severity] - SEVERITY_RANK[b.severity]);
+  const overall = buildRenderReport({
+    type: spec.type,
+    spec,
+    data: spec.data ?? [],
+    tokens,
+    size,
+    labels: layout.labels,
+    suppressedLabels: layout.suppressedLabels,
+    evidence: layout.evidence,
+  });
+  for (const d of overall.diagnostics) if (!byCode.has(d.code)) byCode.set(d.code, d);
+  const diagnostics = [...byCode.values()].sort(
+    (a, b) => SEVERITY_RANK[a.severity] - SEVERITY_RANK[b.severity],
+  );
   return {
     type: spec.type,
     size,
@@ -279,8 +462,9 @@ export function facetReport(spec: ChartSpec, layout: FacetLayout, tokens: ThemeT
     markCount,
     seriesCount,
     colorCount,
-    ok,
+    ok: ok && overall.ok,
     diagnostics,
     summary: `${layout.panels.length} panels faceted by ${layout.field}`,
+    evidence: overall.evidence,
   };
 }

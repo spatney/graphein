@@ -108,8 +108,20 @@ describe('layout/computeFrame', () => {
 
   it('honors an explicit labelAngle and reserves a taller gutter than flat', () => {
     const labels = ['Northwest', 'Southwest', 'Northeast', 'Southeast'];
-    const flat = computeFrame({ width: 800, height: 300, padding, font: lightTheme.font, xAxis: { show: true, labels, labelAngle: 0 } });
-    const vert = computeFrame({ width: 800, height: 300, padding, font: lightTheme.font, xAxis: { show: true, labels, labelAngle: 90 } });
+    const flat = computeFrame({
+      width: 800,
+      height: 300,
+      padding,
+      font: lightTheme.font,
+      xAxis: { show: true, labels, labelAngle: 0 },
+    });
+    const vert = computeFrame({
+      width: 800,
+      height: 300,
+      padding,
+      font: lightTheme.font,
+      xAxis: { show: true, labels, labelAngle: 90 },
+    });
     expect(vert.xLabelAngle).toBe(90);
     expect(vert.plot.height).toBeLessThan(flat.plot.height);
   });
@@ -175,6 +187,62 @@ describe('layout/computeFrame', () => {
     expect(f.density).toBe('compact');
   });
 
+  it('fits compact chrome without shrinking text', () => {
+    const input = {
+      width: 240,
+      height: 160,
+      padding,
+      font: lightTheme.font,
+      title: { text: 'Revenue' },
+    };
+    const frame = computeFrame(input);
+    expect(frame.density).toBe('compact');
+    expect(frame.titleRect?.height).toBe(Math.round(lightTheme.font.size.title * 1.35));
+    expect(frame.plot.y - (frame.titleRect!.y + frame.titleRect!.height)).toBe(8);
+  });
+
+  it('bounds a crowded horizontal legend and accounts for every omitted entry', () => {
+    const items = Array.from({ length: 40 }, (_, i) => ({
+      label: `Region ${i}`,
+      color: '#000',
+    }));
+    const frame = computeFrame({
+      width: 380,
+      height: 260,
+      padding,
+      font: lightTheme.font,
+      legend: { position: 'bottom', items },
+      xAxis: { show: true, labels: ['Jan', 'Feb', 'Mar'] },
+      yAxis: { show: true, labels: ['0', '100'] },
+    });
+    expect(frame.legendRect).toBeDefined();
+    expect(frame.dropped).not.toContain('legend');
+    expect(frame.legendOverflow).toBeGreaterThan(0);
+    expect(frame.legendItems!.length + frame.legendOverflow).toBe(items.length);
+    expect(frame.legendOverflowRect!.width).toBeGreaterThan(0);
+    expect(frame.plot.height).toBeGreaterThan(100);
+    const chip = frame.legendOverflowRect!;
+    expect(chip.x + chip.width).toBeLessThanOrEqual(frame.width - padding.right);
+    for (const item of frame.legendItems!) {
+      expect(item.x + item.width).toBeLessThanOrEqual(frame.width - padding.right);
+    }
+  });
+
+  it('caps both value-axis gutters rather than collapsing a dual-axis plot', () => {
+    const labels = ['An unusually long formatted currency value that should be shortened'];
+    const frame = computeFrame({
+      width: 380,
+      height: 260,
+      padding,
+      font: lightTheme.font,
+      yAxis: { show: true, labels },
+      y2Axis: { show: true, labels },
+    });
+    expect(frame.plot.width).toBeGreaterThan(100);
+    expect(frame.y2LabelMaxWidth).toBeGreaterThan(0);
+    expect(frame.y2LabelMaxWidth).toBeLessThan(380 * 0.35);
+  });
+
   it('drops subtitle before lower-priority chrome when that restores viability', () => {
     const f = computeFrame({
       width: 120,
@@ -217,7 +285,10 @@ describe('layout/computeFrame', () => {
       title: { text: 'T' },
       legend: {
         position: 'bottom',
-        items: Array.from({ length: 10 }, (_, i) => ({ label: `Very long series ${i}`, color: '#000' })),
+        items: Array.from({ length: 10 }, (_, i) => ({
+          label: `Very long series ${i}`,
+          color: '#000',
+        })),
       },
       xAxis: { show: true, labels: ['A', 'B', 'C'] },
       yAxis: { show: true, labels: ['0', '10000'] },

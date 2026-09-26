@@ -16,10 +16,9 @@ import { drawTitleBlock } from '../chrome';
 import { makeDualSlider, mountSlicerShell } from '../../render/controls';
 import { extent, toNumber } from '../../util/data';
 import { formatValue } from '../../format';
-import { paintCanvasText } from '../../render/overlayText';
 import { fontString } from '../../render/text';
 import { roundedRect } from '../../shape';
-import { currentValue, emptyNotice, publish, slicerLabel, slicerSource } from './common';
+import { currentValue, emptyNotice, publish, slicerLabel, slicerSource, observeSlicer, paintSlicerText } from './common';
 
 export function drawRange(
   surface: Surface,
@@ -28,6 +27,7 @@ export function drawRange(
   size: Size,
   context?: RenderContext,
 ): void {
+  surface.evidence?.begin('control');
   const s = spec as RangeSlicerSpec;
   if (surface.headless) {
     drawRangeCanvas(surface, s, tokens, size, context);
@@ -43,6 +43,7 @@ export function drawRange(
   const max = s.max ?? dataExtent?.[1] ?? 1;
   if (!(max > min)) {
     emptyNotice(shell.body, `No numeric range for "${s.field}".`, tokens.color.textMuted);
+    observeSlicer(surface, shell.host, () => [], tokens, size, s.title);
     return;
   }
 
@@ -80,6 +81,7 @@ export function drawRange(
 
   const active = (current?.kind === 'range') && (low > min || high < max);
   shell.setClear(active ? clear : null);
+  observeSlicer(surface, shell.host, () => [slider.el], tokens, size, s.title);
 }
 
 function drawRangeCanvas(
@@ -89,14 +91,13 @@ function drawRangeCanvas(
   size: Size,
   context?: RenderContext,
 ): void {
-  const ctx = surface.marks.ctx;
   const rect = drawTitleBlock(surface, tokens, size, s.title ?? slicerLabel(s));
   const dataExtent = extent(slicerSource(s, context), s.field);
   const min = s.min ?? dataExtent?.[0] ?? 0;
   const max = s.max ?? dataExtent?.[1] ?? 1;
   const font = fontString(tokens.font.size.small, tokens.font.family, tokens.font.weight.medium);
   if (!(max > min)) {
-    paintCanvasText(ctx, {
+    paintSlicerText(surface, {
       x: rect.x,
       y: rect.y,
       text: `No numeric range for "${s.field}".`,
@@ -114,11 +115,11 @@ function drawRangeCanvas(
   const low = Number.isNaN(rawLow) ? min : Math.max(min, Math.min(max, rawLow));
   const high = Number.isNaN(rawHigh) ? max : Math.max(low, Math.min(max, rawHigh));
   const fmt = (v: number): string => formatValue(v, s.format);
-  paintSliderSnapshot(ctx, tokens, rect, min, max, low, high, fmt);
+  paintSliderSnapshot(surface, tokens, rect, min, max, low, high, fmt);
 }
 
 function paintSliderSnapshot(
-  ctx: CanvasRenderingContext2D,
+  surface: Surface,
   tokens: ThemeTokens,
   rect: { x: number; y: number; width: number; height: number },
   min: number,
@@ -127,6 +128,7 @@ function paintSliderSnapshot(
   high: number,
   format: (v: number) => string,
 ): void {
+  const ctx = surface.marks.ctx;
   const span = Math.max(1e-9, max - min);
   const trackX = rect.x + 8;
   const trackW = Math.max(0, rect.width - 16);
@@ -134,8 +136,9 @@ function paintSliderSnapshot(
   const lowX = trackX + ((low - min) / span) * trackW;
   const highX = trackX + ((high - min) / span) * trackW;
   const font = fontString(tokens.font.size.small, tokens.font.family, tokens.font.weight.medium);
+  surface.evidence?.mark('control', trackX - 8, rect.y, trackW + 16, midY + 8 - rect.y, tokens.color.accent);
 
-  paintCanvasText(ctx, {
+  paintSlicerText(surface, {
     x: rect.x,
     y: rect.y,
     text: format(low),
@@ -144,7 +147,7 @@ function paintSliderSnapshot(
     size: tokens.font.size.small,
     baseline: 'top',
   });
-  paintCanvasText(ctx, {
+  paintSlicerText(surface, {
     x: rect.x + rect.width,
     y: rect.y,
     text: format(high),

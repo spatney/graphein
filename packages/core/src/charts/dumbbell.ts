@@ -40,16 +40,6 @@ function clamp(value: number, min: number, max: number): number {
   return Math.max(min, Math.min(max, value));
 }
 
-function limitedLegend(entries: LegendEntry[], width: number, tokens: ThemeTokens): LegendEntry[] {
-  const maxItems = Math.max(2, Math.floor(width / 90));
-  if (entries.length <= maxItems) return entries;
-  const shown = Math.max(1, maxItems - 1);
-  return [
-    ...entries.slice(0, shown),
-    { label: `+${entries.length - shown} more`, color: tokens.color.textMuted, symbol: 'circle' },
-  ];
-}
-
 function drawConnector(ctx: CanvasRenderingContext2D, pen: RoughPen | null, x1: number, x2: number, y: number, width: number, tokens: ThemeTokens): void {
   if (pen) {
     pen.polyline(
@@ -113,6 +103,8 @@ export function drawDumbbell(
   size: Size,
   context?: RenderContext,
 ): InteractionModel | void {
+  surface.evidence?.begin('rows');
+  surface.evidence?.data(0);
   const dumbbell = spec as DumbbellSpec;
   const model = buildDumbbellModel(dumbbell, tokens, size);
   const ctx = surface.marks.ctx;
@@ -120,8 +112,13 @@ export function drawDumbbell(
   const categoryField = dumbbell.encoding.category.field;
 
   let content = drawTitleBlock(surface, tokens, size, dumbbell.title);
-  const legendEntries: LegendEntry[] = model.groups.map((group) => ({ label: group.label, color: group.color, symbol: 'circle' }));
-  content = drawCategoricalLegend(surface, tokens, content, limitedLegend(legendEntries, content.width, tokens), 'top');
+  const activeGroups = new Set(model.rows.flatMap((row) => row.dots.map((dot) => dot.groupKey)));
+  const legendEntries: LegendEntry[] = model.groups.filter((group) => activeGroups.has(group.key))
+    .map((group) => ({ label: group.label, color: group.color, symbol: 'circle' }));
+  if (dumbbell.legend !== false && !(typeof dumbbell.legend === 'object' && dumbbell.legend.show === false)) {
+    const position = typeof dumbbell.legend === 'object' ? dumbbell.legend.position ?? 'top' : 'top';
+    content = drawCategoricalLegend(surface, tokens, content, legendEntries, position);
+  }
 
   if (model.rows.length === 0 || model.groups.length === 0 || content.width <= 0 || content.height <= 0) {
     addOverlayText(surface, tokens, {
@@ -171,7 +168,10 @@ export function drawDumbbell(
     const textW = measureText(text, tickFont).width;
     const budget = Math.min(86, Math.max(0, plot.x + plot.width - plot.x));
     const left = clamp(x - budget / 2, 0, size.width - budget);
-    if (budget < 12 || textW > budget || left < tickRight + 4) continue;
+    if (budget < 12 || textW > budget || left < tickRight + 4) {
+      surface.labels?.omit({ role: 'axis-label', reason: 'collision', required: false, example: text, path: '/format' });
+      continue;
+    }
     addOverlayText(surface, tokens, {
       left,
       top: plot.y + plot.height + 6,
@@ -213,9 +213,15 @@ export function drawDumbbell(
     if (pixelDots.length === 0) continue;
     pixelRows.push({ ...row, y: cy, pixelDots });
 
-    ctx.globalAlpha = rowAlpha(emphasis, { [categoryField]: row.catRawValue });
+    const alpha = rowAlpha(emphasis, { [categoryField]: row.catRawValue });
+    ctx.globalAlpha = alpha;
     drawConnector(ctx, pen, pixelDots[0].x, pixelDots[pixelDots.length - 1].x, cy, connectorW, tokens);
-    for (const dot of pixelDots) drawDot(ctx, pen, dot.x, cy, dotR, dot.color, tokens);
+    for (const dot of pixelDots) {
+      drawDot(ctx, pen, dot.x, cy, dotR, dot.color, tokens);
+      surface.evidence?.mark('point', dot.x - dotR, cy - dotR, dotR * 2, dotR * 2, dot.color, alpha, undefined, 1, undefined, alpha < 1);
+    }
+    if (pixelDots.length > 1) surface.evidence?.mark('comparison', pixelDots[0].x, cy - connectorW / 2,
+      pixelDots[pixelDots.length - 1].x - pixelDots[0].x, connectorW, undefined, alpha);
     ctx.globalAlpha = 1;
 
     const rowIndex = pixelRows.length - 1;
@@ -233,7 +239,11 @@ export function drawDumbbell(
           transform: 'translateY(-50%)',
           maxWidth: labelWidth,
         });
+      } else {
+        surface.labels?.omit({ role: 'axis-label', reason: 'unreadable', required: true, example: row.catLabel, path: '/encoding/category' });
       }
+    } else {
+      surface.labels?.omit({ role: 'axis-label', reason: 'collision', required: true, example: row.catLabel, path: '/encoding/category' });
     }
 
     if (dumbbell.labels) {
@@ -247,7 +257,10 @@ export function drawDumbbell(
         const rightSpace = Math.max(0, size.width - dot.x - labelGap);
         const atLeft = preferLeft ? leftSpace >= 14 || leftSpace >= rightSpace : rightSpace < 14 && leftSpace > rightSpace;
         const budget = Math.min(64, atLeft ? leftSpace : rightSpace);
-        if (budget < 12 || (textW > budget && budget < textW * 0.45)) continue;
+        if (budget < 12 || (textW > budget && budget < textW * 0.45)) {
+          surface.labels?.omit({ role: 'data-label', reason: 'unreadable', required: false, example: text, path: '/labels' });
+          continue;
+        }
         addOverlayText(surface, tokens, {
           left: atLeft ? dot.x - labelGap : dot.x + labelGap,
           top: cy,
@@ -263,6 +276,7 @@ export function drawDumbbell(
     }
   }
 
+  surface.evidence?.data(pixelRows.reduce((n, row) => n + row.pixelDots.length, 0));
   const nearestDot = (px: number, py: number): { row: PixelRow; dot: PixelDot; dist2: number } | null => {
     let best: { row: PixelRow; dot: PixelDot; dist2: number } | null = null;
     for (const row of pixelRows) {

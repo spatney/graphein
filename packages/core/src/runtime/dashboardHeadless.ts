@@ -9,9 +9,10 @@
 
 import type { DashboardSpec, DashboardView } from '../spec/dashboard';
 import type { ChartSpec } from '../spec/types';
-import { buildRenderReport, type RenderDiagnostic, type RenderReport } from './report';
+import { aggregateDashboardReports, type RenderDiagnostic, type RenderReport, type DashboardRenderReport } from './report';
 import type { HeadlessTarget } from './headless';
-import { resolveTheme } from '../theme';
+import { resolveTheme, type ThemeInput, type ThemeTokens } from '../theme';
+import { contrastRatio, parseColor, readableTextColor, rgbaToCss } from '../color';
 import { fitLabel, labelBox, LabelLedger, recordLabel, type LabelRole } from '../render/labelLedger';
 import { paintCanvasText } from '../render/overlayText';
 import { fontString } from '../render/text';
@@ -24,6 +25,7 @@ import {
 } from './dashboard';
 import { wireViews } from './wire';
 import { renderToContext } from './headless';
+import { createSelectionStore } from '../interaction/store';
 
 const HEADER_H = 44;
 const SECTION_TITLE_H = 26;
@@ -36,8 +38,47 @@ const DEFAULT_BREAKPOINTS: { maxWidth: number; cols: number }[] = [
   { maxWidth: 960, cols: 6 },
 ];
 
-function clamp(v: number, lo: number, hi: number): number {
-  return Math.max(lo, Math.min(hi, v));
+function opaqueBackground(color: string, behind?: string): string | undefined {
+  const foreground = parseColor(color);
+  if (!foreground || ![foreground.r, foreground.g, foreground.b, foreground.a].every(Number.isFinite)) return undefined;
+  if (foreground.a === 1) return rgbaToCss(foreground);
+  const background = behind ? parseColor(behind) : null;
+  if (!background || background.a !== 1 ||
+    ![background.r, background.g, background.b].every(Number.isFinite)) return undefined;
+  const alpha = foreground.a;
+  return rgbaToCss({
+    r: foreground.r * alpha + background.r * (1 - alpha),
+    g: foreground.g * alpha + background.g * (1 - alpha),
+    b: foreground.b * alpha + background.b * (1 - alpha),
+    a: 1,
+  });
+}
+
+function explicitTextColor(theme: ThemeInput | undefined, key: 'text' | 'textMuted'): boolean {
+  if (typeof theme === 'string') return theme !== 'light' && theme !== 'dark';
+  if (!theme) return false;
+  return typeof theme.color?.[key] === 'string' ||
+    (theme.base !== undefined && theme.base !== 'light' && theme.base !== 'dark');
+}
+
+function chromeTextColor(
+  tokens: ThemeTokens, theme: ThemeInput | undefined, key: 'text' | 'textMuted',
+  background: string, viewTheme?: ThemeInput,
+): string {
+  if (explicitTextColor(viewTheme, key)) return resolveTheme(viewTheme).color[key];
+  const preferred = tokens.color[key];
+  if (explicitTextColor(theme, key)) return preferred;
+  const backdrop = parseColor(background);
+  const foreground = parseColor(preferred);
+  if (!backdrop || backdrop.a !== 1 || !foreground) return preferred;
+  const visible = parseColor(opaqueBackground(preferred, background) ?? preferred)!;
+  return contrastRatio(visible, backdrop) >= 4.5 ? preferred : rgbaToCss(readableTextColor(backdrop));
+}
+
+interface GridSlot { x: number; y: number; w: number; h: number }
+
+function overlapsSlot(a: GridSlot, b: GridSlot): boolean {
+  return a.x < b.x + b.w && b.x < a.x + a.w && a.y < b.y + b.h && b.y < a.y + a.h;
 }
 
 function text(
@@ -50,12 +91,15 @@ function text(
     width?: number;
     color: string;
     size: number;
+    family: string;
     weight?: number | string;
     role: LabelRole;
     align?: 'left' | 'center' | 'right';
+    background?: string;
+    path?: string;
   },
 ): void {
-  const font = fontString(opts.size, resolveTheme(undefined).font.family, opts.weight ?? 400);
+  const font = fontString(opts.size, opts.family, opts.weight ?? 400);
   const fitted = fitLabel(opts.text, opts.width, font);
   const overlay = {
     left: opts.x,
@@ -86,19 +130,15 @@ function text(
     angle: box.angle,
     size: opts.size,
     budget: opts.width,
+    color: opts.color,
+    opacity: 1,
+    background: opts.background,
+    path: opts.path,
   });
 }
 
-function childDiagnostic(view: DashboardView, diagnostic: RenderDiagnostic): RenderDiagnostic {
-  return {
-    ...diagnostic,
-    message: `View "${view.id}": ${diagnostic.message}`,
-    details: { ...(diagnostic.details ?? {}), viewId: view.id, viewType: view.spec.type },
-  };
-}
-
 /** Compose a dashboard spec onto a single canvas context. */
-export function renderDashboardToContext(target: HeadlessTarget, spec: DashboardSpec): RenderReport {
+export function renderDashboardToContext(target: HeadlessTarget, spec: DashboardSpec): DashboardRenderReport {
   const ctx = target.marks;
   const tokens = resolveTheme(spec.theme);
   const layout = resolveDashboardLayout(spec.layout);
@@ -109,6 +149,16 @@ export function renderDashboardToContext(target: HeadlessTarget, spec: Dashboard
   const innerW = Math.max(1, pageW - pad * 2);
   const ledger = new LabelLedger();
   const diagnostics: RenderDiagnostic[] = [];
+  const reports: NonNullable<RenderReport['views']> = [];
+  const viewIndices = new Map(spec.views.map((view, i) => [view.id, i]));
+  const pageBackground = spec.background ?? tokens.color.background;
+  const pageBackdrop = opaqueBackground(pageBackground) ?? pageBackground;
+  const textColor = (key: 'text' | 'textMuted', background = pageBackdrop, viewTheme?: ThemeInput) =>
+    chromeTextColor(tokens, spec.theme, key, background, viewTheme);
+  const store = target.store ?? createSelectionStore();
+  for (const param of [...(spec.params ?? []), ...spec.views.flatMap((view) => view.spec.params ?? [])]) {
+    if (param.value !== undefined && store.get(param.name) == null) store.set(param.name, param.value ?? null);
+  }
   const breakpoints = (layout.breakpoints ?? DEFAULT_BREAKPOINTS).slice().sort((a, b) => a.maxWidth - b.maxWidth);
   const effectiveCols = (width: number, cols: number): number => {
     for (const bp of breakpoints) {
@@ -125,6 +175,10 @@ export function renderDashboardToContext(target: HeadlessTarget, spec: Dashboard
   const titleText = typeof spec.title === 'string' ? spec.title : spec.title?.text;
   let cursorY = pad;
   if (titleText || spec.subtitle) {
+    const subtitleOffset = titleText ? 2 + Math.ceil(tokens.font.size.title * 1.2) + 2 : 2;
+    const headerHeight = Math.max(HEADER_H, spec.subtitle
+      ? subtitleOffset + Math.ceil(tokens.font.size.small * 1.2) + 4
+      : 2 + Math.ceil(tokens.font.size.title * 1.2) + 4);
     ctx.save();
     ctx.fillStyle = tokens.color.accent;
     ctx.fillRect(pageX + pad, cursorY + 2, ACCENT_W, 30);
@@ -134,34 +188,39 @@ export function renderDashboardToContext(target: HeadlessTarget, spec: Dashboard
         x: pageX + pad + 14,
         y: cursorY + 2,
         width: Math.max(1, innerW - 14),
-        color: tokens.color.text,
+        color: textColor('text'),
         size: tokens.font.size.title,
+        family: tokens.font.family,
         weight: tokens.font.weight.bold,
         role: 'title',
+        path: '/title',
+        background: pageBackdrop,
       });
     }
     if (spec.subtitle) {
       text(target, ledger, {
         text: spec.subtitle,
         x: pageX + pad + 14,
-        y: cursorY + 24,
+        y: cursorY + subtitleOffset,
         width: Math.max(1, innerW - 14),
-        color: tokens.color.textMuted,
+        color: textColor('textMuted'),
         size: tokens.font.size.small,
+        family: tokens.font.family,
         weight: tokens.font.weight.normal,
         role: 'subtitle',
+        path: '/subtitle',
+        background: pageBackdrop,
       });
     }
     ctx.restore();
-    cursorY += HEADER_H;
+    cursorY += headerHeight;
   }
 
   const wired = wireViews(spec.views as DashboardView[], spec.interactions ?? 'auto') as WiredView[];
   const sections = resolveDashboardSections(wired, layout);
-
-  let markCount = 0;
-  let allOk = true;
-  let views = 0;
+  const clippedViews: RenderDiagnostic[] = [];
+  let naturalRight = target.width;
+  let naturalBottom = cursorY;
 
   for (const section of sections) {
     if (section.collapsed) continue;
@@ -171,63 +230,60 @@ export function renderDashboardToContext(target: HeadlessTarget, spec: Dashboard
         x: pageX + pad,
         y: cursorY,
         width: innerW,
-        color: tokens.color.text,
+        color: textColor('text'),
         size: tokens.font.size.base,
+        family: tokens.font.family,
         weight: tokens.font.weight.bold,
         role: 'title',
+        background: pageBackdrop,
       });
-      cursorY += SECTION_TITLE_H;
+      cursorY += Math.max(SECTION_TITLE_H, Math.ceil(tokens.font.size.base * 1.2) + 10);
     }
     if (section.section?.subtitle) {
       text(target, ledger, {
         text: section.section.subtitle,
         x: pageX + pad,
-        y: cursorY - 8,
+        y: cursorY - (section.section.title ? 8 : 0),
         width: innerW,
-        color: tokens.color.textMuted,
+        color: textColor('textMuted'),
         size: tokens.font.size.small,
+        family: tokens.font.family,
         weight: tokens.font.weight.normal,
         role: 'subtitle',
+        background: pageBackdrop,
       });
-      cursorY += SECTION_SUBTITLE_H;
+      cursorY += Math.max(SECTION_SUBTITLE_H, Math.ceil(tokens.font.size.small * 1.2) + 4);
     }
     const baseCols = Math.max(1, section.cols);
     const cols = effectiveCols(innerW, baseCols);
     const colW = (innerW - gap * (cols - 1)) / cols;
-    const cells = placeViews(section.views, baseCols, layout.preset);
-    // The browser relies on CSS grid auto-flow for `auto`; here we pack cells
-    // left-to-right, wrapping at `cols`, so unplaced views don't stack at origin.
-    const flow = { x: 1, y: 1, rowH: 0 };
+    const cells = placeViews(section.views, baseCols, layout.preset, { columns: cols, width: innerW });
+    const painted: GridSlot[] = [];
     let maxBottom = cursorY;
     for (const cell of cells) {
-      const scaledW = clamp(Math.round((cell.w * cols) / baseCols), 1, cols);
-      const fullWidth = cols === baseCols;
-      let gx = fullWidth ? cell.x : undefined;
-      let gy = fullWidth ? cell.y : undefined;
-      if (gx == null || gy == null) {
-        if (flow.x + scaledW - 1 > cols) {
-          flow.x = 1;
-          flow.y += Math.max(1, flow.rowH);
-          flow.rowH = 0;
-        }
-        gx = flow.x;
-        gy = flow.y;
-        flow.x += scaledW;
-        flow.rowH = Math.max(flow.rowH, cell.h);
-      }
-      const cx = pageX + pad + (gx - 1) * (colW + gap);
-      const cy = cursorY + (gy - 1) * (section.rowHeight + gap);
-      const cw = scaledW * colW + (scaledW - 1) * gap;
+      if (cell.hidden) continue;
+      const slot = { x: cell.x!, y: cell.y!, w: cell.w, h: cell.h };
+      const overlapsPaintedCard = painted.some((other) => overlapsSlot(slot, other));
+      painted.push(slot);
+      const cx = pageX + pad + (slot.x - 1) * (colW + gap);
+      const cy = cursorY + (slot.y - 1) * (section.rowHeight + gap);
+      const cw = cell.w * colW + (cell.w - 1) * gap;
       const ch = cell.h * section.rowHeight + (cell.h - 1) * gap;
+      naturalRight = Math.max(naturalRight, cx + cw + pad);
+      naturalBottom = Math.max(naturalBottom, cy + ch);
       const framed = cell.view.frame ?? true;
       const hasHeader = !!(cell.view.title || cell.view.subtitle);
       const inset = cell.view.padding === 'none' ? 0 : tokens.spacing.sm;
+      const cardTitleHeight = Math.max(CARD_HEADER_TITLE_H, Math.ceil(tokens.font.size.base * 1.2) + 4);
+      const cardSubtitleHeight = Math.max(CARD_HEADER_SUBTITLE_H, Math.ceil(tokens.font.size.small * 1.2) + 4);
       const headerH = hasHeader
         ? tokens.spacing.sm +
-          (cell.view.title ? CARD_HEADER_TITLE_H : 0) +
-          (cell.view.subtitle ? CARD_HEADER_SUBTITLE_H : 0) +
+          (cell.view.title ? cardTitleHeight : 0) +
+          (cell.view.subtitle ? cardSubtitleHeight : 0) +
           tokens.spacing.xs
         : 0;
+      const cardBackground = cell.view.background ?? (framed ? tokens.color.surface : pageBackground);
+      const cardBackdrop = opaqueBackground(cardBackground, overlapsPaintedCard ? undefined : pageBackdrop) ?? cardBackground;
       ctx.save();
       if (cell.view.background || framed) {
         ctx.fillStyle = cell.view.background ?? tokens.color.surface;
@@ -248,22 +304,28 @@ export function renderDashboardToContext(target: HeadlessTarget, spec: Dashboard
           x: cx + tokens.spacing.md,
           y: cy + tokens.spacing.sm,
           width: Math.max(1, cw - tokens.spacing.md * 2),
-          color: tokens.color.text,
+          color: textColor('text', cardBackdrop, cell.view.spec.theme),
           size: tokens.font.size.base,
+          family: tokens.font.family,
           weight: tokens.font.weight.medium,
           role: 'title',
+          path: `/views/${viewIndices.get(cell.view.id)}/title`,
+          background: cardBackdrop,
         });
       }
       if (cell.view.subtitle) {
         text(target, ledger, {
           text: cell.view.subtitle,
           x: cx + tokens.spacing.md,
-          y: cy + tokens.spacing.sm + (cell.view.title ? CARD_HEADER_TITLE_H : 0),
+          y: cy + tokens.spacing.sm + (cell.view.title ? cardTitleHeight : 0),
           width: Math.max(1, cw - tokens.spacing.md * 2),
-          color: tokens.color.textMuted,
+          color: textColor('textMuted', cardBackdrop, cell.view.spec.theme),
           size: tokens.font.size.small,
+          family: tokens.font.family,
           weight: tokens.font.weight.normal,
           role: 'subtitle',
+          path: `/views/${viewIndices.get(cell.view.id)}/subtitle`,
+          background: cardBackdrop,
         });
       }
       ctx.restore();
@@ -285,52 +347,61 @@ export function renderDashboardToContext(target: HeadlessTarget, spec: Dashboard
             severity: 'error',
             message: `View "${cell.view.id}" collapsed to ${Math.round(contentW)}×${Math.round(contentH)}px.`,
             details: { viewId: cell.view.id, viewType: cell.view.spec.type },
+            viewId: cell.view.id,
+            path: `/views/${viewIndices.get(cell.view.id)}`,
           });
-          allOk = false;
         } else {
-          const r = renderToContext({ marks: ctx, interaction: target.interaction, width: contentW, height: contentH }, viewSpec);
-          markCount += r.markCount;
-          diagnostics.push(...r.diagnostics.map((d) => childDiagnostic(cell.view, d)));
-          if (!r.ok) allOk = false;
+          const pageClip = target.clip ?? { x: 0, y: 0, width: target.width, height: target.height };
+          const left = Math.max(contentX, pageClip.x);
+          const top = Math.max(contentY, pageClip.y);
+          const right = Math.min(contentX + contentW, pageClip.x + pageClip.width);
+          const bottom = Math.min(contentY + contentH, pageClip.y + pageClip.height);
+          const clip = { x: left - contentX, y: top - contentY, width: Math.max(0, right - left), height: Math.max(0, bottom - top) };
+          const visibleCardWidth = Math.max(0, Math.min(cx + cw, pageClip.x + pageClip.width) - Math.max(cx, pageClip.x));
+          const visibleCardHeight = Math.max(0, Math.min(cy + ch, pageClip.y + pageClip.height) - Math.max(cy, pageClip.y));
+          const r = renderToContext({ marks: ctx, interaction: target.interaction, width: contentW, height: contentH,
+            clip, store, frame: framed }, viewSpec);
+          reports.push({ id: cell.view.id, index: viewIndices.get(cell.view.id)!, report: r });
+          if (visibleCardWidth + 1e-6 < cw || visibleCardHeight + 1e-6 < ch) clippedViews.push({
+            code: 'view-clipped', severity: 'warning', viewId: cell.view.id,
+            path: `/views/${viewIndices.get(cell.view.id)}`,
+            message: `View "${cell.view.id}" is clipped by the ${Math.round(pageClip.width)}×${Math.round(pageClip.height)}px static viewport; unlike the browser, this output cannot scroll.`,
+            details: {
+              viewId: cell.view.id, visibleWidth: clip.width, visibleHeight: clip.height,
+              visibleCardWidth, visibleCardHeight,
+              viewBounds: { x: cx, y: cy, width: cw, height: ch },
+              contentBounds: { x: contentX, y: contentY, width: contentW, height: contentH },
+              viewport: { ...pageClip },
+            },
+            action: { kind: 'presentation', safety: 'default-only', paths: ['/dimensions'] },
+          });
         }
-        views++;
       } catch (error) {
         diagnostics.push({
           code: 'view-render-error',
           severity: 'error',
           message: `View "${cell.view.id}" failed to render: ${(error as Error)?.message ?? String(error)}`,
           details: { viewId: cell.view.id, viewType: cell.view.spec.type },
+          viewId: cell.view.id,
+          path: `/views/${viewIndices.get(cell.view.id)}`,
         });
-        allOk = false;
       }
       ctx.restore();
       maxBottom = Math.max(maxBottom, cy + ch);
     }
+    naturalBottom = Math.max(naturalBottom, maxBottom);
     cursorY = maxBottom + gap;
   }
 
-  const chromeReport = buildRenderReport({
-    type: 'kpi',
-    spec: { type: 'kpi', value: 1, theme: spec.theme, background: spec.background ?? tokens.color.background },
-    data: [{ value: 1 }],
-    tokens,
-    size: { width: target.width, height: target.height },
-    labels: ledger.records,
-  });
-  diagnostics.push(...chromeReport.diagnostics.map((d) => ({ ...d, message: `Dashboard chrome: ${d.message}` })));
-  diagnostics.sort((a, b) => {
-    const rank = { error: 0, warning: 1, info: 2 } as const;
-    return rank[a.severity] - rank[b.severity];
+  const neededSize = { width: Math.ceil(naturalRight), height: Math.ceil(naturalBottom + pad) };
+  for (const finding of clippedViews) diagnostics.push({
+    ...finding,
+    message: `${finding.message} The resolved layout needs ${neededSize.width}×${neededSize.height}px at the current layout width.`,
+    details: { ...finding.details, neededSize },
   });
 
-  return {
-    type: 'dashboard' as RenderReport['type'],
-    size: { width: target.width, height: target.height },
-    markCount,
-    seriesCount: views,
-    colorCount: 1,
-    ok: allOk && !diagnostics.some((d) => d.severity === 'error' || d.severity === 'warning'),
-    diagnostics,
-    summary: `Dashboard of ${views} view${views === 1 ? '' : 's'}.`,
-  };
+  return aggregateDashboardReports({
+    spec, size: { width: target.width, height: target.height }, views: reports,
+    labels: ledger.records, suppressedLabels: ledger.suppressed, diagnostics,
+  });
 }

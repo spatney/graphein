@@ -26,4 +26,32 @@ describe('numeric ticks', () => {
     expect(niceDomain(3, 3, 5)).toEqual([3, 3]);
     expect(ticks(Number.NaN, 1, 5)).toEqual([]);
   });
+
+  it('retains distinct nonzero ticks at tiny magnitudes', () => {
+    const values = ticks(1e-20, 5e-20, 4);
+    expect(values).toHaveLength(5);
+    expect(values[0]).toBe(1e-20);
+    expect(values[4]).toBe(5e-20);
+    expect(new Set(values).size).toBe(values.length);
+  });
+
+  it('terminates when the absolute step index exceeds safe integers', () => {
+    const values = ticks(1e16, 1e16 + 2, 6);
+    expect(values.length).toBeGreaterThanOrEqual(2);
+    expect(values.length).toBeLessThan(12);
+    expect(new Set(values).size).toBe(values.length);
+    expect(values.every(Number.isFinite)).toBe(true);
+  });
+
+  it('keeps opposite finite extremes and subnormal ranges finite', () => {
+    for (const [start, stop] of [
+      [-1e308, 1e308],
+      [Number.MIN_VALUE, Number.MIN_VALUE * 4],
+    ]) {
+      const values = ticks(start, stop, 5);
+      expect(values.length).toBeGreaterThanOrEqual(2);
+      expect(values.every(Number.isFinite)).toBe(true);
+      expect(new Set(values).size).toBe(values.length);
+    }
+  });
 });

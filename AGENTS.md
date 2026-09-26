@@ -47,13 +47,38 @@ if (!valid) fix(errors);    // rendering is skipped while errors remain
 if (!report?.ok) adjust(report.diagnostics);
 ```
 
+Rendering stays **single-pass by default**. Opt in with `quality: true` (an option
+to `draft`, **not** a spec field) to try eligible presentation defaults within
+**three total whole-visual render attempts**, including the initial render and any
+rollback. It never changes data, aggregation, encodings, scales, explicit palettes,
+or other caller settings. Structural/data repair remains the separate `repair` /
+`repairLevel` policy above; use `repair: false` for no authoring repairs.
+
+Read the returned `spec` and `report` as a pair: they describe the selected final
+frame. `quality` contains `renderPasses`, `selectedPass`, `iterations`, retained
+`applied` actions, `rejected` actions with reasons, and `stopReason`. A candidate
+that loses measured content, weakens coverage, adds problems, or makes no measured
+progress is restored within that same budget. Warnings are never hidden. Without a
+target, `quality.evaluated` is false and `stopReason` is `'no-target'`. Browser
+charts return `instance`; dashboards return `dashboardInstance`; destroy whichever
+you mount. Node `renderChart(spec, { quality: true })` and MCP
+`render_chart` / `critique_chart` reuse this controller and expose the same history.
+
 The steps, when you want them individually:
 
 1. **Shape data as a tidy table** — one row per observation, one column per variable.
    Don't pre-pivot; add a `series` channel to split groups.
-2. **Pick the type.** `listChartTypes()` returns every type with its purpose, required
+2. **Pick the type.** `listChartTypes()` returns every chart/slicer type with its purpose, required
    channels and a runnable example; `starterSpec(type)` gives you a minimal *valid*
    spec to fill in. From data alone, `recommendChart(rows)` ranks the types that fit.
+   Use `profileData(rows)` for missing/invalid counts, finite numeric/date evidence,
+   cardinality and ambiguity. `recommendChart(rows, { detailed:true, intent:'comparison',
+   targetSize:{width:640,height:400} })` additionally returns `profile`, `findings`,
+   and `status` (`ready`, `needs-decision`, `no-candidate`). A valid candidate can
+   still require a decision; never infer aggregation, date meaning, missing values,
+   or geometry from a score alone. `listChartTypes()[i].capabilities` describes
+   field roles, requirements, cardinality caveats and actual aggregation behavior.
+   Dashboards compose these visuals rather than appearing as a standalone catalog entry.
 3. **`validateSpec(spec)`** and fix every `error` (warnings are advisory). Validation
    is pure and dependency-free — always run it on generated specs. Errors with an
    unambiguous correction carry a `fix` (JSON Patch) and/or `suggestion`; call
@@ -153,14 +178,35 @@ spans, presets (`auto`, `kpi-first`, `sidebar`), and page chrome (`maxWidth`,
   callouts, sankey node names and treemap tiles exactly as they do for tick labels.
   Also new: `too-many-categories` and `truncated-baseline` (a bar axis cut above zero,
   which carries a `fix` to remove it).
+- **Count observations and drawn marks separately.** Legacy `report.markCount`
+  remains a bound-row count, not proof of visible drawing. Inspect
+  `report.evidence.marks`, `evidence.data`, `evidence.labels`, and
+  `evidence.coverage`; incomplete coverage is not a clean bill of health. Browser
+  and headless dashboards expose child reports in `report.views`, with `viewId`
+  and view-scoped diagnostic paths. A `fix` with `action.safety:'requires-review'`
+  is a decision for the caller, not permission for automatic repair.
+  Browser rows retained behind scrolling/windowing are `evidence.data.deferredRows`,
+  not discarded observations; complete mark coverage does not imply complete row accounting.
+- An explicit `palette:[]` is invalid and is never auto-replaced. An empty
+  `theme.color.palette` retains the existing sanitizer fallback but warns with
+  `empty-theme-palette` / `requiresDecision:true`; choose a palette explicitly.
 - Dates may be `Date` objects **or** ISO strings (`"2024-01"`); both coerce for
   `temporal` fields.
+- Default numeric formatting preserves tiny nonzero values and scientific exponent
+  digits. Explicit numeric formats apply to numeric strings; unformatted strings
+  (including leading-zero IDs) stay unchanged.
+- Line runs break at unrepresentable log coordinates; isolated drawable area
+  observations use point markers rather than disappearing.
+- `ThemeInput` accepts typed nested partial overrides. Shared compact chart chrome
+  tightens spacing without shrinking fonts.
 - `sankey` needs `source`/`target`/`value`; `choropleth` needs a top-level `geo`
   FeatureCollection plus `key`/`color` and a `featureId` naming the join property.
 - Everything is JSON-serializable — no functions in a spec (selections are data too).
-- `FieldDef.aggregate` is consumed by `kpi`/`matrix` only; cartesian charts plot rows
-  as-is, so **pre-aggregate** (one row per bar) or split with `series`/`matrix`. `pie`
-  and `funnel` are the exception — they **sum** their measure per slice/stage for you.
+- Cartesian channels plot rows as-is; `FieldDef.aggregate` is not a universal
+  preparation step. **Pre-aggregate explicitly** (one row per bar), split with
+  `series`, or use `matrix.values[].op`. `pie` honors `encoding.theta.aggregate`
+  (sum by default); `funnel` sums each stage. KPI/gauge/bullet ValueRefs aggregate
+  their values, defaulting to sum.
 - Table/matrix conditional-format icons are Unicode glyphs; `matrix.values[].showAs`
   computes row/column/total denominators from leaf cells without requiring totals.
 - `pie`/donut `labels` accepts a `PieLabels` object — `placement:'auto'` (default)
@@ -185,6 +231,12 @@ spans, presets (`auto`, `kpi-first`, `sidebar`), and page chrome (`maxWidth`,
   `bar`, or `scatter` to split it into a trellis grid of panels sharing identical scales
   (one shared y-domain, x categories, colors, legend). Don't pre-split the data or emit one
   chart per group — `facet:{field, columns?, sort?}` does it and stays comparable.
+  Compact panels keep captions/marks; omitted default axes or auto legends are
+  reported. Explicit columns and axes remain authoritative.
+- A `waterfall` never treats an unknown delta as zero. Missing/non-finite deltas or
+  cumulative overflow stop subsequent cumulative bars and the generated total,
+  while retaining input/stage slots and reporting unrepresented rows. Repeated
+  stage labels occupy separate slots.
 - **The chart can debug itself.** Add `debug:true` to **any** spec to swap the chart for a
   diagnostic view — a live preview beside the resolved spec (JSON), a data sample (with
   inferred column types), validation errors/warnings, the render report, and the summary.

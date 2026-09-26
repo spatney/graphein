@@ -1,5 +1,11 @@
 import { describe, it, expect } from 'vitest';
-import { resolveTheme, resolveThemeChecked, lightTheme, darkTheme } from './tokens';
+import {
+  resolveTheme,
+  resolveThemeChecked,
+  lightTheme,
+  darkTheme,
+  type ThemeInput,
+} from './tokens';
 
 describe('resolveTheme', () => {
   it('defaults to the light theme', () => {
@@ -22,6 +28,20 @@ describe('resolveTheme', () => {
     // untouched tokens preserved from the dark base
     expect(t.color.background).toBe(darkTheme.color.background);
     expect(t.font.family).toBe(darkTheme.font.family);
+  });
+
+  it('accepts typed nested overrides without requiring unrelated tokens', () => {
+    const input: ThemeInput = {
+      base: 'dark',
+      font: { size: { title: 20 } },
+      color: { accent: '#ff0000' },
+      spacing: { sm: 10 },
+    };
+    const tokens = resolveTheme(input);
+    expect(tokens.font.size.title).toBe(20);
+    expect(tokens.font.size.small).toBe(darkTheme.font.size.small);
+    expect(tokens.font.weight).toEqual(darkTheme.font.weight);
+    expect(tokens.spacing).toEqual({ ...darkTheme.spacing, sm: 10 });
   });
 
   it('does not mutate the base theme', () => {
@@ -51,8 +71,19 @@ describe('resolveTheme', () => {
     expect(res.tokens.color.accent).toBe('#ff0000');
     expect(res.tokens.color.palette).toEqual(['#00ff00', darkTheme.color.palette[1]]);
     expect(res.warnings.map((w) => w.path)).toEqual(['color.background', 'color.palette.1']);
-    expect(resolveTheme({ base: 'dark', color: { background: 'not-a-color' } }).color.background).toBe(
-      darkTheme.color.background,
-    );
+    expect(
+      resolveTheme({ base: 'dark', color: { background: 'not-a-color' } }).color.background,
+    ).toBe(darkTheme.color.background);
+  });
+
+  it('reports an empty palette and preserves a usable theme palette', () => {
+    const result = resolveThemeChecked({ base: 'dark', color: { palette: [] } });
+    expect(result.tokens.color.palette).toEqual(darkTheme.color.palette);
+    expect(result.warnings).toEqual([
+      {
+        path: 'color.palette',
+        message: 'Invalid color token at color.palette; using the base theme value.',
+      },
+    ]);
   });
 });

@@ -19,6 +19,7 @@ import { lineStrokeWidth, markerRadius, markerStroke } from '../render/metrics';
 import { fontString, measureText } from '../render/text';
 import type { RenderContext } from './index';
 import type { Emphasis } from '../interaction/types';
+import { recordRuns } from '../render/evidence';
 
 const HIT_RADIUS = 8;
 const LABEL_GAP = 3;
@@ -58,6 +59,7 @@ function drawLines(surface: Surface, model: SlopeModel, alphaOf: (series: SlopeS
   for (const series of model.series) {
     const points = series.points;
     if (points.length === 0) continue;
+    recordRuns(surface.evidence, points, series.color, alphaOf(series), model.plot, strokeW, false, undefined, alphaOf(series) < 1);
     ctx.globalAlpha = alphaOf(series);
     if (pen && points.length >= 2) {
       pen.polyline(points, { stroke: series.color, strokeWidth: strokeW });
@@ -73,6 +75,8 @@ function drawLines(surface: Surface, model: SlopeModel, alphaOf: (series: SlopeS
     }
 
     for (const p of points) {
+      surface.evidence?.mark('point', p.x - dotR, p.y - dotR, dotR * 2, dotR * 2,
+        series.color, alphaOf(series), model.plot, 1, undefined, alphaOf(series) < 1);
       if (pen) {
         pen.circle(p.x, p.y, dotR, { fill: series.color, stroke: series.color });
       } else {
@@ -111,9 +115,10 @@ function placeBlocks<T>(blocks: LabelBlock<T>[], minY: number, maxY: number): Pl
     return { ...block, top };
   });
 
-  const overflow = placed.length ? placed[placed.length - 1].top + placed[placed.length - 1].height - maxY : 0;
-  if (overflow > 0) {
-    for (const block of placed) block.top = Math.max(minY, block.top - overflow);
+  let bottom = maxY;
+  for (let i = placed.length - 1; i >= 0; i--) {
+    placed[i].top = Math.min(placed[i].top, bottom - placed[i].height);
+    bottom = placed[i].top - LABEL_GAP;
   }
   return placed;
 }
@@ -129,6 +134,8 @@ function drawEndLabels(surface: Surface, model: SlopeModel, alphaOf: (series: Sl
   const maxY = model.plot.y + model.plot.height;
   const leftLineH = labelSize * 1.2;
   const valueLineH = valueSize * 1.2;
+  const namedSeries = model.series.filter((series) => series.points.length > 0);
+  const showFirstValues = namedSeries.length * (leftLineH + valueLineH + 3 + LABEL_GAP) - LABEL_GAP <= maxY - minY;
   const leftBlocks: LabelBlock<SlopeSeries>[] = [];
   const rightBlocks: LabelBlock<SlopeSeries>[] = [];
 
@@ -136,17 +143,23 @@ function drawEndLabels(surface: Surface, model: SlopeModel, alphaOf: (series: Sl
     if (series.points.length === 0) continue;
     const first = series.points[0];
     const last = series.points[series.points.length - 1];
-    leftBlocks.push({ item: series, desired: first.y, height: leftLineH + valueLineH + 3 });
+    leftBlocks.push({ item: series, desired: first.y, height: showFirstValues ? leftLineH + valueLineH + 3 : leftLineH });
     if (last !== first) rightBlocks.push({ item: series, desired: last.y, height: valueLineH });
   }
 
-  for (const block of placeBlocks(leftBlocks, minY, maxY)) {
+  const placedLeft = placeBlocks(leftBlocks, minY, maxY);
+  surface.labels?.omit({ role: 'data-label', reason: 'space', required: true,
+    count: leftBlocks.length - placedLeft.length, path: '/labels' });
+  for (const block of placedLeft) {
     const series = block.item;
     const opacity = alphaOf(series) === 1 ? 1 : 0.5;
     const first = series.points[0];
     const left = Math.max(0, first.x - 8 - leftW);
     const budget = Math.max(0, first.x - 8 - left);
-    if (budget < 12) continue;
+    if (budget < 12) {
+      surface.labels?.omit({ role: 'data-label', reason: 'space', required: true, example: series.label, path: '/labels' });
+      continue;
+    }
 
     if (retainsHalf(series.label, tokens, labelSize, tokens.font.weight.bold, budget)) {
       addOverlayText(surface, tokens, {
@@ -154,16 +167,18 @@ function drawEndLabels(surface: Surface, model: SlopeModel, alphaOf: (series: Sl
         top: block.top,
         width: budget,
         text: series.label,
-        color: series.color,
+        color: tokens.color.text,
         size: labelSize,
         weight: tokens.font.weight.bold,
         align: 'right',
         opacity,
         maxWidth: budget,
       });
+    } else {
+      surface.labels?.omit({ role: 'data-label', reason: 'unreadable', required: true, example: series.label, path: '/labels' });
     }
     const firstValue = fmtValue(first.value, model.format);
-    if (retainsHalf(firstValue, tokens, valueSize, tokens.font.weight.normal, budget)) {
+    if (showFirstValues && retainsHalf(firstValue, tokens, valueSize, tokens.font.weight.normal, budget)) {
       addOverlayText(surface, tokens, {
         left,
         top: block.top + leftLineH + 3,
@@ -175,22 +190,30 @@ function drawEndLabels(surface: Surface, model: SlopeModel, alphaOf: (series: Sl
         opacity,
         maxWidth: budget,
       });
+    } else {
+      surface.labels?.omit({ role: 'data-label', reason: 'unreadable', required: false, example: firstValue, path: '/labels' });
     }
   }
 
-  for (const block of placeBlocks(rightBlocks, minY, maxY)) {
+  const placedRight = placeBlocks(rightBlocks, minY, maxY);
+  surface.labels?.omit({ role: 'data-label', reason: 'space', required: false,
+    count: model.series.length > 8 ? rightBlocks.length : rightBlocks.length - placedRight.length, path: '/labels' });
+  for (const block of placedRight) {
     if (model.series.length > 8) break;
     const series = block.item;
     const opacity = alphaOf(series) === 1 ? 1 : 0.5;
     const last = series.points[series.points.length - 1];
     const lastValue = fmtValue(last.value, model.format);
-    if (!retainsHalf(lastValue, tokens, valueSize, tokens.font.weight.medium, rightW)) continue;
+    if (!retainsHalf(lastValue, tokens, valueSize, tokens.font.weight.medium, rightW)) {
+      surface.labels?.omit({ role: 'data-label', reason: 'unreadable', required: false, example: lastValue, path: '/labels' });
+      continue;
+    }
     addOverlayText(surface, tokens, {
       left: last.x + 8,
       top: block.top,
       width: rightW,
       text: lastValue,
-      color: series.color,
+      color: tokens.color.textMuted,
       size: valueSize,
       weight: tokens.font.weight.medium,
       align: 'left',
@@ -221,8 +244,14 @@ export function drawSlope(
   size: Size,
   context?: RenderContext,
 ): InteractionModel | void {
+  surface.evidence?.begin('rows');
   const slope = spec as SlopeSpec;
   const model = buildSlopeModel(slope, tokens, size);
+  surface.evidence?.data(model.series.reduce((n, s) => n + s.points.filter((p) => Number.isFinite(p.x) && Number.isFinite(p.y)).length, 0));
+  if (slope.axes?.x?.show !== false && slope.axes?.x?.labels !== false && model.base.spec.axes?.x?.labels === false) {
+    surface.labels?.omit({ role: 'axis-label', reason: 'unreadable', required: true,
+      count: model.categories.length, axis: 'x', path: '/axes/x' });
+  }
   const emphasis: Emphasis | null = context?.emphasis ?? null;
   const seriesField = slope.encoding.series.field;
   const alphaOf = (series: SlopeSeries): number =>

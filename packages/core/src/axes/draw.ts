@@ -15,7 +15,14 @@ import {
   paintLegendSwatch,
   legendSwatchWidth,
 } from '../render/overlayText';
-import { fitLabel, labelBox, recordLabel, type LabelRole } from '../render/labelLedger';
+import {
+  fitLabel,
+  labelBox,
+  labelsOverlap,
+  recordLabel,
+  type LabelRecord,
+  type LabelRole,
+} from '../render/labelLedger';
 import { crisp } from '../util/math';
 import { TICK_SIZE, type Frame, type PositionedLegendItem } from '../layout';
 import type { CartesianModel } from '../runtime/cartesian';
@@ -43,6 +50,7 @@ interface TextOptions {
   /** Classification recorded in the label ledger for diagnostics. */
   role?: LabelRole;
   axis?: 'x' | 'y';
+  path?: string;
 }
 
 function addText(surface: Surface, font: string, o: TextOptions): void {
@@ -69,6 +77,16 @@ function addText(surface: Surface, font: string, o: TextOptions): void {
     size: o.size,
     budget,
     axis: o.axis,
+    color: o.color,
+    opacity: 1,
+    background: surface.evidence?.background,
+    path:
+      o.path ??
+      (o.axis
+        ? `/axes/${o.axis}`
+        : o.role === 'title' || o.role === 'subtitle'
+          ? '/title'
+          : undefined),
   });
 
   if (surface.headless) {
@@ -132,12 +150,18 @@ export function drawAxesUnderlay(surface: Surface, model: CartesianModel): void 
   // (reduced roughness keeps them subtle behind the bolder data marks).
   const pen = model.sketch ? new RoughPen(ctx, model.sketch) : null;
   const seg = (sx0: number, sy0: number, sx1: number, sy1: number, stroke: string): void => {
-    pen!.polyline([{ x: sx0, y: sy0 }, { x: sx1, y: sy1 }], {
-      stroke,
-      strokeWidth: 1,
-      roughness: model.sketch!.roughness * 0.5,
-      bowing: model.sketch!.bowing * 0.55,
-    });
+    pen!.polyline(
+      [
+        { x: sx0, y: sy0 },
+        { x: sx1, y: sy1 },
+      ],
+      {
+        stroke,
+        strokeWidth: 1,
+        roughness: model.sketch!.roughness * 0.5,
+        bowing: model.sketch!.bowing * 0.55,
+      },
+    );
   };
 
   // Horizontal y gridlines.
@@ -222,12 +246,18 @@ function drawHorizontalAxesUnderlay(surface: Surface, model: CartesianModel): vo
 
   const pen = model.sketch ? new RoughPen(ctx, model.sketch) : null;
   const seg = (sx0: number, sy0: number, sx1: number, sy1: number, stroke: string): void => {
-    pen!.polyline([{ x: sx0, y: sy0 }, { x: sx1, y: sy1 }], {
-      stroke,
-      strokeWidth: 1,
-      roughness: model.sketch!.roughness * 0.5,
-      bowing: model.sketch!.bowing * 0.55,
-    });
+    pen!.polyline(
+      [
+        { x: sx0, y: sy0 },
+        { x: sx1, y: sy1 },
+      ],
+      {
+        stroke,
+        strokeWidth: 1,
+        roughness: model.sketch!.roughness * 0.5,
+        bowing: model.sketch!.bowing * 0.55,
+      },
+    );
   };
 
   // Vertical value gridlines (the value axis runs horizontally).
@@ -365,27 +395,67 @@ function placeXLabels(
   return boxes.filter((_, i) => keep[i]);
 }
 
-/** Place every x tick rotated by `angle°`, anchored right-end at its tick so the
- * text leans up-and-left without overlapping. No thinning — all categories show. */
-function placeRotatedXLabels(ticks: CartesianModel['xTicks'], angle: number): PlacedLabel[] {
-  return ticks.map((t) => ({
-    text: t.label,
-    pos: t.pos,
-    left: t.pos,
-    transform: `translateX(-100%) rotate(-${angle}deg)`,
-  }));
+function flatLabelBounds(frame: Frame): { originX: number; width: number } {
+  let left = frame.originX;
+  let right = frame.originX + frame.width;
+  if (frame.legendRect && frame.legendPosition === 'left') {
+    left = Math.max(left, frame.legendRect.x + frame.legendRect.width);
+  } else if (frame.legendRect && frame.legendPosition === 'right') {
+    right = Math.min(right, frame.legendRect.x);
+  }
+  return { originX: left, width: Math.max(0, right - left) };
 }
 
-/** Compute the placed x labels for a model. Rotated axes keep every tick; flat
- * axes thin to a non-overlapping subset. Shared by the gridline/tick underlay and
+/** Rotation still needs a readable perpendicular gap and finite edge budgets. */
+function placeRotatedXLabels(model: CartesianModel, angle: number, font: string): PlacedLabel[] {
+  const size = model.tokens.font.size.small;
+  const radians = (angle * Math.PI) / 180;
+  let widest = 0;
+  for (const tick of model.xTicks) {
+    const text = fitLabel(tick.label, model.frame.xLabelMaxWidth, font).text;
+    widest = Math.max(widest, measureText(text, font).width);
+  }
+  const spacing = Math.min(size / Math.sin(radians), (widest + 6) / (Math.cos(radians) * 1.35));
+  const ticks = thinGutterTicks(model.xTicks, spacing);
+  const lo = model.frame.originX + 1;
+  const hi = model.frame.originX + model.frame.width - 1;
+  const transform = `translateX(-100%) rotate(-${angle}deg)`;
+  const placed: PlacedLabel[] = [];
+  let previous: LabelRecord | undefined;
+  for (const tick of ticks) {
+    const fitted = fitLabel(tick.label, model.frame.xLabelMaxWidth, font);
+    const geometry = labelBox(
+      { left: tick.pos, top: 0, text: fitted.text, color: '', size, transform },
+      font,
+    );
+    const { box } = geometry;
+    const shift = box.x < lo ? lo - box.x : Math.min(0, hi - box.x - box.width);
+    const record: LabelRecord = {
+      role: 'axis-label',
+      text: fitted.text,
+      fullText: tick.label,
+      truncated: fitted.truncated,
+      size,
+      box: { ...box, x: box.x + shift },
+      angle: geometry.angle,
+    };
+    if (previous && labelsOverlap(previous, record, 2)) continue;
+    placed.push({ text: tick.label, pos: tick.pos, left: tick.pos + shift, transform });
+    previous = record;
+  }
+  return placed;
+}
+
+/** Compute readable placed x labels for a model. Shared by the gridline/tick underlay and
  * the label overlay so they stay perfectly aligned. */
 function resolveXLabels(model: CartesianModel): PlacedLabel[] {
   const f = model.tokens.font;
   const angle = model.frame.xLabelAngle;
-  if (angle > 0) return placeRotatedXLabels(model.xTicks, angle);
   const smallFont = fontString(f.size.small, f.family, f.weight.normal);
+  if (angle > 0) return placeRotatedXLabels(model, angle, smallFont);
   const thinned = thinXTicks(model, f.size.small * 0.58);
-  return placeXLabels(thinned, model.frame.originX, model.frame.width, smallFont);
+  const bounds = flatLabelBounds(model.frame);
+  return placeXLabels(thinned, bounds.originX, bounds.width, smallFont);
 }
 
 /** Draw all overlay text: tick labels, axis titles, chart title, legend. */
@@ -400,11 +470,20 @@ export function drawOverlay(surface: Surface, model: CartesianModel): void {
   // gutter and the value axis along the bottom, so the two label sets swap sides.
   const gutterTicks = horizontal ? model.xTicks : model.yTicks;
   const gutterLabelsOn = horizontal
-    ? model.spec.axes?.x?.labels !== false
-    : model.spec.axes?.y?.labels !== false;
+    ? model.spec.axes?.x?.labels !== false && model.spec.axes?.x?.show !== false
+    : model.spec.axes?.y?.labels !== false && model.spec.axes?.y?.show !== false;
   if (gutterLabelsOn) {
     const gutterRight = plot.x - TICK_SIZE - 4;
-    for (const t of thinGutterTicks(gutterTicks, f.size.small)) {
+    const kept = thinGutterTicks(gutterTicks, f.size.small);
+    surface.labels?.omit({
+      role: 'axis-label',
+      reason: 'collision',
+      required: horizontal && model.x.kind === 'band',
+      count: gutterTicks.length - kept.length,
+      axis: horizontal ? 'x' : 'y',
+      path: horizontal ? '/axes/x' : '/axes/y',
+    });
+    for (const t of kept) {
       addText(surface, smallFont, {
         left: 0,
         top: t.pos,
@@ -425,12 +504,22 @@ export function drawOverlay(surface: Surface, model: CartesianModel): void {
   // the surface, then drop any that still collide — always preserving the final
   // (right-edge) label, which is the most informative on a time/linear axis.
   const bottomLabelsOn = horizontal
-    ? model.spec.axes?.y?.labels !== false
-    : model.spec.axes?.x?.labels !== false;
+    ? model.spec.axes?.y?.labels !== false && model.spec.axes?.y?.show !== false
+    : model.spec.axes?.x?.labels !== false && model.spec.axes?.x?.show !== false;
   if (bottomLabelsOn) {
     const top = plot.y + plot.height + TICK_SIZE + 3;
     if (horizontal) {
-      for (const p of placeXLabels(model.yTicks, frame.originX, frame.width, smallFont)) {
+      const bounds = flatLabelBounds(frame);
+      const placed = placeXLabels(model.yTicks, bounds.originX, bounds.width, smallFont);
+      surface.labels?.omit({
+        role: 'axis-label',
+        reason: 'collision',
+        required: false,
+        count: model.yTicks.length - placed.length,
+        axis: 'y',
+        path: '/axes/y',
+      });
+      for (const p of placed) {
         addText(surface, smallFont, {
           left: p.left,
           top,
@@ -445,7 +534,16 @@ export function drawOverlay(surface: Surface, model: CartesianModel): void {
       }
     } else {
       const rotated = frame.xLabelAngle > 0;
-      for (const p of resolveXLabels(model)) {
+      const placed = resolveXLabels(model);
+      surface.labels?.omit({
+        role: 'axis-label',
+        reason: 'collision',
+        required: model.x.kind === 'band',
+        count: model.xTicks.length - placed.length,
+        axis: 'x',
+        path: '/axes/x',
+      });
+      for (const p of placed) {
         addText(surface, smallFont, {
           left: p.left,
           top,
@@ -465,6 +563,19 @@ export function drawOverlay(surface: Surface, model: CartesianModel): void {
 
   drawAxisTitles(surface, model);
   drawTitle(surface, frame, model.spec, tokens);
+  if (
+    frame.dropped?.includes('legend') &&
+    model.spec.legend !== false &&
+    !(typeof model.spec.legend === 'object' && model.spec.legend.show === false)
+  ) {
+    surface.labels?.omit({
+      role: 'legend',
+      reason: 'frame',
+      required: true,
+      count: model.series.length,
+      path: '/legend',
+    });
+  }
   if (frame.legendItems) drawLegend(surface, frame.legendItems, model);
 }
 
@@ -472,16 +583,53 @@ function drawAxisTitles(surface: Surface, model: CartesianModel): void {
   const { plot, tokens, frame } = model;
   const f = tokens.font;
   const baseFont = fontString(f.size.base, f.family, f.weight.medium);
+  const titleHeight = Math.round(f.size.base * 1.35);
+  const chromeGap = frame.density === 'compact' ? 8 : f.size.base;
+  const bottomTitleTop =
+    frame.legendRect && frame.legendPosition === 'bottom'
+      ? frame.legendRect.y - chromeGap - titleHeight
+      : frame.originY + frame.height - titleHeight;
+  const leftTitleAnchor =
+    frame.legendRect && frame.legendPosition === 'left'
+      ? frame.legendRect.x + frame.legendRect.width + chromeGap
+      : frame.originX;
 
-  const xTitle = model.spec.axes?.x?.title ?? model.spec.encoding.x.title;
-  const yTitle = model.spec.axes?.y?.title ?? model.spec.encoding.y.title;
+  const xTitle =
+    model.spec.axes?.x?.show === false
+      ? undefined
+      : (model.spec.axes?.x?.title ?? model.spec.encoding.x.title);
+  const yTitle =
+    model.spec.axes?.y?.show === false
+      ? undefined
+      : (model.spec.axes?.y?.title ?? model.spec.encoding.y.title);
+  if (frame.dropped?.includes('axis-titles')) {
+    if (xTitle)
+      surface.labels?.omit({
+        role: 'axis-title',
+        reason: 'frame',
+        required: true,
+        example: xTitle,
+        axis: 'x',
+        path: model.spec.axes?.x?.title != null ? '/axes/x/title' : '/encoding/x/title',
+      });
+    if (yTitle)
+      surface.labels?.omit({
+        role: 'axis-title',
+        reason: 'frame',
+        required: true,
+        example: yTitle,
+        axis: 'y',
+        path: model.spec.axes?.y?.title != null ? '/axes/y/title' : '/encoding/y/title',
+      });
+    return;
+  }
 
   if (model.orientation === 'horizontal') {
     // Value title along the bottom; category title down the left, rotated.
     if (yTitle) {
       addText(surface, baseFont, {
         left: plot.x + plot.width / 2,
-        top: frame.originY + frame.height - Math.round(f.size.base * 1.35),
+        top: bottomTitleTop,
         text: yTitle,
         color: tokens.color.text,
         size: f.size.base,
@@ -494,7 +642,7 @@ function drawAxisTitles(surface: Surface, model: CartesianModel): void {
     }
     if (xTitle) {
       addText(surface, baseFont, {
-        left: frame.originX + Math.round(f.size.base * 0.4),
+        left: leftTitleAnchor + Math.round(f.size.base * 0.4),
         top: plot.y + plot.height / 2,
         text: xTitle,
         color: tokens.color.text,
@@ -512,7 +660,7 @@ function drawAxisTitles(surface: Surface, model: CartesianModel): void {
   if (xTitle) {
     addText(surface, baseFont, {
       left: plot.x + plot.width / 2,
-      top: frame.originY + frame.height - Math.round(f.size.base * 1.35),
+      top: bottomTitleTop,
       text: xTitle,
       color: tokens.color.text,
       size: f.size.base,
@@ -525,7 +673,7 @@ function drawAxisTitles(surface: Surface, model: CartesianModel): void {
   }
   if (yTitle) {
     addText(surface, baseFont, {
-      left: frame.originX + Math.round(f.size.base * 0.4),
+      left: leftTitleAnchor + Math.round(f.size.base * 0.4),
       top: plot.y + plot.height / 2,
       text: yTitle,
       color: tokens.color.text,
@@ -545,9 +693,35 @@ export function drawTitle(
   spec: CartesianModel['spec'],
   tokens: ThemeTokens,
 ): void {
-  if (!frame.titleRect) return;
   const f = tokens.font;
-  const title = typeof spec.title === 'string' ? { text: spec.title } : spec.title ?? {};
+  const title = typeof spec.title === 'string' ? { text: spec.title } : (spec.title ?? {});
+  if (!frame.titleRect) {
+    if (title.text)
+      surface.labels?.omit({
+        role: 'title',
+        reason: 'frame',
+        required: true,
+        example: title.text,
+        path: '/title',
+      });
+    if (title.subtitle)
+      surface.labels?.omit({
+        role: 'subtitle',
+        reason: 'frame',
+        required: true,
+        example: title.subtitle,
+        path: '/title/subtitle',
+      });
+    return;
+  }
+  if (title.subtitle && !frame.subtitleRect)
+    surface.labels?.omit({
+      role: 'subtitle',
+      reason: 'frame',
+      required: true,
+      example: title.subtitle,
+      path: '/title/subtitle',
+    });
   const align = (typeof spec.title === 'object' && spec.title?.align) || 'left';
   const titleFont = fontString(f.size.title, f.family, f.weight.bold);
   addText(surface, titleFont, {
@@ -585,7 +759,14 @@ export function drawLegend(
   const legendFont = fontString(f.size.small, f.family, f.weight.normal);
   const swatch = 11;
   const budget = frame.legendLabelMaxWidth;
-  const record = (text: string, full: string, truncated: boolean, x: number, midY: number): void => {
+  const record = (
+    text: string,
+    full: string,
+    truncated: boolean,
+    x: number,
+    midY: number,
+    color = model.tokens.color.text,
+  ): void => {
     recordLabel(surface.labels, {
       role: 'legend',
       text,
@@ -600,9 +781,20 @@ export function drawLegend(
       angle: 0,
       size: f.size.small,
       budget,
+      color,
+      opacity: 1,
+      background: surface.evidence?.background,
+      path: '/legend',
     });
   };
   const overflowText = frame.legendOverflow > 0 ? `+${frame.legendOverflow} more` : null;
+  surface.labels?.omit({
+    role: 'legend',
+    reason: 'space',
+    required: true,
+    count: frame.legendOverflow ?? 0,
+    path: '/legend',
+  });
 
   if (surface.headless) {
     const ctx = surface.marks.ctx;
@@ -633,7 +825,14 @@ export function drawLegend(
         size: f.size.small,
         baseline: 'middle',
       });
-      record(overflowText, overflowText, false, r.x, r.y + r.height / 2);
+      record(
+        overflowText,
+        overflowText,
+        false,
+        r.x,
+        r.y + r.height / 2,
+        model.tokens.color.textMuted,
+      );
     }
     return;
   }
@@ -701,6 +900,13 @@ export function drawLegend(
     chip.style.whiteSpace = 'nowrap';
     chip.style.pointerEvents = 'none';
     overlay.appendChild(chip);
-    record(overflowText, overflowText, false, r.x, r.y + r.height / 2);
+    record(
+      overflowText,
+      overflowText,
+      false,
+      r.x,
+      r.y + r.height / 2,
+      model.tokens.color.textMuted,
+    );
   }
 }

@@ -70,13 +70,8 @@ function pathValue(doc: unknown, path: string): unknown {
 
 function dataRows(spec: unknown): Record<string, unknown>[] | undefined {
   if (!isObject(spec) || !Array.isArray(spec.data) || spec.data.length === 0) return undefined;
-  return spec.data.filter(isObject);
-}
-
-function dataColumns(spec: unknown): string[] {
-  const rows = dataRows(spec);
-  if (!rows || rows.length === 0) return [];
-  return [...new Set(rows.flatMap((row) => Object.keys(row)))];
+  if (spec.data.some((row) => !isObject(row) || row instanceof Date)) return undefined;
+  return spec.data as Record<string, unknown>[];
 }
 
 function rationaleForValidationFix(op: JsonPatchOp): string {
@@ -89,7 +84,8 @@ function uniqueRecommendedSpec(spec: unknown): unknown | undefined {
   const recommendations = recommendChart(rows, { maxResults: 20 });
   if (recommendations.length === 0) return undefined;
   const [top, runnerUp] = recommendations;
-  if (runnerUp && runnerUp.score === top.score) return undefined;
+  if (top.status === 'needs-decision') return undefined;
+  if (runnerUp && top.score - runnerUp.score < 0.1) return undefined;
   return top.spec;
 }
 
@@ -97,7 +93,7 @@ function uniqueRecommendationForType(spec: unknown, type: string): unknown | und
   const rows = dataRows(spec);
   if (!rows) return undefined;
   const matches = recommendChart(rows, { maxResults: 20 }).filter((rec) => {
-    return isObject(rec.spec) && rec.spec.type === type;
+    return isObject(rec.spec) && rec.spec.type === type && rec.status !== 'needs-decision';
   });
   return matches.length === 1 ? matches[0].spec : undefined;
 }
@@ -105,13 +101,11 @@ function uniqueRecommendationForType(spec: unknown, type: string): unknown | und
 function collectDataFixes(spec: unknown, findings: ValidationError[]): AppliedRepair[] {
   if (!isObject(spec)) return [];
   const repairs: AppliedRepair[] = [];
-  const columns = dataColumns(spec);
-
   for (const finding of findings) {
     if (finding.suggestion?.kind !== 'field') continue;
     const value = pathValue(spec, finding.path);
     if (typeof value !== 'string') continue;
-    const best = closest(value, columns);
+    const best = closest(value, finding.suggestion.candidates);
     if (!best || best === value) continue;
     repairs.push({
       op: { op: 'replace', path: toPointer(finding.path), value: best },

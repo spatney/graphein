@@ -8,7 +8,8 @@ import { resolveTheme } from '../theme';
 import { drawLine } from './line';
 
 beforeAll(() => {
-  HTMLCanvasElement.prototype.getContext = (() => null) as typeof HTMLCanvasElement.prototype.getContext;
+  HTMLCanvasElement.prototype.getContext = (() =>
+    null) as typeof HTMLCanvasElement.prototype.getContext;
 });
 
 const rows = [
@@ -94,7 +95,12 @@ function fakeContext(): {
 function makeSurface() {
   const { ctx, calls, methodCalls, alphas, methodAlphas, arcs } = fakeContext();
   return {
-    surface: { marks: { ctx }, overlay: document.createElement('div'), width: 640, height: 400 } as unknown as Surface,
+    surface: {
+      marks: { ctx },
+      overlay: document.createElement('div'),
+      width: 640,
+      height: 400,
+    } as unknown as Surface,
     calls,
     methodCalls,
     alphas,
@@ -109,7 +115,9 @@ function modelFor(s: LineSpec) {
 
 describe('drawLine', () => {
   it('accepts a rich line spec with trendline and insights options', () => {
-    expect(validateSpec(spec({ trendline: true, insights: true }) as CartesianChartSpec).errors).toEqual([]);
+    expect(
+      validateSpec(spec({ trendline: true, insights: true }) as CartesianChartSpec).errors,
+    ).toEqual([]);
   });
 
   it('renders a multi-series line with gaps', () => {
@@ -119,11 +127,14 @@ describe('drawLine', () => {
     expect(methodCalls('stroke')).toBeGreaterThanOrEqual(2);
   });
 
-  it.each<CurveType>(['linear', 'monotone', 'step', 'stepBefore', 'stepAfter', 'catmullRom'])('renders %s curves', (curve) => {
-    const { surface, calls } = makeSurface();
-    drawLine(surface, modelFor(spec({ curve })));
-    expect(calls()).toBeGreaterThan(0);
-  });
+  it.each<CurveType>(['linear', 'monotone', 'step', 'stepBefore', 'stepAfter', 'catmullRom'])(
+    'renders %s curves',
+    (curve) => {
+      const { surface, calls } = makeSurface();
+      drawLine(surface, modelFor(spec({ curve })));
+      expect(calls()).toBeGreaterThan(0);
+    },
+  );
 
   it('renders area fill and point markers', () => {
     const { surface, methodCalls } = makeSurface();
@@ -136,9 +147,54 @@ describe('drawLine', () => {
     const { surface, methodCalls } = makeSurface();
     drawLine(
       surface,
-      modelFor({ ...spec({ data: [{ month: '2024-01', value: 5 }] }), encoding: { x: { field: 'month', type: 'temporal' }, y: { field: 'value' } } }),
+      modelFor({
+        ...spec({ data: [{ month: '2024-01', value: 5 }] }),
+        encoding: { x: { field: 'month', type: 'temporal' }, y: { field: 'value' } },
+      }),
     );
     expect(methodCalls('arc')).toBeGreaterThan(0);
+  });
+
+  it.each([undefined, { seed: 7 }])(
+    'shows isolated valid observations without drawing invented connections (%s)',
+    (sketch) => {
+      const { surface, methodCalls } = makeSurface();
+      drawLine(
+        surface,
+        modelFor(
+          spec({
+            data: [
+              { month: 'A', value: -1 },
+              { month: 'B', value: 10 },
+              { month: 'C', value: -2 },
+            ],
+            encoding: { x: { field: 'month' }, y: { field: 'value', scale: { type: 'log' } } },
+            sketch,
+          }),
+        ),
+      );
+      expect(methodCalls(sketch ? 'quadraticCurveTo' : 'arc')).toBeGreaterThan(0);
+      expect(methodCalls('fill')).toBe(1);
+    },
+  );
+
+  it('honors explicitly disabled markers for isolated observations', () => {
+    const { surface, methodCalls } = makeSurface();
+    drawLine(
+      surface,
+      modelFor(
+        spec({
+          data: [
+            { month: 'A', value: 5 },
+            { month: 'B', value: null },
+            { month: 'C', value: 10 },
+          ],
+          points: false,
+          encoding: { x: { field: 'month' }, y: { field: 'value' } },
+        }),
+      ),
+    );
+    expect(methodCalls('arc')).toBe(0);
   });
 
   it('honors series emphasis by dimming non-matching series', () => {
@@ -167,16 +223,31 @@ describe('drawLine', () => {
     drawLine(surface, model);
 
     expect(methodAlphas('stroke')).toContain(0.25);
-    expect(arcs().some((arc) => arc.alpha === 1 && Math.abs(arc.x - (selectedX ?? NaN)) < 0.001)).toBe(true);
+    expect(
+      arcs().some((arc) => arc.alpha === 1 && Math.abs(arc.x - (selectedX ?? NaN)) < 0.001),
+    ).toBe(true);
   });
 
   it('uses full alpha without emphasis and dim alpha when no rows match', () => {
     const noEmphasis = makeSurface();
-    drawLine(noEmphasis.surface, modelFor(spec({ data: rows.slice(0, 3), encoding: { x: { field: 'month', type: 'temporal' }, y: { field: 'value' } } })));
+    drawLine(
+      noEmphasis.surface,
+      modelFor(
+        spec({
+          data: rows.slice(0, 3),
+          encoding: { x: { field: 'month', type: 'temporal' }, y: { field: 'value' } },
+        }),
+      ),
+    );
     expect(noEmphasis.methodAlphas('stroke')).toContain(1);
 
     const none = makeSurface();
-    const model = modelFor(spec({ data: rows.slice(0, 3), encoding: { x: { field: 'month', type: 'temporal' }, y: { field: 'value' } } }));
+    const model = modelFor(
+      spec({
+        data: rows.slice(0, 3),
+        encoding: { x: { field: 'month', type: 'temporal' }, y: { field: 'value' } },
+      }),
+    );
     model.emphasis = { dim: 0.25, match: () => false };
     drawLine(none.surface, model);
     expect(none.methodAlphas('stroke')).toContain(0.25);

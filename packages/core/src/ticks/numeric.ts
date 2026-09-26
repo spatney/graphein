@@ -3,7 +3,7 @@ const SQRT_10 = Math.sqrt(10);
 const SQRT_50 = Math.sqrt(50);
 
 function normalizeCount(count: number): number {
-  return Math.max(0, Math.floor(count));
+  return Number.isFinite(count) ? Math.max(0, Math.floor(count)) : 0;
 }
 
 function decimalPlaces(step: number): number {
@@ -16,8 +16,11 @@ function decimalPlaces(step: number): number {
 }
 
 function roundToStep(value: number, step: number): number {
+  if (value === 0 || !Number.isFinite(value)) return value === 0 ? 0 : value;
   const places = decimalPlaces(step);
-  const rounded = Number(value.toFixed(Math.min(places, 15)));
+  const precision = Math.max(1, Math.min(17, Math.floor(Math.log10(Math.abs(value))) + places + 1));
+  const rounded =
+    places > 15 ? Number(value.toPrecision(precision)) : Number(value.toFixed(places));
   return Object.is(rounded, -0) ? 0 : rounded;
 }
 
@@ -33,9 +36,12 @@ export function tickStep(start: number, stop: number, count: number): number {
 
   const reverse = stop < start;
   const span = Math.abs(stop - start);
-  const rawStep = span / desiredCount;
+  const divided = Number.isFinite(span)
+    ? span / desiredCount
+    : Math.abs(stop / desiredCount - start / desiredCount);
+  const rawStep = divided || span;
   const power = Math.floor(Math.log10(rawStep));
-  const base = 10 ** power;
+  const base = 10 ** power || Number.MIN_VALUE;
   const error = rawStep / base;
   const factor = error >= SQRT_50 ? 10 : error >= SQRT_10 ? 5 : error >= SQRT_2 ? 2 : 1;
   const step = factor === 10 ? 10 ** (power + 1) : factor * base;
@@ -60,8 +66,10 @@ export function niceDomain(start: number, stop: number, count: number): [number,
     return [start, stop];
   }
 
-  const niceMin = roundToStep(Math.floor(min / step) * step, step);
-  const niceMax = roundToStep(Math.ceil(max / step) * step, step);
+  const lower = roundToStep(Math.floor(min / step) * step, step);
+  const upper = roundToStep(Math.ceil(max / step) * step, step);
+  const niceMin = Number.isFinite(lower) ? lower : min;
+  const niceMax = Number.isFinite(upper) ? upper : max;
   return reverse ? [niceMax, niceMin] : [niceMin, niceMax];
 }
 
@@ -88,9 +96,13 @@ export function ticks(start: number, stop: number, count: number): number[] {
   const last = Math.round(max / step);
   const result: number[] = [];
 
-  for (let index = first; index <= last; index += 1) {
-    result.push(roundToStep(index * step, step));
+  // An absolute index can exceed the safe-integer range, where index++ no longer
+  // advances. Iterate a small relative offset and omit unrepresentable duplicates.
+  for (let offset = 0; offset <= last - first; offset += 1) {
+    const value = roundToStep((first + offset) * step, step);
+    if (Number.isFinite(value) && result[result.length - 1] !== value) result.push(value);
   }
 
+  if (result.length < 2) return [start, stop];
   return reverse ? result.reverse() : result;
 }

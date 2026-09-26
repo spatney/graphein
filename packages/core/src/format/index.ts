@@ -1,6 +1,6 @@
-import { formatNumber } from './number';
+import { formatNumber, isNumberFormat } from './number';
 import { formatDate, prettyDate } from './date';
-import { toDate } from '../util/data';
+import { toDate, toNumber } from '../util/data';
 
 /**
  * Format any field value for display. Routes by value type and an optional
@@ -13,6 +13,8 @@ import { toDate } from '../util/data';
  * strings. When a `%` (date) hint is supplied for such a string we parse it and
  * format as a date, so e.g. a table column `{ format: '%b %e, %Y' }` over
  * `"2024-05-02"` renders `May 2, 2024` rather than the raw string.
+ * An explicit numeric hint also formats numeric strings; without a hint strings
+ * stay intact, including identifiers with leading zeros.
  */
 export function formatValue(value: unknown, hint?: string): string {
   if (value == null) return '';
@@ -20,13 +22,17 @@ export function formatValue(value: unknown, hint?: string): string {
     return hint && hint.indexOf('%') !== -1 ? formatDate(value, hint) : prettyDate(value);
   }
   if (typeof value === 'number') {
-    if (hint && hint.indexOf('%') !== -1 && !/^[$,.\d]*[f%sdeg]?$/.test(hint)) {
+    if (hint && hint.indexOf('%') !== -1 && !isNumberFormat(hint)) {
       return formatDate(value, hint);
     }
     return formatNumber(value, hint);
   }
   if (typeof value === 'boolean') return value ? 'true' : 'false';
   if (typeof value === 'string') {
+    if (hint && isNumberFormat(hint)) {
+      const number = toNumber(value);
+      return Number.isFinite(number) ? formatNumber(number, hint) : value;
+    }
     if (hint && hint.indexOf('%') !== -1) {
       const d = toDate(value);
       if (d) return formatDate(d, hint);
@@ -54,6 +60,11 @@ function decimalPlaces(n: number): number {
  */
 export function formatCountUp(displayValue: number, finalValue: number, hint?: string): string {
   if (hint) return formatValue(displayValue, hint);
+  if (Number.isFinite(finalValue) && finalValue !== 0 && Math.abs(finalValue) < 1e-6) {
+    const coefficient = Math.abs(finalValue).toExponential().split('e')[0];
+    const precision = coefficient.replace('.', '').length;
+    return formatValue(Number(displayValue.toPrecision(precision)));
+  }
   const dp = decimalPlaces(finalValue);
   const q = dp === 0 ? Math.round(displayValue) : Number(displayValue.toFixed(dp));
   return formatValue(q, hint);

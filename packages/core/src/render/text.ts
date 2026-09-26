@@ -8,6 +8,45 @@
 let measureCtx: CanvasRenderingContext2D | null | undefined;
 let injectedCtx: CanvasRenderingContext2D | null = null;
 
+interface GraphemeSegmenter {
+  segment(text: string): Iterable<{ segment: string; index: number }>;
+}
+
+const intl: typeof Intl & {
+  Segmenter?: new (locales?: string[], options?: { granularity: 'grapheme' }) => GraphemeSegmenter;
+} = Intl;
+const segmenter = intl.Segmenter
+  ? new intl.Segmenter(undefined, { granularity: 'grapheme' })
+  : null;
+const COMBINING = /\p{Mark}/u;
+
+function graphemeEnds(text: string): number[] {
+  if (segmenter) {
+    return Array.from(segmenter.segment(text), (part) => part.index + part.segment.length);
+  }
+  const ends: number[] = [];
+  let offset = 0;
+  let previous = 0;
+  let regionalCount = 0;
+  for (const ch of text) {
+    const code = ch.codePointAt(0)!;
+    const regional = code >= 0x1f1e6 && code <= 0x1f1ff;
+    const continuation =
+      COMBINING.test(ch) ||
+      code === 0x200d ||
+      previous === 0x200d ||
+      (code >= 0x1f3fb && code <= 0x1f3ff) ||
+      (regional && regionalCount % 2 === 1) ||
+      (previous === 13 && code === 10);
+    offset += ch.length;
+    if (continuation && ends.length) ends[ends.length - 1] = offset;
+    else ends.push(offset);
+    regionalCount = regional ? regionalCount + 1 : 0;
+    previous = code;
+  }
+  return ends;
+}
+
 /**
  * Provide a 2D context used to measure text advance widths when no DOM is
  * available (headless rendering). Pass `null` to clear and fall back to the
@@ -61,7 +100,11 @@ export function measureText(text: string, font: string): TextMetricsLite {
     const sizeMatch = /(\d+(?:\.\d+)?)px/.exec(font);
     const size = sizeMatch ? parseFloat(sizeMatch[1]) : 12;
     let ems = 0;
-    for (const ch of text) ems += fallbackCharWidth(ch.codePointAt(0) ?? 0);
+    for (const ch of text) {
+      const code = ch.codePointAt(0) ?? 0;
+      if (COMBINING.test(ch) || code === 0x200d) continue;
+      ems += fallbackCharWidth(code);
+    }
     return { width: ems * size };
   }
   ctx.font = font;
@@ -89,12 +132,13 @@ export function ellipsize(text: string, maxWidth: number, font: string): string 
   const ellipsis = '…';
   const ellipsisW = measureText(ellipsis, font).width;
   if (ellipsisW > maxWidth) return '';
+  const ends = graphemeEnds(text);
   let lo = 0;
-  let hi = text.length;
+  let hi = ends.length;
   while (lo < hi) {
     const mid = Math.ceil((lo + hi) / 2);
-    if (measureText(text.slice(0, mid) + ellipsis, font).width <= maxWidth) lo = mid;
+    if (measureText(text.slice(0, ends[mid - 1]) + ellipsis, font).width <= maxWidth) lo = mid;
     else hi = mid - 1;
   }
-  return text.slice(0, lo) + ellipsis;
+  return text.slice(0, lo === 0 ? 0 : ends[lo - 1]) + ellipsis;
 }
