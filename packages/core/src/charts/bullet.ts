@@ -68,6 +68,144 @@ function niceTicks(min: number, max: number): number[] {
   return [min, mid, max];
 }
 
+interface BulletPaintArgs {
+  ctx: CanvasRenderingContext2D;
+  pen: RoughPen | null;
+  tokens: ThemeTokens;
+  finiteRanges: number[];
+  track: Rect;
+  min: number;
+  max: number;
+  value: number;
+  target: number | null;
+  xOf: (v: number) => number;
+  mixGrey: (t: number) => string;
+  accentCss: string;
+  barY: number;
+  barH: number;
+}
+
+function paintBulletTrack(args: BulletPaintArgs): void {
+  const { ctx, pen, tokens, finiteRanges, track, min, max, value, target, xOf, mixGrey, accentCss, barY, barH } = args;
+  ctx.save();
+  const bounds = [min, ...finiteRanges.filter((r) => r > min && r < max), max];
+  if (bounds.length <= 2 && finiteRanges.length === 0) {
+    if (pen) pen.rect(track.x, track.y, track.width, track.height, { fill: mixGrey(0.15), stroke: tokens.color.border });
+    else fillRect(ctx, track.x, track.y, track.width, track.height, mixGrey(0.15));
+  } else {
+    for (let i = 0; i < bounds.length - 1; i++) {
+      const x0 = xOf(bounds[i]);
+      const x1 = xOf(bounds[i + 1]);
+      const fill = mixGrey(bounds.length === 2 ? 0.15 : 0.15 + (i / Math.max(1, bounds.length - 2)) * 0.65);
+      if (pen) pen.rect(x0, track.y, x1 - x0, track.height, { fill, stroke: fill });
+      else fillRect(ctx, x0, track.y, x1 - x0, track.height, fill);
+    }
+  }
+
+  const barX = Math.min(xOf(min), xOf(value));
+  const barW = Math.max(0, Math.abs(xOf(value) - xOf(min)));
+  if (pen) pen.rect(barX, barY, barW, barH, { fill: accentCss, stroke: accentCss });
+  else fillRect(ctx, barX, barY, barW, barH, accentCss);
+
+  if (target != null && Number.isFinite(target)) {
+    const tx = xOf(target);
+    if (pen) pen.polyline([{ x: tx, y: track.y - 1 }, { x: tx, y: track.y + track.height + 1 }], { stroke: tokens.color.text, strokeWidth: 3 });
+    else drawLine(ctx, tx, track.y - 1, tx, track.y + track.height + 1, tokens.color.text, 3);
+  }
+
+  if (!pen) {
+    ctx.strokeStyle = tokens.color.border;
+    ctx.lineWidth = 1;
+    ctx.strokeRect(track.x, track.y, track.width, track.height);
+  }
+  ctx.restore();
+}
+
+function addBulletValueAndTicks(
+  surface: Surface,
+  tokens: ThemeTokens,
+  content: Rect,
+  track: Rect,
+  value: number,
+  min: number,
+  max: number,
+  fmt: string | undefined,
+  valueTextColor: string,
+  accentCss: string,
+  barY: number,
+  xOf: (v: number) => number,
+): string {
+  const valueFont = fontString(tokens.font.size.small, tokens.font.family, tokens.font.weight.normal);
+  const valueText = formatValue(value, fmt);
+  const valueLabelW = measureText(valueText, valueFont).width + 14;
+  const valueLeft = clamp(xOf(value) - valueLabelW / 2, content.x, content.x + content.width - valueLabelW);
+  surface.evidence?.mark('value', valueLeft, Math.max(content.y, barY - tokens.font.size.small - 6),
+    valueLabelW, tokens.font.size.small + 4, accentCss);
+  addOverlayText(surface, tokens, {
+    left: valueLeft,
+    top: Math.max(content.y, barY - tokens.font.size.small - 6),
+    text: valueText,
+    color: valueTextColor,
+    size: tokens.font.size.small,
+    weight: tokens.font.weight.bold,
+    pill: { background: accentCss, padX: 6, padY: 2 },
+  });
+
+  for (const tick of niceTicks(min, max)) {
+    const tickText = formatValue(tick, fmt);
+    const tickW = measureText(tickText, fontString(tokens.font.size.tiny, tokens.font.family)).width;
+    const tx = xOf(tick);
+    drawLine(surface.marks.ctx, tx, track.y + track.height, tx, track.y + track.height + 4, tokens.color.textMuted, 1);
+    addOverlayText(surface, tokens, {
+      left: clamp(tx - tickW / 2, track.x, track.x + track.width - tickW),
+      top: track.y + track.height + 6,
+      text: tickText,
+      color: tokens.color.textMuted,
+      size: tokens.font.size.tiny,
+    });
+  }
+  return valueText;
+}
+
+function buildBulletInteraction(
+  content: Rect,
+  track: Rect,
+  caption: string,
+  measureLabel: string,
+  accentCss: string,
+  valueText: string,
+  target: number | null,
+  fmt: string | undefined,
+): InteractionModel {
+  const inTrack = (px: number, py: number): boolean =>
+    px >= track.x && px <= track.x + track.width && py >= track.y && py <= track.y + track.height;
+
+  const tooltipRows = (): TooltipRow[] => {
+    const rows: TooltipRow[] = [{ swatch: accentCss, label: measureLabel, value: valueText }];
+    if (target != null && Number.isFinite(target)) {
+      rows.push({ label: 'target', value: formatValue(target, fmt), muted: true });
+    }
+    return rows;
+  };
+
+  return {
+    region: { x: content.x, y: content.y, width: content.width, height: content.height },
+    hitTest: (px, py) => {
+      if (!inTrack(px, py)) return null;
+      return {
+        key: 'value',
+        anchorX: px,
+        anchorY: py,
+        content: {
+          title: caption,
+          rows: tooltipRows(),
+        },
+      };
+    },
+    pick: () => null,
+  };
+}
+
 export function drawBullet(
   surface: Surface,
   spec: ChartSpec,
@@ -99,9 +237,7 @@ export function drawBullet(
     drawNoData(surface, tokens, content, 'No value', typeof bullet.value === 'number' ? 'literal' : 'aggregate');
     return;
   }
-
   const labelFont = fontString(tokens.font.size.small, tokens.font.family, tokens.font.weight.bold);
-  const valueFont = fontString(tokens.font.size.small, tokens.font.family, tokens.font.weight.normal);
   // Size the label gutter to the actual caption width (+ a small gap) so short labels
   // don't leave a huge void before the track; cap it so long labels still leave room.
   const labelW = clamp(measureText(caption, labelFont).width + 14, 44, Math.max(72, content.width * 0.4));
@@ -141,94 +277,27 @@ export function drawBullet(
     weight: tokens.font.weight.bold,
   });
 
-  ctx.save();
-  const bounds = [min, ...finiteRanges.filter((r) => r > min && r < max), max];
-  if (bounds.length <= 2 && finiteRanges.length === 0) {
-    if (pen) pen.rect(track.x, track.y, track.width, track.height, { fill: mixGrey(0.15), stroke: tokens.color.border });
-    else fillRect(ctx, track.x, track.y, track.width, track.height, mixGrey(0.15));
-  } else {
-    for (let i = 0; i < bounds.length - 1; i++) {
-      const x0 = xOf(bounds[i]);
-      const x1 = xOf(bounds[i + 1]);
-      const fill = mixGrey(bounds.length === 2 ? 0.15 : 0.15 + (i / Math.max(1, bounds.length - 2)) * 0.65);
-      if (pen) pen.rect(x0, track.y, x1 - x0, track.height, { fill, stroke: fill });
-      else fillRect(ctx, x0, track.y, x1 - x0, track.height, fill);
-    }
-  }
-
-  const barX = Math.min(xOf(min), xOf(value));
-  const barW = Math.max(0, Math.abs(xOf(value) - xOf(min)));
-  if (pen) pen.rect(barX, barY, barW, barH, { fill: accentCss, stroke: accentCss });
-  else fillRect(ctx, barX, barY, barW, barH, accentCss);
-
-  if (target != null && Number.isFinite(target)) {
-    const tx = xOf(target);
-    if (pen) pen.polyline([{ x: tx, y: track.y - 1 }, { x: tx, y: track.y + track.height + 1 }], { stroke: tokens.color.text, strokeWidth: 3 });
-    else drawLine(ctx, tx, track.y - 1, tx, track.y + track.height + 1, tokens.color.text, 3);
-  }
-
-  if (!pen) {
-    ctx.strokeStyle = tokens.color.border;
-    ctx.lineWidth = 1;
-    ctx.strokeRect(track.x, track.y, track.width, track.height);
-  }
-  ctx.restore();
-
-  const valueText = formatValue(value, fmt);
-  const valueLabelW = measureText(valueText, valueFont).width + 14;
-  const valueLeft = clamp(xOf(value) - valueLabelW / 2, content.x, content.x + content.width - valueLabelW);
-  surface.evidence?.mark('value', valueLeft, Math.max(content.y, barY - tokens.font.size.small - 6),
-    valueLabelW, tokens.font.size.small + 4, accentCss);
-  addOverlayText(surface, tokens, {
-    left: valueLeft,
-    top: Math.max(content.y, barY - tokens.font.size.small - 6),
-    text: valueText,
-    color: valueTextColor,
-    size: tokens.font.size.small,
-    weight: tokens.font.weight.bold,
-    pill: { background: accentCss, padX: 6, padY: 2 },
+  paintBulletTrack({
+    ctx,
+    pen,
+    tokens,
+    finiteRanges,
+    track,
+    min,
+    max,
+    value,
+    target,
+    xOf,
+    mixGrey,
+    accentCss,
+    barY,
+    barH,
   });
 
-  for (const tick of niceTicks(min, max)) {
-    const tickText = formatValue(tick, fmt);
-    const tickW = measureText(tickText, fontString(tokens.font.size.tiny, tokens.font.family)).width;
-    const tx = xOf(tick);
-    drawLine(ctx, tx, track.y + track.height, tx, track.y + track.height + 4, tokens.color.textMuted, 1);
-    addOverlayText(surface, tokens, {
-      left: clamp(tx - tickW / 2, track.x, track.x + track.width - tickW),
-      top: track.y + track.height + 6,
-      text: tickText,
-      color: tokens.color.textMuted,
-      size: tokens.font.size.tiny,
-    });
-  }
+  const valueText = addBulletValueAndTicks(
+    surface, tokens, content, track, value, min, max, fmt, valueTextColor, accentCss, barY, xOf,
+  );
 
   const measureLabel = valueField(bullet.value) ?? caption;
-  const inTrack = (px: number, py: number): boolean =>
-    px >= track.x && px <= track.x + track.width && py >= track.y && py <= track.y + track.height;
-
-  const tooltipRows = (): TooltipRow[] => {
-    const rows: TooltipRow[] = [{ swatch: accentCss, label: measureLabel, value: valueText }];
-    if (target != null && Number.isFinite(target)) {
-      rows.push({ label: 'target', value: formatValue(target, fmt), muted: true });
-    }
-    return rows;
-  };
-
-  return {
-    region: { x: content.x, y: content.y, width: content.width, height: content.height },
-    hitTest: (px, py) => {
-      if (!inTrack(px, py)) return null;
-      return {
-        key: 'value',
-        anchorX: px,
-        anchorY: py,
-        content: {
-          title: caption,
-          rows: tooltipRows(),
-        },
-      };
-    },
-    pick: () => null,
-  };
+  return buildBulletInteraction(content, track, caption, measureLabel, accentCss, valueText, target, fmt);
 }

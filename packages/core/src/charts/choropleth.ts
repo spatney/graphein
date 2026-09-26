@@ -1,7 +1,6 @@
 import { rgbaToCss, sequential, sequentialColorScale, withAlpha } from '../color';
 import { formatValue } from '../format';
 import type { Surface } from '../render/surface';
-import { ellipsize, fontString, measureText } from '../render/text';
 import { RoughPen } from '../rough';
 import { resolveSketch } from '../spec/sketch';
 import type {
@@ -15,11 +14,12 @@ import type { ThemeTokens } from '../theme';
 import type { Datum, Rect, Size } from '../types';
 import { accessor, toKey, toNumber } from '../util/data';
 import type { InteractionModel } from '../interaction/types';
-import { addOverlayText, drawTitleBlock } from './chrome';
+import { drawTitleBlock } from './chrome';
 import type { RenderContext } from './index';
 import { rowAlpha } from './emphasis';
 import { dataBoundary } from './boundary';
 import { drawNoData } from './noData';
+import { drawColorRampLegend } from './colorRamp';
 
 type Ring = GeoPosition[];
 
@@ -48,10 +48,15 @@ interface ScreenFeature {
 
 const clamp = (v: number, lo: number, hi: number): number => (v < lo ? lo : v > hi ? hi : v);
 
-function readableWithin(text: string, maxWidth: number, font: string): boolean {
-  if (maxWidth <= 0) return false;
-  if (measureText(text, font).width <= maxWidth) return true;
-  return ellipsize(text, maxWidth, font).length / Math.max(1, text.length) >= 0.5;
+interface ProjectedFeatures {
+  projected: ProjectedFeature[];
+  minX: number;
+  maxX: number;
+  minY: number;
+  maxY: number;
+  vMin: number;
+  vMax: number;
+  flipY: boolean;
 }
 
 /**
@@ -149,104 +154,16 @@ function pointInRing(x: number, y: number, ring: number[][]): boolean {
   return inside;
 }
 
-function drawLegend(
-  surface: Surface,
-  tokens: ThemeTokens,
-  legend: Rect,
-  domain: [number, number],
-  scheme: string,
-  format: string | undefined,
-): void {
-  if (legend.width <= 0 || legend.height <= 0) return;
-  const ctx = surface.marks.ctx;
-  const interp = sequential(scheme);
-  const barWidth = Math.floor(clamp(legend.width * 0.5, 120, 240));
-  const barHeight = 10;
-  const barX = Math.round(legend.x + (legend.width - barWidth) / 2);
-  const barY = Math.round(legend.y + 4);
-  const same = domain[0] === domain[1];
-  for (let i = 0; i < barWidth; i += 1) {
-    const t = same ? 0.5 : i / (barWidth - 1);
-    ctx.fillStyle = rgbaToCss(interp(t));
-    ctx.fillRect(barX + i, barY, 1, barHeight);
-  }
-  ctx.strokeStyle = tokens.color.border;
-  ctx.lineWidth = 1;
-  ctx.strokeRect(barX + 0.5, barY + 0.5, Math.max(0, barWidth - 1), Math.max(0, barHeight - 1));
-  const labelTop = barY + barHeight + 3;
-  const labelBudget = Math.max(0, barWidth / 2 - 4);
-  const labelFont = fontString(
-    tokens.font.size.small,
-    tokens.font.family,
-    tokens.font.weight.normal,
-  );
-  const minLabel = formatValue(domain[0], format);
-  const maxLabel = formatValue(domain[1], format);
-  if (readableWithin(minLabel, labelBudget, labelFont)) {
-    addOverlayText(surface, tokens, {
-      left: barX,
-      top: labelTop,
-      text: minLabel,
-      color: tokens.color.textMuted,
-      size: tokens.font.size.small,
-      maxWidth: labelBudget,
-      role: 'legend',
-    });
-  } else {
-    surface.labels?.omit({
-      role: 'legend',
-      reason: 'unreadable',
-      required: true,
-      example: minLabel,
-      path: '/encoding/color',
-    });
-  }
-  if (readableWithin(maxLabel, labelBudget, labelFont)) {
-    addOverlayText(surface, tokens, {
-      left: barX + barWidth,
-      top: labelTop,
-      text: maxLabel,
-      color: tokens.color.textMuted,
-      size: tokens.font.size.small,
-      transform: 'translateX(-100%)',
-      maxWidth: labelBudget,
-      role: 'legend',
-    });
-  } else {
-    surface.labels?.omit({
-      role: 'legend',
-      reason: 'unreadable',
-      required: true,
-      example: maxLabel,
-      path: '/encoding/color',
-    });
-  }
-}
-
-export function drawChoropleth(
-  surface: Surface,
-  spec: ChartSpec,
-  tokens: ThemeTokens,
-  size: Size,
-  context?: RenderContext,
-): InteractionModel | void {
-  surface.evidence?.begin('rows');
-  surface.evidence?.data(0);
-  const choropleth = spec as ChoroplethSpec;
-  const emphasis = context?.emphasis ?? null;
-  const content = drawTitleBlock(surface, tokens, size, choropleth.title);
-  const features = choropleth.geo?.features ?? [];
-  if (features.length === 0 || content.width <= 0 || content.height <= 0) {
-    drawNoData(surface, tokens, content);
-    return;
-  }
-
-  // Join data rows to features by key.
-  const readKey = accessor(choropleth.encoding.key.field);
-  const readColor = accessor(choropleth.encoding.color.field);
+function joinedRows(spec: ChoroplethSpec): {
+  readKey: (row: Datum) => unknown;
+  valueByKey: Map<string, number>;
+  rowByKey: Map<string, Datum>;
+} {
+  const readKey = accessor(spec.encoding.key.field);
+  const readColor = accessor(spec.encoding.color.field);
   const valueByKey = new Map<string, number>();
   const rowByKey = new Map<string, Datum>();
-  for (const row of choropleth.data ?? []) {
+  for (const row of spec.data ?? []) {
     const datum = row as Datum;
     const k = toKey(readKey(datum));
     const v = toNumber(readColor(datum));
@@ -255,10 +172,16 @@ export function drawChoropleth(
       rowByKey.set(k, datum);
     }
   }
+  return { readKey, valueByKey, rowByKey };
+}
 
-  const projection = choropleth.projection ?? 'mercator';
+function projectFeatures(
+  spec: ChoroplethSpec,
+  features: GeoFeature[],
+  joined: ReturnType<typeof joinedRows>,
+): ProjectedFeatures {
+  const projection = spec.projection ?? 'mercator';
   const project = projector(projection, projection === 'identity' ? 0 : centralMeridian(features));
-  const flipY = projection !== 'identity';
   const projected: ProjectedFeature[] = [];
   let minX = Infinity;
   let maxX = -Infinity;
@@ -268,9 +191,9 @@ export function drawChoropleth(
   let vMax = -Infinity;
 
   for (const feature of features) {
-    const key = featureKey(feature, choropleth.featureId);
-    const value = valueByKey.has(key) ? valueByKey.get(key)! : null;
-    const row = rowByKey.get(key);
+    const key = featureKey(feature, spec.featureId);
+    const value = joined.valueByKey.has(key) ? joined.valueByKey.get(key)! : null;
+    const row = joined.rowByKey.get(key);
     if (value != null) {
       if (value < vMin) vMin = value;
       if (value > vMax) vMax = value;
@@ -293,43 +216,37 @@ export function drawChoropleth(
       }
       if (rings.length) polys.push(rings);
     }
-    projected.push({ key, rawKey: row ? readKey(row) : key, name: featureName(feature, key), value, row, polys });
+    projected.push({
+      key,
+      rawKey: row ? joined.readKey(row) : key,
+      name: featureName(feature, key),
+      value,
+      row,
+      polys,
+    });
   }
 
-  const spanX = maxX - minX;
-  const spanY = maxY - minY;
-  if (!(spanX > 0) || !(spanY > 0)) {
-    drawNoData(surface, tokens, content);
-    return;
-  }
+  return { projected, minX, maxX, minY, maxY, vMin, vMax, flipY: projection !== 'identity' };
+}
 
-  const labelSize = tokens.font.size.small;
-  const legendHeight = vMax >= vMin ? Math.ceil(labelSize + 26) : 0;
-  const mapRect: Rect = {
-    x: content.x,
-    y: content.y,
-    width: content.width,
-    height: Math.max(10, content.height - legendHeight),
-  };
-
+function screenFeatures(
+  projected: readonly ProjectedFeature[],
+  bounds: Pick<ProjectedFeatures, 'minX' | 'maxX' | 'minY' | 'maxY' | 'flipY'>,
+  mapRect: Rect,
+  colorOf: (value: number | null) => string,
+): ScreenFeature[] {
+  const spanX = bounds.maxX - bounds.minX;
+  const spanY = bounds.maxY - bounds.minY;
   const scale = Math.min(mapRect.width / spanX, mapRect.height / spanY);
   const drawW = spanX * scale;
   const drawH = spanY * scale;
   const offsetX = mapRect.x + (mapRect.width - drawW) / 2;
   const offsetY = mapRect.y + (mapRect.height - drawH) / 2;
-  const sx = (x: number): number => offsetX + (x - minX) * scale;
+  const sx = (x: number): number => offsetX + (x - bounds.minX) * scale;
   const sy = (y: number): number =>
-    flipY ? offsetY + (maxY - y) * scale : offsetY + (y - minY) * scale;
+    bounds.flipY ? offsetY + (bounds.maxY - y) * scale : offsetY + (y - bounds.minY) * scale;
 
-  const hasValues = vMax >= vMin;
-  const domain: [number, number] = hasValues ? [vMin, vMax] : [0, 1];
-  const cscale = sequentialColorScale({
-    domain,
-    interpolator: sequential(choropleth.scheme ?? 'teal'),
-  });
-  const noDataFill = withAlpha(tokens.color.textMuted, 0.14);
-
-  const screen: ScreenFeature[] = projected.map((pf) => {
+  return projected.map((pf) => {
     let cx = 0;
     let cy = 0;
     let count = 0;
@@ -351,22 +268,45 @@ export function drawChoropleth(
       name: pf.name,
       value: pf.value,
       row: pf.row,
-      color: pf.value == null ? noDataFill : rgbaToCss(cscale.map(pf.value)),
+      color: colorOf(pf.value),
       polys,
       cx: count ? cx / count : 0,
       cy: count ? cy / count : 0,
     };
   });
+}
 
+function featureBounds(feature: ScreenFeature): Rect | null {
+  let left = Infinity;
+  let top = Infinity;
+  let right = -Infinity;
+  let bottom = -Infinity;
+  for (const polygon of feature.polys)
+    for (const ring of polygon)
+      for (const [x, y] of ring) {
+        left = Math.min(left, x);
+        right = Math.max(right, x);
+        top = Math.min(top, y);
+        bottom = Math.max(bottom, y);
+      }
+  return left === Infinity ? null : { x: left, y: top, width: right - left, height: bottom - top };
+}
+
+function paintChoroplethRegions(
+  surface: Surface,
+  spec: ChoroplethSpec,
+  tokens: ThemeTokens,
+  screen: readonly ScreenFeature[],
+  emphasis: RenderContext['emphasis'] | null,
+  pen: RoughPen | null,
+): number {
   const ctx = surface.marks.ctx;
   const representedRows = new Set<Datum>();
-  const sketch = resolveSketch(spec);
-  const pen = sketch ? new RoughPen(ctx, sketch) : null;
   ctx.save();
   ctx.lineJoin = 'round';
   ctx.setLineDash([]);
   for (const f of screen) {
-    const alpha = rowAlpha(emphasis, f.row ?? { [choropleth.encoding.key.field]: f.key });
+    const alpha = rowAlpha(emphasis, f.row ?? { [spec.encoding.key.field]: f.key });
     const boundary = dataBoundary(tokens, alpha);
     ctx.strokeStyle = boundary.color;
     ctx.lineWidth = boundary.width;
@@ -387,36 +327,15 @@ export function drawChoropleth(
     }
     // Hand-drawn region outlines: the rough offset auto-scales with segment
     // length, so fine coastline detail stays crisp while broad borders wobble.
-    if (pen) {
-      ctx.globalAlpha = boundary.opacity;
-      for (const polygon of f.polys) {
-        for (const ring of polygon) {
-          pen.polygon(
-            ring.map(([x, y]) => ({ x, y })),
-            { stroke: boundary.color, strokeWidth: boundary.width },
-          );
-        }
-      }
-    }
-    if (f.polys.length && f.value != null) {
-      let left = Infinity;
-      let top = Infinity;
-      let right = -Infinity;
-      let bottom = -Infinity;
-      for (const polygon of f.polys)
-        for (const ring of polygon)
-          for (const [x, y] of ring) {
-            left = Math.min(left, x);
-            right = Math.max(right, x);
-            top = Math.min(top, y);
-            bottom = Math.max(bottom, y);
-          }
+    if (pen) drawRoughOutlines(ctx, pen, f, boundary);
+    const bounds = f.value == null ? null : featureBounds(f);
+    if (bounds) {
       surface.evidence?.mark(
         'region',
-        left,
-        top,
-        right - left,
-        bottom - top,
+        bounds.x,
+        bounds.y,
+        bounds.width,
+        bounds.height,
         f.color,
         alpha,
         undefined,
@@ -430,10 +349,145 @@ export function drawChoropleth(
     ctx.globalAlpha = 1;
   }
   ctx.restore();
-  surface.evidence?.data(representedRows.size);
+  return representedRows.size;
+}
+
+function drawRoughOutlines(
+  ctx: CanvasRenderingContext2D,
+  pen: RoughPen,
+  feature: ScreenFeature,
+  boundary: ReturnType<typeof dataBoundary>,
+): void {
+  ctx.globalAlpha = boundary.opacity;
+  for (const polygon of feature.polys) {
+    for (const ring of polygon) {
+      pen.polygon(
+        ring.map(([x, y]) => ({ x, y })),
+        { stroke: boundary.color, strokeWidth: boundary.width },
+      );
+    }
+  }
+}
+
+function containsFeature(feature: ScreenFeature, px: number, py: number): boolean {
+  for (const polygon of feature.polys) {
+    let inside = false;
+    if (polygon.length && pointInRing(px, py, polygon[0])) {
+      inside = true;
+      for (let i = 1; i < polygon.length; i += 1) {
+        if (pointInRing(px, py, polygon[i])) inside = false;
+      }
+      if (inside) return true;
+    }
+  }
+  return false;
+}
+
+function buildChoroplethInteraction(
+  spec: ChoroplethSpec,
+  tokens: ThemeTokens,
+  mapRect: Rect,
+  screen: readonly ScreenFeature[],
+): InteractionModel {
+  const colorLabel = spec.encoding.color.title ?? spec.encoding.color.field;
+  return {
+    region: mapRect,
+    hitTest: (px, py) => {
+      const f = screen.find((feature) => containsFeature(feature, px, py));
+      if (!f) return null;
+      return {
+        key: f.key,
+        anchorX: px,
+        anchorY: py,
+        content: {
+          title: f.name,
+          rows: [
+            {
+              swatch: f.color,
+              label: colorLabel,
+              value: f.value == null ? 'no data' : formatValue(f.value, spec.encoding.color.format),
+            },
+          ],
+        },
+        draw: (ictx) => {
+          ictx.save();
+          ictx.lineJoin = 'round';
+          ictx.strokeStyle = tokens.color.text;
+          ictx.lineWidth = 1.5;
+          for (const polygon of f.polys) {
+            ictx.beginPath();
+            for (const ring of polygon) {
+              ring.forEach(([x, y], i) => (i === 0 ? ictx.moveTo(x, y) : ictx.lineTo(x, y)));
+              ictx.closePath();
+            }
+            ictx.stroke();
+          }
+          ictx.restore();
+        },
+      };
+    },
+    pick: (px, py) => {
+      const f = screen.find((feature) => containsFeature(feature, px, py));
+      return f ? { kind: 'point', fields: [spec.encoding.key.field], tuples: [[f.rawKey]] } : null;
+    },
+  };
+}
+
+export function drawChoropleth(
+  surface: Surface,
+  spec: ChartSpec,
+  tokens: ThemeTokens,
+  size: Size,
+  context?: RenderContext,
+): InteractionModel | void {
+  surface.evidence?.begin('rows');
+  surface.evidence?.data(0);
+  const choropleth = spec as ChoroplethSpec;
+  const emphasis = context?.emphasis ?? null;
+  const content = drawTitleBlock(surface, tokens, size, choropleth.title);
+  const features = choropleth.geo?.features ?? [];
+  if (features.length === 0 || content.width <= 0 || content.height <= 0) {
+    drawNoData(surface, tokens, content);
+    return;
+  }
+
+  const projected = projectFeatures(choropleth, features, joinedRows(choropleth));
+  const spanX = projected.maxX - projected.minX;
+  const spanY = projected.maxY - projected.minY;
+  if (!(spanX > 0) || !(spanY > 0)) {
+    drawNoData(surface, tokens, content);
+    return;
+  }
+
+  const labelSize = tokens.font.size.small;
+  const legendHeight = projected.vMax >= projected.vMin ? Math.ceil(labelSize + 26) : 0;
+  const mapRect: Rect = {
+    x: content.x,
+    y: content.y,
+    width: content.width,
+    height: Math.max(10, content.height - legendHeight),
+  };
+
+  const hasValues = projected.vMax >= projected.vMin;
+  const domain: [number, number] = hasValues ? [projected.vMin, projected.vMax] : [0, 1];
+  const cscale = sequentialColorScale({
+    domain,
+    interpolator: sequential(choropleth.scheme ?? 'teal'),
+  });
+  const noDataFill = withAlpha(tokens.color.textMuted, 0.14);
+  const screen = screenFeatures(
+    projected.projected,
+    projected,
+    mapRect,
+    (value) => (value == null ? noDataFill : rgbaToCss(cscale.map(value))),
+  );
+  const sketch = resolveSketch(spec);
+  const pen = sketch ? new RoughPen(surface.marks.ctx, sketch) : null;
+  const represented = paintChoroplethRegions(surface, choropleth, tokens, screen, emphasis, pen);
+  surface.evidence?.data(represented);
 
   if (legendHeight > 0) {
-    drawLegend(
+    drawColorRampLegend(
       surface,
       tokens,
       {
@@ -442,82 +496,20 @@ export function drawChoropleth(
         width: content.width,
         height: legendHeight,
       },
-      domain,
-      choropleth.scheme ?? 'teal',
-      choropleth.encoding.color.format,
+      {
+        domain,
+        scheme: choropleth.scheme ?? 'teal',
+        format: choropleth.encoding.color.format,
+        widthRatio: 0.5,
+        minWidth: 120,
+        maxWidth: 240,
+        path: '/encoding/color',
+      },
     );
   }
 
   const tt = choropleth.tooltip;
   if (tt === false || (tt && typeof tt === 'object' && tt.show === false)) return;
 
-  const colorLabel = choropleth.encoding.color.title ?? choropleth.encoding.color.field;
-  return {
-    region: mapRect,
-    hitTest: (px, py) => {
-      for (const f of screen) {
-        let inside = false;
-        for (const polygon of f.polys) {
-          if (polygon.length && pointInRing(px, py, polygon[0])) {
-            inside = true;
-            for (let i = 1; i < polygon.length; i += 1) {
-              if (pointInRing(px, py, polygon[i])) inside = false;
-            }
-            if (inside) break;
-          }
-        }
-        if (!inside) continue;
-        return {
-          key: f.key,
-          anchorX: px,
-          anchorY: py,
-          content: {
-            title: f.name,
-            rows: [
-              {
-                swatch: f.color,
-                label: colorLabel,
-                value:
-                  f.value == null
-                    ? 'no data'
-                    : formatValue(f.value, choropleth.encoding.color.format),
-              },
-            ],
-          },
-          draw: (ictx) => {
-            ictx.save();
-            ictx.lineJoin = 'round';
-            ictx.strokeStyle = tokens.color.text;
-            ictx.lineWidth = 1.5;
-            for (const polygon of f.polys) {
-              ictx.beginPath();
-              for (const ring of polygon) {
-                ring.forEach(([x, y], i) => (i === 0 ? ictx.moveTo(x, y) : ictx.lineTo(x, y)));
-                ictx.closePath();
-              }
-              ictx.stroke();
-            }
-            ictx.restore();
-          },
-        };
-      }
-      return null;
-    },
-    pick: (px, py) => {
-      for (const f of screen) {
-        let inside = false;
-        for (const polygon of f.polys) {
-          if (polygon.length && pointInRing(px, py, polygon[0])) {
-            inside = true;
-            for (let i = 1; i < polygon.length; i += 1) {
-              if (pointInRing(px, py, polygon[i])) inside = false;
-            }
-            if (inside) break;
-          }
-        }
-        if (inside) return { kind: 'point', fields: [choropleth.encoding.key.field], tuples: [[f.rawKey]] };
-      }
-      return null;
-    },
-  };
+  return buildChoroplethInteraction(choropleth, tokens, mapRect, screen);
 }

@@ -173,6 +173,186 @@ function bandFillColor(gauge: GaugeSpec, value: number, tokens: ThemeTokens, acc
   return bands[last].color ?? palette[last % palette.length] ?? accent;
 }
 
+function gaugeLegendEntries(
+  gauge: GaugeSpec,
+  compare: number | null,
+  fill: string,
+  compareColor: string,
+  targetMark: number | null,
+  markColor: string,
+  track: string,
+): LegendEntry[] {
+  const showLegend = gauge.legend ?? compare != null;
+  const legendEntries: LegendEntry[] = [];
+  if (showLegend) {
+    legendEntries.push({ label: gauge.valueLabel ?? 'Actual', color: fill, symbol: 'square' });
+    if (compare != null) {
+      legendEntries.push({ label: gauge.compareLabel ?? 'Prior period', color: compareColor, symbol: 'square' });
+    }
+    // "Target" points at the threshold marker when one is set, else at the track
+    // (the full-scale goal, matching the mock's plain radial-progress legend).
+    legendEntries.push({ label: gauge.trackLabel ?? 'Target', color: targetMark != null ? markColor : track, symbol: 'square' });
+  }
+  return legendEntries;
+}
+
+interface GaugeGeometry {
+  dialW: number;
+  radius: number;
+  trackWidth: number;
+  cx: number;
+  cy: number;
+}
+
+function gaugeGeometry(content: Rect, captionReserve: number, legendW: number): GaugeGeometry {
+  const dialW = Math.max(40, content.width - legendW);
+  // The painted semicircle spans `radius + trackWidth/2` (plus a small target-marker
+  // overhang) on each side of the center, so size the radius to fit BOTH the dial
+  // width and the available height at any aspect ratio — otherwise a wide/short gauge
+  // clips its arc at the left/right edges once the outer padding is 0.
+  const availH = Math.max(0, content.height - captionReserve);
+  const provR = Math.max(18, Math.min(dialW / 2, availH));
+  const trackWidth = clamp(provR * 0.17, 14, 54);
+  const edgeGuard = trackWidth / 2 + clamp(trackWidth * 0.3, 4, 10) + 1;
+  const radius = Math.max(18, Math.min(provR, dialW / 2 - edgeGuard, availH - edgeGuard));
+  const cx = content.x + dialW / 2;
+  const blockH = radius + trackWidth / 2 + captionReserve;
+  const topMargin = Math.max(0, (content.height - blockH) / 2);
+  const cy = content.y + topMargin + radius + trackWidth / 2;
+  return { dialW, radius, trackWidth, cx, cy };
+}
+
+interface GaugeMarks {
+  shownText: string;
+  valueAngle: number;
+}
+
+function paintGaugeMarks(
+  ctx: CanvasRenderingContext2D,
+  pen: RoughPen | null,
+  gauge: GaugeSpec,
+  geom: GaugeGeometry,
+  tokens: ThemeTokens,
+  context: RenderContext | undefined,
+  values: { min: number; max: number; value: number; compare: number | null; targetMark: number | null },
+  colors: { fill: string; track: string; compareColor: string; markColor: string },
+): GaugeMarks {
+  const toAngle = (v: number): number => Math.PI - clamp((v - values.min) / (values.max - values.min), 0, 1) * Math.PI;
+  // The value fill and readout sweep from `from` to `value` as `sweepProgress`
+  // climbs 0→1: on entrance `from` is `min` (fills from empty); on a data update
+  // the runtime passes the previous value so the arc animates between the two.
+  const sweepT = context?.sweepProgress ?? 1;
+  const from = context?.valueFrom ?? values.min;
+  const displayValue = from + (values.value - from) * sweepT;
+  const shownText = formatCountUp(displayValue, values.value, gauge.format);
+  const valueAngle = toAngle(displayValue);
+
+  // 1) Full track ("Target").
+  strokePoints(ctx, pen, arcPoints(geom.cx, geom.cy, geom.radius, Math.PI, 0), colors.track, geom.trackWidth);
+  // 2) Value fill ("Actual") drawn over the track from the start to the value.
+  if (valueAngle < Math.PI) {
+    strokePoints(ctx, pen, arcPoints(geom.cx, geom.cy, geom.radius, Math.PI, valueAngle), colors.fill, geom.trackWidth);
+  }
+  // 3) Comparison ("Prior period") — a thinner concentric arc just inside the track.
+  if (values.compare != null) {
+    const innerWidth = clamp(geom.trackWidth * 0.42, 6, 22);
+    const innerRadius = Math.max(geom.radius * 0.35, geom.radius - geom.trackWidth / 2 - 2 - innerWidth / 2);
+    // Tween the compare arc from its previous value on data update (compareFrom),
+    // mirroring the value arc, instead of always re-sweeping from `min`.
+    const compareFrom = context?.compareFrom ?? values.min;
+    const displayCompare = compareFrom + (values.compare - compareFrom) * sweepT;
+    const compareAngle = toAngle(displayCompare);
+    if (compareAngle < Math.PI) {
+      strokePoints(ctx, pen, arcPoints(geom.cx, geom.cy, innerRadius, Math.PI, compareAngle), colors.compareColor, innerWidth);
+    }
+  }
+  // 4) Target threshold — a clear marker crossing the band (a thin radial notch that
+  // overhangs both edges), so a goal line reads at a glance without a full needle.
+  if (values.targetMark != null) {
+    const a = toAngle(values.targetMark);
+    const overhang = clamp(geom.trackWidth * 0.3, 4, 10);
+    const outer = pointOnArc(geom.cx, geom.cy, geom.radius + geom.trackWidth / 2 + overhang, a);
+    const inner = pointOnArc(geom.cx, geom.cy, geom.radius - geom.trackWidth / 2 - overhang, a);
+    strokePoints(ctx, pen, [outer, inner], colors.markColor, 3, 'round');
+  }
+  return { shownText, valueAngle };
+}
+
+function addGaugeReadout(
+  surface: Surface,
+  tokens: ThemeTokens,
+  content: Rect,
+  geom: GaugeGeometry,
+  valueAngle: number,
+  fill: string,
+  shownText: string,
+  caption: string,
+): void {
+  const valueSize = clamp(geom.radius * 0.5, 22, 72);
+  surface.evidence?.mark('value', content.x, geom.cy - geom.radius - geom.trackWidth / 2, geom.dialW,
+    geom.radius + geom.trackWidth / 2 + valueSize / 2, valueAngle < Math.PI ? fill : tokens.color.text);
+  addOverlayText(surface, tokens, {
+    left: content.x,
+    top: geom.cy - geom.radius * 0.32 - valueSize / 2,
+    width: geom.dialW,
+    text: shownText,
+    color: tokens.color.text,
+    size: valueSize,
+    weight: tokens.font.weight.bold,
+    align: 'center',
+    background: surface.evidence?.background,
+    path: '/value',
+  });
+  addOverlayText(surface, tokens, {
+    left: content.x,
+    top: geom.cy + 8,
+    width: geom.dialW,
+    text: caption,
+    color: tokens.color.textMuted,
+    size: tokens.font.size.small,
+    align: 'center',
+    background: surface.evidence?.background,
+    path: '/label',
+  });
+}
+
+function buildGaugeInteraction(
+  content: Rect,
+  geom: GaugeGeometry,
+  captionReserve: number,
+  gauge: GaugeSpec,
+  caption: string,
+  valueText: string,
+  compare: number | null,
+  target: number | null,
+): InteractionModel {
+  const hitTest = (px: number, py: number) => {
+    const withinDial =
+      px >= geom.cx - geom.radius - geom.trackWidth &&
+      px <= geom.cx + geom.radius + geom.trackWidth &&
+      py >= geom.cy - geom.radius - geom.trackWidth &&
+      py <= geom.cy + captionReserve + 4;
+    if (!withinDial) return null;
+    const rows: TooltipRow[] = [{ label: gauge.valueLabel ?? 'value', value: valueText }];
+    if (compare != null) {
+      rows.push({ label: gauge.compareLabel ?? 'prior period', value: formatValue(compare, gauge.format), muted: true });
+    }
+    if (target != null) rows.push({ label: 'target', value: formatValue(target, gauge.format), muted: true });
+    return {
+      key: 'value',
+      anchorX: px,
+      anchorY: py,
+      content: { title: caption, rows },
+    };
+  };
+
+  return {
+    region: { x: content.x, y: content.y, width: content.width, height: content.height },
+    hitTest,
+    pick: () => null,
+  };
+}
+
 export function drawGauge(
   surface: Surface,
   spec: ChartSpec,
@@ -222,134 +402,30 @@ export function drawGauge(
 
   const valueText = formatValue(value, gauge.format);
   const caption = gauge.label ?? titleText(gauge.title) ?? valueField(gauge.value) ?? 'Value';
-  const captionSize = tokens.font.size.small;
-  const captionReserve = captionSize + 16;
+  const captionReserve = tokens.font.size.small + 16;
 
   // Legend (top-right). Reserving a right column shifts the dial left, giving the
   // mock's "big value under the arc, legend in the empty top-right" layout.
-  const showLegend = gauge.legend ?? compare != null;
-  const legendEntries: LegendEntry[] = [];
-  if (showLegend) {
-    legendEntries.push({ label: gauge.valueLabel ?? 'Actual', color: fill, symbol: 'square' });
-    if (compare != null) {
-      legendEntries.push({ label: gauge.compareLabel ?? 'Prior period', color: compareColor, symbol: 'square' });
-    }
-    // "Target" points at the threshold marker when one is set, else at the track
-    // (the full-scale goal, matching the mock's plain radial-progress legend).
-    legendEntries.push({ label: gauge.trackLabel ?? 'Target', color: targetMark != null ? markColor : track, symbol: 'square' });
-  }
+  const legendEntries = gaugeLegendEntries(gauge, compare, fill, compareColor, targetMark, markColor, track);
   const legendFont = fontString(tokens.font.size.small, tokens.font.family, tokens.font.weight.normal);
   const legendW = legendEntries.length ? measureLegendWidth(legendEntries, legendFont) + 12 : 0;
-
-  const dialW = Math.max(40, content.width - legendW);
-  // The painted semicircle spans `radius + trackWidth/2` (plus a small target-marker
-  // overhang) on each side of the center, so size the radius to fit BOTH the dial
-  // width and the available height at any aspect ratio — otherwise a wide/short gauge
-  // clips its arc at the left/right edges once the outer padding is 0.
-  const availH = Math.max(0, content.height - captionReserve);
-  const provR = Math.max(18, Math.min(dialW / 2, availH));
-  const trackWidth = clamp(provR * 0.17, 14, 54);
-  const edgeGuard = trackWidth / 2 + clamp(trackWidth * 0.3, 4, 10) + 1;
-  const radius = Math.max(18, Math.min(provR, dialW / 2 - edgeGuard, availH - edgeGuard));
-  const cx = content.x + dialW / 2;
-  const blockH = radius + trackWidth / 2 + captionReserve;
-  const topMargin = Math.max(0, (content.height - blockH) / 2);
-  const cy = content.y + topMargin + radius + trackWidth / 2;
-
-  const toAngle = (v: number): number => Math.PI - clamp((v - min) / (max - min), 0, 1) * Math.PI;
-  // The value fill and readout sweep from `from` to `value` as `sweepProgress`
-  // climbs 0→1: on entrance `from` is `min` (fills from empty); on a data update
-  // the runtime passes the previous value so the arc animates between the two.
-  const sweepT = context?.sweepProgress ?? 1;
-  const from = context?.valueFrom ?? min;
-  const displayValue = from + (value - from) * sweepT;
-  const shownText = formatCountUp(displayValue, value, gauge.format);
-  const valueAngle = toAngle(displayValue);
-
-  // 1) Full track ("Target").
-  strokePoints(ctx, pen, arcPoints(cx, cy, radius, Math.PI, 0), track, trackWidth);
-  // 2) Value fill ("Actual") drawn over the track from the start to the value.
-  if (valueAngle < Math.PI) {
-    strokePoints(ctx, pen, arcPoints(cx, cy, radius, Math.PI, valueAngle), fill, trackWidth);
-  }
-  // 3) Comparison ("Prior period") — a thinner concentric arc just inside the track.
-  if (compare != null) {
-    const innerWidth = clamp(trackWidth * 0.42, 6, 22);
-    const innerRadius = Math.max(radius * 0.35, radius - trackWidth / 2 - 2 - innerWidth / 2);
-    // Tween the compare arc from its previous value on data update (compareFrom),
-    // mirroring the value arc, instead of always re-sweeping from `min`.
-    const compareFrom = context?.compareFrom ?? min;
-    const displayCompare = compareFrom + (compare - compareFrom) * sweepT;
-    const compareAngle = toAngle(displayCompare);
-    if (compareAngle < Math.PI) {
-      strokePoints(ctx, pen, arcPoints(cx, cy, innerRadius, Math.PI, compareAngle), compareColor, innerWidth);
-    }
-  }
-  // 4) Target threshold — a clear marker crossing the band (a thin radial notch that
-  // overhangs both edges), so a goal line reads at a glance without a full needle.
-  if (targetMark != null) {
-    const a = toAngle(targetMark);
-    const overhang = clamp(trackWidth * 0.3, 4, 10);
-    const outer = pointOnArc(cx, cy, radius + trackWidth / 2 + overhang, a);
-    const inner = pointOnArc(cx, cy, radius - trackWidth / 2 - overhang, a);
-    strokePoints(ctx, pen, [outer, inner], markColor, 3, 'round');
-  }
+  const geom = gaugeGeometry(content, captionReserve, legendW);
+  const { shownText, valueAngle } = paintGaugeMarks(
+    ctx,
+    pen,
+    gauge,
+    geom,
+    tokens,
+    context,
+    { min, max, value, compare, targetMark },
+    { fill, track, compareColor, markColor },
+  );
 
   if (legendEntries.length) {
     drawGaugeLegend(surface, tokens, { x: content.x, y: content.y, width: content.width, height: content.height }, legendEntries);
   }
 
   // Big value readout centered inside the semicircle; caption just below the diameter.
-  const valueSize = clamp(radius * 0.5, 22, 72);
-  surface.evidence?.mark('value', content.x, cy - radius - trackWidth / 2, dialW,
-    radius + trackWidth / 2 + valueSize / 2, valueAngle < Math.PI ? fill : tokens.color.text);
-  addOverlayText(surface, tokens, {
-    left: content.x,
-    top: cy - radius * 0.32 - valueSize / 2,
-    width: dialW,
-    text: shownText,
-    color: tokens.color.text,
-    size: valueSize,
-    weight: tokens.font.weight.bold,
-    align: 'center',
-    background: surface.evidence?.background,
-    path: '/value',
-  });
-  addOverlayText(surface, tokens, {
-    left: content.x,
-    top: cy + 8,
-    width: dialW,
-    text: caption,
-    color: tokens.color.textMuted,
-    size: captionSize,
-    align: 'center',
-    background: surface.evidence?.background,
-    path: '/label',
-  });
-
-  const hitTest = (px: number, py: number) => {
-    const withinDial =
-      px >= cx - radius - trackWidth &&
-      px <= cx + radius + trackWidth &&
-      py >= cy - radius - trackWidth &&
-      py <= cy + captionReserve + 4;
-    if (!withinDial) return null;
-    const rows: TooltipRow[] = [{ label: gauge.valueLabel ?? 'value', value: valueText }];
-    if (compare != null) {
-      rows.push({ label: gauge.compareLabel ?? 'prior period', value: formatValue(compare, gauge.format), muted: true });
-    }
-    if (target != null) rows.push({ label: 'target', value: formatValue(target, gauge.format), muted: true });
-    return {
-      key: 'value',
-      anchorX: px,
-      anchorY: py,
-      content: { title: caption, rows },
-    };
-  };
-
-  return {
-    region: { x: content.x, y: content.y, width: content.width, height: content.height },
-    hitTest,
-    pick: () => null,
-  };
+  addGaugeReadout(surface, tokens, content, geom, valueAngle, fill, shownText, caption);
+  return buildGaugeInteraction(content, geom, captionReserve, gauge, caption, valueText, compare, target);
 }
