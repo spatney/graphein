@@ -34,6 +34,7 @@ import {
   drawTrendlines,
   drawTrendlineLabels,
   type CartesianRenderer,
+  type CustomRenderer,
 } from '../charts';
 import { kpiSparklineSeries } from '../charts/kpi';
 import { InteractionController, buildCartesianInteraction } from '../interaction';
@@ -352,64 +353,75 @@ export function render(
   }
   const hostListeners = new Set<SelectionChangeListener>();
 
+  class ChartRuntime {
+    beginFrame(animateEntrance: boolean) {
+      frameController?.abort('redraw');
+      frameController = new AbortController();
+      const frameSignal = frameController.signal;
+      entrance?.cancel();
+      entrance = undefined;
+      updateTransition?.cancel();
+      updateTransition = undefined;
+      preview?.destroy();
+      preview = undefined;
+
+      const tokens = resolveSketchTokens(currentSpec);
+      const size = resolveSize(container, currentSpec);
+      lastDrawnW = size.width;
+      lastDrawnH = size.height;
+      lastDpr = getDevicePixelRatio();
+      surface.resize(size.width, size.height, lastDpr);
+      surface.root.removeAttribute('data-graphein-ready');
+      surface.root.style.opacity = '';
+      surface.root.style.transform = '';
+      surface.clear();
+      paintBackground(surface, tokens, currentSpec.background);
+
+      const anim = resolveEntrance(currentSpec.animation, {
+        reducedMotion: prefersReducedMotion(),
+        disabled: !animateEntrance || options?.synchronous === true || globalThis.__GRAPHEIN_DISABLE_ANIM === true,
+      });
+      return { tokens, size, anim, frameSignal };
+    }
+
+    prepareData(tokens: ThemeTokens, size: Size) {
+      const filterValues = resolveFilterValues(currentSpec.filter, store);
+      const baseData = effectiveData();
+      const type = currentSpec.type;
+      let colorDomain: readonly string[] | undefined;
+      if (CARTESIAN_TYPES.has(type)) {
+        const sourceSpec = { ...currentSpec, data: baseData } as CartesianChartSpec;
+        const field = seriesFieldIdentity(sourceSpec, baseData);
+        if (field !== retainedSeriesField) retainedColorKeys = [];
+        retainedSeriesField = field;
+        retainedColorKeys = seriesColorDomain(sourceSpec, retainedColorKeys);
+        colorDomain = retainedColorKeys;
+      } else {
+        retainedSeriesField = undefined;
+        retainedColorKeys = [];
+      }
+      const filtered = filterValues.length ? filterRows(baseData, filterValues) : baseData;
+      surface.evidence.reset(size, filtered.length, currentSpec.background ?? tokens.color.background);
+      const effectiveSpec =
+        filtered === (currentSpec.data ?? EMPTY_DATA)
+          ? currentSpec
+          : ({ ...currentSpec, data: filtered } as ChartSpec);
+      const emphasis = resolveEmphasis(currentSpec.highlight, store, DIM_ALPHA);
+      const ownParam = currentSpec.params?.[0];
+      return { baseData, type, colorDomain, filtered, effectiveSpec, emphasis, ownParam };
+    }
+  }
+
+  const runtime = new ChartRuntime();
+
   const draw = (
     animateEntrance: boolean,
     valueTweenFrom?: number,
     compareTweenFrom?: number,
     sparklineTweenFrom?: number[],
   ): void => {
-    frameController?.abort('redraw');
-    frameController = new AbortController();
-    const frameSignal = frameController.signal;
-    entrance?.cancel();
-    entrance = undefined;
-    updateTransition?.cancel();
-    updateTransition = undefined;
-    preview?.destroy();
-    preview = undefined;
-
-    const tokens = resolveSketchTokens(currentSpec);
-    const size = resolveSize(container, currentSpec);
-    lastDrawnW = size.width;
-    lastDrawnH = size.height;
-    lastDpr = getDevicePixelRatio();
-    surface.resize(size.width, size.height, lastDpr);
-    surface.root.removeAttribute('data-graphein-ready');
-    surface.root.style.opacity = '';
-    surface.root.style.transform = '';
-    surface.clear();
-    paintBackground(surface, tokens, currentSpec.background);
-
-    const anim = resolveEntrance(currentSpec.animation, {
-      reducedMotion: prefersReducedMotion(),
-      disabled: !animateEntrance || options?.synchronous === true || globalThis.__GRAPHEIN_DISABLE_ANIM === true,
-    });
-
-    // Resolve interactivity for this frame: the rows after cross-filtering, and
-    // the highlight (emphasis) to dim non-selected marks.
-    const filterValues = resolveFilterValues(currentSpec.filter, store);
-    const baseData = effectiveData();
-    const type = currentSpec.type;
-    let colorDomain: readonly string[] | undefined;
-    if (CARTESIAN_TYPES.has(type)) {
-      const sourceSpec = { ...currentSpec, data: baseData } as CartesianChartSpec;
-      const field = seriesFieldIdentity(sourceSpec, baseData);
-      if (field !== retainedSeriesField) retainedColorKeys = [];
-      retainedSeriesField = field;
-      retainedColorKeys = seriesColorDomain(sourceSpec, retainedColorKeys);
-      colorDomain = retainedColorKeys;
-    } else {
-      retainedSeriesField = undefined;
-      retainedColorKeys = [];
-    }
-    const filtered = filterValues.length ? filterRows(baseData, filterValues) : baseData;
-    surface.evidence.reset(size, filtered.length, currentSpec.background ?? tokens.color.background);
-    const effectiveSpec =
-      filtered === (currentSpec.data ?? EMPTY_DATA)
-        ? currentSpec
-        : ({ ...currentSpec, data: filtered } as ChartSpec);
-    const emphasis = resolveEmphasis(currentSpec.highlight, store, DIM_ALPHA);
-    const ownParam = currentSpec.params?.[0];
+    const { tokens, size, anim, frameSignal } = runtime.beginFrame(animateEntrance);
+    const { baseData, type, colorDomain, filtered, effectiveSpec, emphasis, ownParam } = runtime.prepareData(tokens, size);
 
     let interactionModel: InteractionModel | null = null;
     let reportModel: CartesianModel | undefined;
@@ -504,13 +516,13 @@ export function render(
             // into its context (number roll-up / arc sweep). The final frame is
             // pixel-identical to the static draw above.
             const key = COUNT_UP_TYPES.has(type) ? 'valueProgress' : 'sweepProgress';
-            entrance = runCustomProgress(anim, finishEntrance, (t) => {
-              surface.overlay.replaceChildren();
-              surface.marks.clear();
-              surface.labels.clear();
-              surface.evidence.reset(size, filtered.length, currentSpec.background ?? tokens.color.background);
-              paintBackground(surface, tokens, currentSpec.background);
-              renderer(surface, effectiveSpec, tokens, size, { ...ctx, [key]: t });
+            entrance = runCustomRendererProgress(surface, renderer, effectiveSpec, tokens, size, {
+              anim,
+              onDone: finishEntrance,
+              dataLength: filtered.length,
+              background: currentSpec.background,
+              context: ctx,
+              progressKey: key,
             });
           } else {
             entrance = runFadeEntrance(surface, anim, finishEntrance);
@@ -530,19 +542,18 @@ export function render(
           });
           if (tween.enabled) {
             const key = COUNT_UP_TYPES.has(type) ? 'valueProgress' : 'sweepProgress';
-            entrance = runCustomProgress(tween, finishEntrance, (t) => {
-              surface.overlay.replaceChildren();
-              surface.marks.clear();
-              surface.labels.clear();
-              surface.evidence.reset(size, filtered.length, currentSpec.background ?? tokens.color.background);
-              paintBackground(surface, tokens, currentSpec.background);
-              renderer(surface, effectiveSpec, tokens, size, {
-                ...ctx,
+            entrance = runCustomRendererProgress(surface, renderer, effectiveSpec, tokens, size, {
+              anim: tween,
+              onDone: finishEntrance,
+              dataLength: filtered.length,
+              background: currentSpec.background,
+              context: ctx,
+              progressKey: key,
+              extraContext: {
                 valueFrom: valueTweenFrom,
                 compareFrom: compareTweenFrom,
                 sparklineFrom: sparklineTweenFrom,
-                [key]: t,
-              });
+              },
             });
           }
         }
@@ -983,6 +994,36 @@ function runCustomProgress(
       paint(1);
       onDone();
     },
+  });
+}
+
+function runCustomRendererProgress(
+  surface: Surface,
+  renderer: CustomRenderer,
+  spec: ChartSpec,
+  tokens: ThemeTokens,
+  size: Size,
+  options: {
+    anim: ResolvedEntrance;
+    onDone: () => void;
+    dataLength: number;
+    background?: string;
+    context: RenderContext;
+    progressKey: 'valueProgress' | 'sweepProgress';
+    extraContext?: Partial<RenderContext>;
+  },
+): AnimationHandle {
+  return runCustomProgress(options.anim, options.onDone, (t) => {
+    surface.overlay.replaceChildren();
+    surface.marks.clear();
+    surface.labels.clear();
+    surface.evidence.reset(size, options.dataLength, options.background ?? tokens.color.background);
+    paintBackground(surface, tokens, options.background);
+    renderer(surface, spec, tokens, size, {
+      ...options.context,
+      ...options.extraContext,
+      [options.progressKey]: t,
+    });
   });
 }
 
