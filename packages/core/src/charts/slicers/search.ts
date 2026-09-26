@@ -15,8 +15,7 @@ import type { RenderContext } from '../index';
 import { drawTitleBlock } from '../chrome';
 import { makeTextInput, mountSlicerShell } from '../../render/controls';
 import { fontString } from '../../render/text';
-import { roundedRect } from '../../shape';
-import { currentValue, publish, slicerLabel, observeSlicer, paintSlicerText } from './common';
+import { currentValue, publish, slicerLabel, observeSlicer, paintSlicerFieldSnapshot } from './common';
 
 export function drawSearch(
   surface: Surface,
@@ -118,39 +117,14 @@ function drawSearchCanvas(
   size: Size,
   context?: RenderContext,
 ): void {
-  const ctx = surface.marks.ctx;
   const rect = drawTitleBlock(surface, tokens, size, s.title ?? slicerLabel(s));
   const current = currentValue(s, context) as TextSelection | null;
   const value = current?.kind === 'text' ? current.query : '';
   const text = value || (s.placeholder ?? `Search ${s.field}…`);
   const h = Math.min(42, Math.max(32, rect.height));
   const y = rect.y + Math.max(0, (rect.height - h) * 0.12);
-  surface.evidence?.mark('control', rect.x, y, rect.width, h, tokens.color.text);
-
-  ctx.save();
-  ctx.beginPath();
-  roundedRect(ctx, rect.x, y, rect.width, h, tokens.radius.md);
-  ctx.fillStyle = tokens.color.surface;
-  ctx.fill();
-  ctx.lineWidth = 1;
-  ctx.strokeStyle = value ? tokens.color.accent : tokens.color.border;
-  ctx.stroke();
-  ctx.restore();
-
   const font = fontString(tokens.font.size.base, tokens.font.family, tokens.font.weight.normal);
-  ctx.save();
-  ctx.beginPath();
-  ctx.rect(rect.x + tokens.spacing.sm, y, Math.max(0, rect.width - tokens.spacing.sm * 2), h);
-  ctx.clip();
-  paintSlicerText(surface, {
-    x: rect.x + tokens.spacing.sm,
-    y: y + h / 2,
-    text,
-    font,
-    color: value ? tokens.color.text : tokens.color.textMuted,
-    size: tokens.font.size.base,
-    baseline: 'middle',
-  }, { background: tokens.color.surface,
-    clip: { x: rect.x + tokens.spacing.sm, y, width: Math.max(0, rect.width - tokens.spacing.sm * 2), height: h } });
-  ctx.restore();
+  paintSlicerFieldSnapshot(surface, tokens, {
+    rect, y, height: h, text, font, active: Boolean(value), textMuted: !value, rightInset: tokens.spacing.sm * 2,
+  });
 }

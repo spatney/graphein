@@ -138,34 +138,41 @@ export function drawDateRange(
     emit(min, max);
   };
 
-  if (s.presets !== false) {
-    const presets = document.createElement('div');
-    Object.assign(presets.style, {
-      display: 'flex',
-      flexWrap: 'wrap',
-      gap: `${tokens.spacing.xs}px`,
-      flex: '0 0 auto',
-    } as Partial<CSSStyleDeclaration>);
-    const setRange = (lo: number, hi: number): void => {
-      slider.set(lo, hi);
-      emit(lo, hi);
-    };
-    for (const days of [7, 30, 90]) {
-      const chip = makeChip(tokens, `Last ${days}d`);
-      chip.addEventListener('click', () => setRange(Math.max(min, addLocalDays(max, -days)), max));
-      presets.appendChild(chip);
-    }
-    const all = makeChip(tokens, 'All');
-    all.addEventListener('click', () => setRange(min, max));
-    presets.appendChild(all);
-    shell.body.appendChild(presets);
-  }
+  if (s.presets !== false) mountDateRangePresets(shell.body, tokens, min, max, (lo, hi) => {
+    slider.set(lo, hi);
+    emit(lo, hi);
+  });
 
   shell.body.appendChild(slider.el);
 
   const active = current?.kind === 'range' && (low > min || high < max);
   shell.setClear(active ? clear : null);
   observeSlicer(surface, shell.host, () => [slider.el], tokens, size, s.title);
+}
+
+function mountDateRangePresets(
+  host: HTMLElement,
+  tokens: ThemeTokens,
+  min: number,
+  max: number,
+  setRange: (lo: number, hi: number) => void,
+): void {
+  const presets = document.createElement('div');
+  Object.assign(presets.style, {
+    display: 'flex',
+    flexWrap: 'wrap',
+    gap: `${tokens.spacing.xs}px`,
+    flex: '0 0 auto',
+  } as Partial<CSSStyleDeclaration>);
+  for (const days of [7, 30, 90]) {
+    const chip = makeChip(tokens, `Last ${days}d`);
+    chip.addEventListener('click', () => setRange(Math.max(min, addLocalDays(max, -days)), max));
+    presets.appendChild(chip);
+  }
+  const all = makeChip(tokens, 'All');
+  all.addEventListener('click', () => setRange(min, max));
+  presets.appendChild(all);
+  host.appendChild(presets);
 }
 
 function drawDateRangeCanvas(
