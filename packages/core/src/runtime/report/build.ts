@@ -1,0 +1,216 @@
+import type { ChartSpec } from '../../spec/types';
+import { EvidenceLedger, type RenderEvidence } from '../../render/evidence';
+import { summarize } from '../../analyze/summarize';
+import {
+  CONTINUOUS_COLOR_TYPES,
+  MAX_DISTINGUISHABLE_SERIES,
+  SEVERITY_RANK,
+  VALUE_CHART_TYPES,
+} from './constants';
+import {
+  checkAnnotationOverflow,
+  checkAxisLabelDensity,
+  checkAxisLabelOverlap,
+  checkCategoryCount,
+  checkClippedMarks,
+  checkDegenerateAxis,
+  checkLegendOverflow,
+  checkTruncatedBaseline,
+  seriesCountOf,
+  tooManyColorsRepair,
+} from './cartesian';
+import { checkLabels, checkRecordedContrast, checkSuppressedLabels } from './text';
+import type { RenderDiagnostic, RenderReport, ReportInput } from './types';
+import { round, withAction } from './utils';
+
+interface MarkFacts {
+  seriesCount: number;
+  colorCount: number;
+  markCount: number;
+}
+
+const addDiagnostic = (diagnostics: RenderDiagnostic[]) => (d: RenderDiagnostic): void => {
+  diagnostics.push(withAction(d));
+};
+
+function snapshotEvidence(input: ReportInput): RenderEvidence {
+  if (input.evidence) return { ...input.evidence, coverage: { ...input.evidence.coverage } };
+  const unknown = new EvidenceLedger();
+  unknown.reset(input.size, input.data.length, input.spec.background ?? input.tokens.color.background);
+  return unknown.snapshot();
+}
+
+function collectMarkFacts(input: ReportInput): MarkFacts {
+  const { type, spec, data, model } = input;
+  const seriesColors = model ? model.series.map((s) => s.color) : [];
+  const seriesCount = model ? Math.max(model.series.length, 1) : seriesCountOf(spec, data);
+  const colorCount = model ? new Set(seriesColors).size || 1 : seriesCount;
+  const markCount = model
+    ? model.series.reduce((n, s) => n + s.rows.length, 0)
+    : data.length;
+  if (type) return { seriesCount, colorCount, markCount };
+  return { seriesCount, colorCount, markCount };
+}
+
+function checkBackingStore(evidence: RenderEvidence, add: (d: RenderDiagnostic) => void): void {
+  if (!evidence.backingStore?.clamped) return;
+  const { requestedDpr, effectiveDpr, pixelWidth, pixelHeight } = evidence.backingStore;
+  add({
+    code: 'backing-store-clamped',
+    severity: 'info',
+    message: `Canvas backing store DPR was lowered from ${round(requestedDpr)} to ${round(effectiveDpr)} to keep the ${pixelWidth}×${pixelHeight}px raster within safe limits.`,
+    details: { ...evidence.backingStore },
+    hint: 'Reduce the chart dimensions or requested DPR if you require the exact raster scale.',
+  });
+}
+
+function checkMarkEvidence(input: ReportInput, evidence: RenderEvidence, add: (d: RenderDiagnostic) => void): void {
+  const { type, spec, data, model } = input;
+  if (evidence.coverage.marks !== 'complete') {
+    add({
+      code: 'render-evidence-incomplete',
+      severity: 'warning',
+      message: 'The renderer did not provide complete logical-mark evidence; row counts cannot establish that this chart drew visible data.',
+      details: { coverage: evidence.coverage.marks },
+    });
+  } else if (evidence.marks.visible === 0 && (data.length > 0 ||
+    (VALUE_CHART_TYPES.has(type) && typeof (spec as { value?: unknown }).value === 'number'))) {
+    add({
+      code: 'no-visible-marks',
+      severity: 'warning',
+      message: 'No logical data marks have finite, visible bounds in the chart. Check usable values, the available space, and explicit scale domains.',
+      path: '/data',
+      details: { drawn: evidence.marks.drawn, visible: 0, inputRows: data.length, representation: evidence.data.representation },
+      hint: 'Inspect missing/invalid encoded values and the chart dimensions; do not substitute zero for missing data.',
+    });
+  }
+  if (evidence.geometry.nonFinite > 0) addInvalidGeometry(evidence, add);
+  if ((evidence.data.omittedRows ?? 0) > 0) addUnrepresentedData(evidence, add);
+  if (type === 'scatter' && model?.markStats && model.markStats.drawn < model.markStats.original) {
+    add({
+      code: 'scatter-quantized',
+      severity: 'info',
+      message: `Dense scatter rendering was quantized from ${model.markStats.original} to ${model.markStats.drawn} drawn points to keep interaction smooth.`,
+      details: { drawn: model.markStats.drawn, original: model.markStats.original },
+    });
+  }
+}
+
+function addInvalidGeometry(evidence: RenderEvidence, add: (d: RenderDiagnostic) => void): void {
+  add({
+    code: 'invalid-mark-geometry',
+    severity: 'error',
+    message: `${evidence.geometry.nonFinite} logical marks reached drawing with non-finite or negative geometry.`,
+    details: { count: evidence.geometry.nonFinite },
+  });
+}
+
+function addUnrepresentedData(evidence: RenderEvidence, add: (d: RenderDiagnostic) => void): void {
+  add({
+    code: 'unrepresented-data',
+    severity: 'warning',
+    message: `${evidence.data.omittedRows} of ${evidence.data.inputRows} effective rows were not represented by this visual.`,
+    path: '/data',
+    details: { ...evidence.data },
+    hint: 'Inspect missing values, unsupported values, joins, and duplicate positions; choose any data preparation explicitly.',
+  });
+}
+
+function checkEmptyState(input: ReportInput, markCount: number, add: (d: RenderDiagnostic) => void): void {
+  const { type, spec, data, model } = input;
+  // A value chart (kpi/gauge/bullet) with a literal numeric `value` needs no
+  // data array, so an empty `data` is expected — don't flag it.
+  const hasLiteralValue = VALUE_CHART_TYPES.has(type) && Number.isFinite((spec as { value?: unknown }).value);
+  if (data.length === 0 && !hasLiteralValue) {
+    add({ code: 'empty-data', severity: 'warning', message: 'No data rows to plot — the chart renders empty.' });
+  }
+  const plot = model?.plot;
+  if (plot && (plot.width <= 1 || plot.height <= 1)) {
+    add({
+      code: 'empty-plot',
+      severity: 'error',
+      message: `Plot area collapsed to ${round(plot.width)}×${round(plot.height)}px — nothing can be drawn. Increase the chart size or reduce chrome (title/legend/axis labels).`,
+    });
+  } else if (markCount > 0 && model && model.series.every((s) => s.rows.length === 0)) {
+    add({
+      code: 'empty-plot',
+      severity: 'warning',
+      message: 'Every series resolved to zero rows after binding — check the encoding field names against the data columns.',
+    });
+  }
+}
+
+function checkCartesian(input: ReportInput, add: (d: RenderDiagnostic) => void): void {
+  const { model, spec, tokens, labels } = input;
+  if (!model) return;
+  checkDegenerateAxis(model, add);
+  checkClippedMarks(model, spec, add);
+  checkAnnotationOverflow(model, spec, tokens, add);
+  // With a ledger we know which labels were actually drawn, so we can report
+  // the real outcome (categories dropped) instead of estimating collisions
+  // from the raw tick list — the renderer thins them before painting.
+  if (labels) checkAxisLabelDensity(model, spec, labels, add);
+  else checkAxisLabelOverlap(model, spec, tokens, add);
+  checkLegendOverflow(model, spec, add);
+  checkCategoryCount(model, add);
+  checkTruncatedBaseline(model, spec, add);
+}
+
+function checkText(input: ReportInput, evidence: RenderEvidence, add: (d: RenderDiagnostic) => void): void {
+  const { labels, suppressedLabels, size } = input;
+  // These read the labels the chart actually drew rather than a model, so a
+  // pie's callouts and a sankey's node names are checked exactly like tick labels.
+  if (labels) {
+    if (evidence.coverage.text !== 'partial') evidence.coverage.text = 'complete';
+    if (labels.length && !checkLabels(labels, size, add)) evidence.coverage.text = 'partial';
+  }
+  const suppressed = suppressedLabels ?? [];
+  checkSuppressedLabels(suppressed, add);
+  const contrastChecked = checkRecordedContrast(evidence, labels ?? [], add);
+  evidence.labels = {
+    drawn: labels?.length ?? 0,
+    suppressed: suppressed.reduce((n, l) => n + l.count, 0),
+    requiredSuppressed: suppressed.reduce((n, l) => n + (l.required ? l.count : 0), 0),
+    contrastChecked,
+  };
+  evidence.coverage.textContrast = !labels ? 'none' :
+    contrastChecked === labels.length ? 'complete' : contrastChecked > 0 ? 'partial' : 'none';
+}
+
+function checkColorCount(input: ReportInput, colorCount: number, add: (d: RenderDiagnostic) => void): void {
+  if (CONTINUOUS_COLOR_TYPES.has(input.type) || colorCount <= MAX_DISTINGUISHABLE_SERIES) return;
+  add({
+    code: 'too-many-colors',
+    severity: 'info',
+    message: `${colorCount} series share one color scale — beyond ~${MAX_DISTINGUISHABLE_SERIES} the colors repeat or blur together. Consider faceting, filtering, or grouping the long tail.`,
+    details: { colorCount, max: MAX_DISTINGUISHABLE_SERIES },
+    ...(tooManyColorsRepair(input.spec)),
+  });
+}
+
+/**
+ * Build the render report for a freshly-drawn chart. Pure: it reads the
+ * resolved model + theme, never the canvas bitmap.
+ */
+export function buildRenderReport(input: ReportInput): RenderReport {
+  const { type, spec, data, size, model } = input;
+  const diagnostics: RenderDiagnostic[] = [];
+  const add = addDiagnostic(diagnostics);
+  const evidence = snapshotEvidence(input);
+  checkBackingStore(evidence, add);
+
+  const { seriesCount, colorCount, markCount } = collectMarkFacts(input);
+  checkMarkEvidence(input, evidence, add);
+  checkEmptyState(input, markCount, add);
+  checkCartesian(input, add);
+  checkText(input, evidence, add);
+  checkColorCount(input, colorCount, add);
+
+  diagnostics.sort((a, b) => SEVERITY_RANK[a.severity] - SEVERITY_RANK[b.severity]);
+  const ok = !diagnostics.some((d) => d.severity === 'error' || d.severity === 'warning');
+
+  // Narrate the *rendered* (post-transform) data, not the raw spec data.
+  const summary = summarize({ ...spec, data } as ChartSpec) || undefined;
+
+  return { type, size, plot: model?.plot, markCount, seriesCount, colorCount, ok, diagnostics, summary, evidence };
+}
