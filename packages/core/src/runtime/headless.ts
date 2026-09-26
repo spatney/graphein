@@ -128,11 +128,74 @@ export function renderToContext(target: HeadlessTarget, spec: ChartSpec | Dashbo
   // Debug view: no DOM headless, so paint a plain-text dump (type + validation
   // summary + spec JSON). The report still describes the underlying chart.
   if (spec.debug) {
+    const debugSpec = { ...effectiveSpec, debug: false } as ChartSpec;
+    let debugReportModel;
+    let debugReport: RenderReport;
+    if (isFaceted(debugSpec)) {
+      const layout = buildFacetModels(debugSpec, tokens, size, colorDomain);
+      if (layout) {
+        drawFacet(surface, debugSpec, layout, tokens);
+        debugReport = facetReport(debugSpec, layout, tokens, size);
+      } else {
+        debugReport = buildRenderReport({ type, spec, data, tokens, size });
+      }
+    } else if (CARTESIAN_TYPES.has(type)) {
+      const renderer = cartesianRenderers[type];
+      const model = buildCartesianModel(debugSpec as CartesianChartSpec, tokens, { ...size, colorDomain });
+      model.emphasis = resolveEmphasis(spec.highlight, store, DIM_ALPHA);
+      debugReportModel = model;
+      drawAxesUnderlay(surface, model);
+      if (renderer) renderer(surface, model);
+      drawTrendlines(surface, model);
+      drawAnnotations(surface, model);
+      drawOverlay(surface, model);
+      drawAnnotationLabels(surface, model);
+      drawTrendlineLabels(surface, model);
+      debugReport = buildRenderReport({
+        type,
+        spec,
+        data,
+        tokens,
+        size,
+        model: debugReportModel,
+        labels: surface.labels.records,
+        suppressedLabels: surface.labels.suppressed,
+        evidence: surface.evidence.snapshot(),
+      });
+    } else {
+      const renderer = customRenderers[type];
+      if (!renderer) {
+        throw new Error(`Graphein: no renderer registered for chart type "${type}".`);
+      }
+      renderer(surface, debugSpec, tokens, size, {
+        emphasis: resolveEmphasis(spec.highlight, store, DIM_ALPHA),
+        store,
+        param: spec.params?.[0]?.name,
+        def: spec.params?.[0]?.select,
+        sourceData: baseData,
+        framed: target.frame === true,
+        requestRedraw: () => {},
+      });
+      debugReport = buildRenderReport({
+        type,
+        spec,
+        data,
+        tokens,
+        size,
+        labels: surface.labels.records,
+        suppressedLabels: surface.labels.suppressed,
+        evidence: surface.evidence.snapshot(),
+      });
+    }
+    ctx.clearRect(0, 0, size.width, size.height);
+    surface.labels.clear();
+    surface.evidence.reset(size, data.length, bg, target.clip);
+    ctx.save();
+    ctx.fillStyle = bg;
+    ctx.fillRect(0, 0, size.width, size.height);
+    ctx.restore();
     drawDebugCanvas(surface, effectiveSpec, tokens, size);
-    const model = CARTESIAN_TYPES.has(type)
-      ? buildCartesianModel(effectiveSpec as CartesianChartSpec, tokens, { ...size, colorDomain })
-      : undefined;
-    return buildRenderReport({ type, spec, data, tokens, size, model });
+    return debugReport;
   }
 
   // Faceting: a trellis grid of comparable panels on one canvas.

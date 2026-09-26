@@ -167,6 +167,34 @@ function buildPreviewPanel(
   return { card, preview, report };
 }
 
+function computeUnderlyingReport(
+  spec: ChartSpec,
+  deps: DebugViewDeps,
+): RenderReport | null {
+  const host = document.createElement('div');
+  const dims = spec.dimensions;
+  setStyle(host, {
+    position: 'absolute',
+    left: '-10000px',
+    top: '-10000px',
+    width: `${dims?.width ?? 640}px`,
+    height: `${dims?.height ?? 400}px`,
+    visibility: 'hidden',
+    pointerEvents: 'none',
+  });
+  document.body.appendChild(host);
+  let instance: ChartInstance | null = null;
+  try {
+    instance = deps.renderPreview(host, { ...spec, debug: false, animation: false } as ChartSpec);
+    return instance.report();
+  } catch {
+    return null;
+  } finally {
+    instance?.destroy();
+    host.remove();
+  }
+}
+
 function buildSummaryPanel(spec: ChartSpec, tokens: ThemeTokens): HTMLDivElement {
   const { card, body } = makePanel('Summary', tokens);
   let text = '';
@@ -389,6 +417,8 @@ export function renderDebugView(
     left.appendChild(p.card);
     preview = p.preview;
     previewReport = p.report;
+  } else {
+    previewReport = computeUnderlyingReport(spec, deps);
   }
   if (want('summary')) left.appendChild(buildSummaryPanel(spec, tokens));
   if (want('validation')) left.appendChild(buildValidationPanel(spec, tokens));

@@ -46,6 +46,14 @@ const validLine: LineSpec = {
   },
 };
 
+function deepFreeze<T>(value: T): T {
+  if (value && typeof value === 'object') {
+    Object.freeze(value);
+    for (const child of Object.values(value as Record<string, unknown>)) deepFreeze(child);
+  }
+  return value;
+}
+
 describe('draft', () => {
   it('returns a valid spec with no patches and a summary', () => {
     const result = draft(validLine);
@@ -135,6 +143,16 @@ describe('draft', () => {
     const final = result.quality?.iterations.find((i) => i.pass === result.quality?.selectedPass);
     expect(result.report).toBe(final?.report);
     expect(result.spec).toEqual(validLine);
+  });
+
+  it('does not mutate a deep-frozen caller spec or its data during quality rendering', () => {
+    const frozen = deepFreeze(structuredClone(validLine));
+    const { ctx } = recordingCtx();
+    const result = draft(frozen, { target: { marks: ctx, width: 640, height: 400 }, quality: true });
+    expect(result.valid).toBe(true);
+    expect(result.quality?.renderPasses).toBeLessThanOrEqual(3);
+    expect(frozen).toEqual(validLine);
+    expect((result.spec as LineSpec).data).toBe(frozen.data);
   });
 
   it('keeps VERSION in sync with package.json', () => {
