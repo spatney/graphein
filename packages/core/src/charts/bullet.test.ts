@@ -77,6 +77,17 @@ describe('drawBullet — smoke', () => {
     expect(surface.overlay.textContent ?? '').toContain('72');
   });
 
+  it('renders zero values when max must be inferred', () => {
+    const { ctx, calls } = fakeContext();
+    const surface = makeSurface(ctx);
+
+    drawBullet(surface, { type: 'bullet', value: 0 }, resolveTheme('light'), { width: 600, height: 400 });
+
+    expect(calls()).toBeGreaterThan(0);
+    expect(surface.overlay.textContent ?? '').toContain('0');
+    expect(surface.overlay.textContent ?? '').not.toContain('No value');
+  });
+
   it('renders an aggregated field value and exposes track hit testing', () => {
     const { ctx } = fakeContext();
     const surface = makeSurface(ctx);

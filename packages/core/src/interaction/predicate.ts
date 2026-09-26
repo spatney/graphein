@@ -15,6 +15,14 @@ import type {
 } from '../spec/selection';
 import { accessor, hasField, toDate, toKey, toNumber } from '../util/data';
 
+function selectionKey(value: unknown): string {
+  const d =
+    value instanceof Date || (typeof value === 'string' && /[-T:Z]/i.test(value))
+      ? toDate(value)
+      : null;
+  return d ? String(d.getTime()) : toKey(value);
+}
+
 /** A selection with no constraint (null, empty set/point/text) matches all. */
 export function isEmptyValue(value: SelectionValue | null | undefined): boolean {
   if (value == null) return true;
@@ -55,14 +63,14 @@ export function makeMatcher(
       const reads = v.fields.map((f) => accessor(f));
       const keys = v.tuples
         .filter((t) => t.length === v.fields.length)
-        .map((t) => t.map((x) => toKey(x)).join('\u0000'));
+        .map((t) => t.map((x) => selectionKey(x)).join('\u0000'));
       const want = new Set(keys);
-      return (row) => want.has(reads.map((read) => toKey(read(row))).join('\u0000'));
+      return (row) => want.has(reads.map((read) => selectionKey(read(row))).join('\u0000'));
     }
     case 'set': {
       const read = accessor(v.field);
-      const want = new Set(v.values.map((x) => toKey(x)));
-      return (row) => want.has(toKey(read(row)));
+      const want = new Set(v.values.map((x) => selectionKey(x)));
+      return (row) => want.has(selectionKey(read(row)));
     }
     case 'range': {
       const read = accessor(v.field);

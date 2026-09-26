@@ -16,7 +16,7 @@ import type {
   SelectionValue,
 } from '../spec/selection';
 import type { HighlightConfig } from '../spec/selection';
-import { toKey } from '../util/data';
+import { toDate, toKey } from '../util/data';
 import type { SelectionStore } from './store';
 import type { Emphasis } from './types';
 import { isEmptyValue, isParamClause, literalToValue, makeMatcher } from './predicate';
@@ -32,7 +32,11 @@ export interface SelectConfig {
 }
 
 function tupleKey(tuple: readonly unknown[]): string {
-  return tuple.map((x) => toKey(x)).join('\u0000');
+  return tuple.map((x) => {
+    const d =
+      x instanceof Date || (typeof x === 'string' && /[-T:Z]/i.test(x)) ? toDate(x) : null;
+    return d ? String(d.getTime()) : toKey(x);
+  }).join('\u0000');
 }
 
 function sameFields(a: readonly string[], b: readonly string[]): boolean {
