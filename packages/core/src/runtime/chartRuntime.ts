@@ -85,26 +85,53 @@ export class ChartRuntime {
   private interaction?: InteractionController;
   private entrance?: AnimationHandle;
   private updateTransition?: AnimationHandle;
+  // The nested chart instance backing the debug view's live preview (when
+  // spec.debug is set). Destroyed and recreated on every draw() so it never
+  // leaks observers/rAF when the overlay is cleared.
   private preview?: ChartInstance;
   private destroyed = false;
+  // The value the most recent draw() resolved for a single-value visual
+  // (kpi/gauge), so a later data update() can tween the number/needle from
+  // it to the new value instead of snapping. Null for non-value visuals.
   private lastValue: number | null = null;
+  // Parallel to lastValue for the gauge comparison arc, so a data update() tweens
+  // the "prior period" arc from its previous value like the main value arc.
   private lastCompare: number | null = null;
+  // Parallel to lastValue for a kpi sparkline, so a data update() can morph the
+  // trend line from its previous shape into the new one (see morphSparkline).
   private lastSparkline: number[] | null = null;
+  // The size we last actually drew at. The resize observer redraws only when the
+  // container's measured size, or current DPR, diverges from this frame.
   private lastDrawnW = -1;
   private lastDrawnH = -1;
   private lastDpr = -1;
+  // Set when a draw measured text while a web font was still loading. We listen
+  // for the font once and redraw so the final layout uses real metrics.
   private fontRefreshArmed = false;
+  // Set when the font settles mid-entrance: we defer the corrective redraw until
+  // the entrance finishes so the animation isn't cut short by a snap.
   private pendingFontRefresh = false;
+  // One-shot guard so the lazy sketch-font load only ever arms a single redraw.
   private sketchFontArmed = false;
+  // The diagnostics from the most recent draw(), exposed via instance.report().
   private lastReport: RenderReport | null = null;
   private refreshReport?: () => RenderReport;
   private frameController?: AbortController;
+  // Re-armed after every DPR change; removed on destroy. Browser zoom and moving
+  // a window between monitors can change backing scale without a CSS resize.
   private dprQuery?: MediaQueryList;
   private dprQueryListener?: () => void;
+  // Selection changes can arrive in bursts (e.g. clearSelection emits per param);
+  // coalesce them to one redraw per chart per microtask, while report()/reads
+  // flush the pending frame so observable state is still current.
   private pendingSelectionRedraw = false;
   private selectionRedrawQueued = false;
+  // Palette history retains keys only; cross-filters never reseed it from a subset.
   private retainedSeriesField?: string;
   private retainedColorKeys: string[] = [];
+  // Memoize the transform pipeline so resize/selection redraws don't recompute it.
+  // Explicit update() invalidates the memo even when the caller reuses object
+  // references, so in-place row edits cannot render stale transformed data.
   private txSrc?: Datum[];
   private txDef: unknown;
   private txOut: Datum[] = [];
@@ -115,8 +142,12 @@ export class ChartRuntime {
   constructor(private readonly container: HTMLElement, spec: ChartSpec, private readonly options: RenderOptions = {}) {
     this.currentSpec = spec;
     this.surface = new Surface(container);
+    // Selection bus: shared (linked charts) or private to this instance. Seed any
+    // initial param values that aren't already present so a shared store wins.
     this.store = options.store ?? createSelectionStore();
     this.seedParams(spec);
+    // Two-way DOM inspection publishes config to `data-graphein-spec` and
+    // re-renders on external edits after merging back in-memory data.
     this.inspector = options.inspect === false ? undefined : createInspector(this.surface.root, {
       onExternalEdit: (config) => this.applyExternalEdit(config),
     });
@@ -175,6 +206,8 @@ export class ChartRuntime {
     compareTweenFrom?: number,
     sparklineTweenFrom?: number[],
   ): void {
+    // Explicit stages keep the browser runtime aligned with the headless path:
+    // frame setup → data prep → renderer dispatch → interaction → report/hooks.
     const frame = this.beginFrame(animateEntrance);
     const prepared = this.prepareFrame(frame);
     this.captureValueState(prepared);
@@ -218,6 +251,8 @@ export class ChartRuntime {
     const baseData = this.effectiveData();
     const type = this.currentSpec.type;
     const colorDomain = this.prepareColorDomain(type, baseData);
+    // Resolve interactivity for this frame: the rows after cross-filtering, and
+    // the highlight (emphasis) to dim non-selected marks.
     const filters = resolveFilterValues(this.currentSpec.filter, this.store);
     const filtered = filters.length ? filterRows(baseData, filters) : baseData;
     this.surface.evidence.reset(frame.size, filtered.length, this.currentSpec.background ?? frame.tokens.color.background);
@@ -247,6 +282,9 @@ export class ChartRuntime {
 
   private captureValueState(prepared: PreparedFrame): void {
     if (!COUNT_UP_TYPES.has(prepared.type) && !SWEEP_TYPES.has(prepared.type)) return;
+    // Remember the value a single-value visual resolves this frame (over the
+    // possibly cross-filtered rows the renderer actually sees), so a later
+    // update() can tween the number/needle from it — see update()'s valueTween.
     const data = prepared.effectiveSpec.data ?? EMPTY_DATA;
     this.lastValue = resolveValueRef((prepared.effectiveSpec as { value?: ValueRef }).value, data);
     this.lastCompare = SWEEP_TYPES.has(prepared.type)
@@ -262,6 +300,8 @@ export class ChartRuntime {
     compareFrom?: number,
     sparklineFrom?: number[],
   ): DispatchResult {
+    // Debug and faceting are runtime-level compositions rather than leaf
+    // renderers, so they short-circuit the normal cartesian/custom dispatch.
     const facet = !this.currentSpec.debug && isFaceted(prepared.effectiveSpec)
       ? buildFacetModels(prepared.effectiveSpec, frame.tokens, frame.size, prepared.colorDomain) : null;
     if (this.currentSpec.debug) return this.dispatchDebug(frame, prepared);
@@ -295,6 +335,8 @@ export class ChartRuntime {
     const legendCfg = applyLegendVisibility(model, this.store);
     const legendSelect = legendCfg && model.legendHits?.length ? { cfg: legendCfg, hits: model.legendHits } : null;
     model.emphasis = prepared.emphasis;
+    // When animating, the marks (and their gridline underlay) are painted by
+    // the entrance loop frame-by-frame; otherwise paint them once now.
     if (!frame.anim.enabled) {
       drawAxesUnderlay(this.surface, model);
       if (renderer) renderer(this.surface, model);
@@ -352,6 +394,9 @@ export class ChartRuntime {
       this.entrance = runFadeEntrance(this.surface, frame.anim, () => this.finishEntrance());
       return;
     }
+    // Re-run the renderer each frame with an interpolation progress mixed into
+    // its context (number roll-up / arc sweep). The final frame is pixel-identical
+    // to the static draw above.
     const key = COUNT_UP_TYPES.has(prepared.type) ? 'valueProgress' : 'sweepProgress';
     this.entrance = runCustomRendererProgress(this.surface, renderer, prepared.effectiveSpec, frame.tokens, frame.size, {
       anim: frame.anim, onDone: () => this.finishEntrance(), dataLength: prepared.filtered.length,
@@ -370,6 +415,11 @@ export class ChartRuntime {
   ): void {
     if ((valueFrom === undefined && sparklineFrom === undefined) ||
         (!COUNT_UP_TYPES.has(prepared.type) && !SWEEP_TYPES.has(prepared.type))) return;
+    // Data update() on a value visual: tween the number/needle from the
+    // previously-shown value to the value just drawn above, reusing the entrance
+    // count-up/sweep loop. The synchronous draw already painted the final value
+    // (so SSR/no-rAF/test reads stay final); the first rAF frame rolls back to
+    // ~the old value and animates forward.
     const tween = resolveUpdate(this.currentSpec.animation, {
       reducedMotion: prefersReducedMotion(),
       disabled: this.options.synchronous === true || globalThis.__GRAPHEIN_DISABLE_ANIM === true,
@@ -389,6 +439,8 @@ export class ChartRuntime {
     const canPick = prepared.ownParam && result.interactionModel?.pick;
     const canLegend = result.legendSelect && result.interactionModel?.legendHits?.length;
     if (!canPick && !canLegend) return this.interaction.setSelect(null);
+    // Wire click/tap selection when this chart defines a param and its model can
+    // resolve a pick. Slicers publish via the render context instead.
     const cfg: SelectConfig | null = prepared.ownParam
       ? { store: this.store, param: prepared.ownParam.name, def: prepared.ownParam.select } : null;
     this.interaction.setSelect({
@@ -401,6 +453,8 @@ export class ChartRuntime {
   private finishFrame(frame: FrameState, prepared: PreparedFrame, result: DispatchResult): void {
     applyA11y(this.surface, this.currentSpec);
     this.inspector?.write(this.currentSpec);
+    // Derive the machine-readable render report from the resolved model. Pure
+    // (reads the model + theme, never the canvas), so it works headlessly too.
     this.refreshReport = () => result.report ?? buildRenderReport({
       type: prepared.type, spec: this.currentSpec, data: prepared.filtered,
       tokens: frame.tokens, size: frame.size, model: result.reportModel,
@@ -408,13 +462,20 @@ export class ChartRuntime {
       evidence: this.surface.evidence.snapshot(),
     });
     this.lastReport = this.refreshReport();
+    // Animated entrances signal ready on their final frame; everything else now.
     if (!this.entrance) signalReady(this.surface);
+    // If text was measured with fallback metrics (web font still loading), arm a
+    // one-shot corrective redraw for when the real font arrives.
     this.armFontRefresh();
+    // Sketch charts use a bundled handwriting font that loads lazily; once it's
+    // ready, redraw so text is laid out with its real glyph metrics.
     this.armSketchFont();
     this.armDprRefresh();
   }
 
   private finishEntrance(): void {
+    // Entrance completion: mark ready, then apply any font-load correction that
+    // was deferred so it wouldn't interrupt the animation.
     if (this.refreshReport) this.lastReport = this.refreshReport();
     signalReady(this.surface);
     if (this.pendingFontRefresh && !this.destroyed) {
@@ -424,6 +485,10 @@ export class ChartRuntime {
   }
 
   private armFontRefresh(): void {
+    // Self-healing layout: a chart drawn before its web font loads is measured
+    // with fallback metrics. Listen once for the font and redraw with real
+    // metrics. If an entrance is mid-flight, defer the redraw to its completion
+    // to avoid a snap.
     if (this.fontRefreshArmed || !fontsLoading()) return;
     this.fontRefreshArmed = true;
     onFontsReady(() => {
@@ -435,6 +500,10 @@ export class ChartRuntime {
   }
 
   private armSketchFont(): void {
+    // The sketch font is bundled and loads lazily (data URL, no network). When it
+    // first becomes available, redraw once so handwriting metrics replace the
+    // fallback ones. `ensureSketchFont` resolves `true` only on the load that
+    // actually injected it, so this never loops.
     if (this.sketchFontArmed || !resolveSketch(this.currentSpec)?.font) return;
     this.sketchFontArmed = true;
     void ensureSketchFont().then((loaded) => { if (loaded && !this.destroyed) this.draw(false); });
@@ -468,6 +537,10 @@ export class ChartRuntime {
     const auto = this.currentSpec.dimensions?.autoResize ??
       (this.currentSpec.dimensions?.width == null || this.currentSpec.dimensions?.height == null);
     if (!auto || typeof ResizeObserver === 'undefined') return;
+    // Redraw on container resize, but only when the measured size or DPR actually
+    // diverges from what we last drew. That skips the redundant delivery the
+    // observer fires on observe() while still honoring a resize that lands before
+    // the first delivery — e.g. a dashboard reflow. Resizes never animate.
     this.observer = new ResizeObserver(() => {
       if (this.destroyed) return;
       const s = resolveSize(this.container, this.currentSpec);
@@ -485,13 +558,25 @@ export class ChartRuntime {
     this.selectionRedrawQueued = false;
     this.invalidateTransforms();
     this.seedParams(next);
+    // Decide whether to cross-fade the marks layer: both the outgoing and
+    // incoming chart must be canvas-mark kinds, motion must be enabled, and
+    // the surface size must be unchanged (a dimension change is a resize, not
+    // a data morph — those snap to avoid a stretched bitmap).
     const prevType = this.currentSpec.type;
     const before = this.updateSnapshot(prevType, next);
     const prevW = this.surface.width;
     const prevH = this.surface.height;
+    // Value visuals (kpi/gauge) aren't canvas-mark kinds, so instead of a
+    // bitmap cross-fade we roll the number / sweep the needle from the value the
+    // last draw showed to the new one. Needs the same value type on both sides
+    // and a real previous value; draw() gates the actual motion on resolveUpdate
+    // (reduced-motion / screenshot kill-switch → snaps).
     const prev = { value: this.lastValue, compare: this.lastCompare, sparkline: this.lastSparkline };
     this.currentSpec = next;
     const wantValue = prevType === next.type && (COUNT_UP_TYPES.has(next.type) || SWEEP_TYPES.has(next.type)) && prev.value != null;
+    // A KPI can morph its sparkline into the new shape even when the numeric
+    // value itself is unavailable (shows "—"), so drive that off the previous
+    // series independently of the value roll-up.
     const wantSparkline = prevType === next.type && next.type === 'kpi' && !!prev.sparkline?.length;
     this.draw(false, wantValue ? (prev.value ?? undefined) : undefined,
       wantValue ? (prev.compare ?? undefined) : undefined,
@@ -585,6 +670,8 @@ export class ChartRuntime {
 
   private applyExternalEdit(config: Record<string, unknown>): void {
     if (this.destroyed) return;
+    // External DOM edits are config-only; merge them with in-memory data and
+    // ignore invalid partial edits so the last good render remains intact.
     const merged = { ...config, data: this.currentSpec.data } as ChartSpec;
     if (validateSpec(merged).errors.length > 0) return;
     this.update(merged);

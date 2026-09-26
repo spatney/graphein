@@ -127,6 +127,8 @@ function prepareHeadlessFrame(target: HeadlessTarget, spec: ChartSpec): Headless
   const surface = createHeadlessSurface(target, size);
   const bg = spec.background ?? tokens.color.background;
   paintHeadlessBackground(target.marks, size, bg);
+  // Apply declarative transforms (same as the browser data-prep step), then any
+  // shared selection filters before model construction.
   const src: Datum[] = spec.data ?? [];
   const baseData = spec.transform?.length ? applyTransforms(spec.transform, src) : src;
   const colorDomain = CARTESIAN_TYPES.has(spec.type)
@@ -170,6 +172,8 @@ function dispatchHeadless(
 }
 
 function renderHeadlessDebug(frame: HeadlessFrame, target: HeadlessTarget, spec: ChartSpec): RenderReport {
+  // Debug view has no DOM headless, so paint a plain-text dump after first
+  // computing the real underlying chart report from the same staged dispatcher.
   const debugSpec = { ...frame.effectiveSpec, debug: false } as ChartSpec;
   const report = dispatchHeadless(frame, target, spec, debugSpec) ?? buildHeadlessReport(frame, spec);
   frame.ctx.clearRect(0, 0, frame.size.width, frame.size.height);
