@@ -17,7 +17,7 @@ import type { Annotation, ChartSpec, ChartType } from '../spec/types';
 import { chartTypesWhere } from '../spec/chartDefinitions';
 import { applyPatch, type JsonPatchOp } from '../spec/jsonpatch';
 import type { ThemeTokens } from '../theme';
-import { accessor, extentOf } from '../util/data';
+import { accessor, extentOf, toNumber } from '../util/data';
 import { parseColor, contrastRatio } from '../color';
 import { measureText, fontString } from '../render/text';
 import { labelsOverlap, type LabelRecord, type SuppressedLabel } from '../render/labelLedger';
@@ -542,8 +542,8 @@ function checkClippedMarks(model: CartesianModel, spec: ChartSpec, add: (d: Rend
   const values: number[] = [];
   for (const s of model.series) {
     for (const row of s.rows) {
-      const v = read(row);
-      if (typeof v === 'number' && Number.isFinite(v)) values.push(v);
+      const v = toNumber(read(row));
+      if (Number.isFinite(v)) values.push(v);
     }
   }
   if (values.length === 0) return;

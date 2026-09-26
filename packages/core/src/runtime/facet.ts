@@ -388,8 +388,9 @@ export function drawFacet(
 
 /**
  * Merge per-panel render reports into one report for the faceted chart: mark
- * counts sum, series/color counts take the panel maximum, diagnostics union by
- * code (most-severe first), and `ok` holds only if every panel is ok.
+ * counts sum, series/color counts take the panel maximum, diagnostics aggregate
+ * by code with affected panel values retained, and `ok` holds only if every
+ * panel is ok.
  */
 export function facetReport(
   spec: ChartSpec,
@@ -430,11 +431,27 @@ export function facetReport(
         layout.labels
       )
         continue;
-      if (!byCode.has(d.code))
+      const existing = byCode.get(d.code);
+      if (!existing) {
         byCode.set(d.code, {
           ...d,
-          details: { ...d.details, facet: value, facetField: layout.field },
+          details: { ...d.details, count: 1, facets: [value], facetField: layout.field },
         });
+      } else {
+        const facets = Array.isArray(existing.details?.facets) ? existing.details.facets as unknown[] : [];
+        if (!facets.includes(value)) facets.push(value);
+        byCode.set(d.code, {
+          ...existing,
+          severity: SEVERITY_RANK[d.severity] < SEVERITY_RANK[existing.severity] ? d.severity : existing.severity,
+          message: `${facets.length} facet panels reported ${d.code}.`,
+          details: {
+            ...existing.details,
+            count: Number(existing.details?.count ?? 1) + 1,
+            facets,
+            facetField: layout.field,
+          },
+        });
+      }
     }
   }
   const overall = buildRenderReport({

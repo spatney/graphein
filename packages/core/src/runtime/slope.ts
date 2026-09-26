@@ -10,7 +10,7 @@
 import type { Datum, Rect } from '../types';
 import type { ThemeTokens } from '../theme';
 import type { SlopeSpec } from '../spec/types';
-import { accessor, toKey, toNumber, uniqueStrings, extent } from '../util/data';
+import { accessor, toKey, toNumber, extent } from '../util/data';
 import { ticks as numericTicks } from '../ticks';
 import { pointScale, linearScale } from '../scales';
 import { ordinalColorScale, rgbaToCss } from '../color';
@@ -20,6 +20,7 @@ import { computeFrame, type Frame } from '../layout';
 import { resolveSketch, type ResolvedSketch } from '../spec/sketch';
 import type { CartesianChartSpec, CartesianModel, Tick, XModel } from './cartesian';
 import type { BuildOptions } from './cartesian';
+import { categoryRecords, resolvePalette } from './categories';
 
 export interface SlopePoint {
   catKey: string;
@@ -79,7 +80,9 @@ export function buildSlopeModel(spec: SlopeSpec, tokens: ThemeTokens, opts: Buil
   const readSeries = accessor(seriesField);
   const sketch = resolveSketch(spec);
 
-  const categories = uniqueStrings(data, xField);
+  const categoryList = categoryRecords(data, xField, Array.isArray(spec.encoding.x.scale?.domain) ? spec.encoding.x.scale.domain : undefined, spec.encoding.x.format ?? spec.axes?.x?.format);
+  const categories = categoryList.map((category) => category.key);
+  const categoryLabels = new Map(categoryList.map((category) => [category.key, category.label]));
   let [d0, d1] = extent(data, yField) ?? [0, 1];
   if (d0 === d1) {
     d0 -= 1;
@@ -105,7 +108,7 @@ export function buildSlopeModel(spec: SlopeSpec, tokens: ThemeTokens, opts: Buil
       grouped.set(key, group);
     }
     const rawX = readX(row);
-    const catKey = labelFor(rawX);
+    const catKey = toKey(rawX);
     const value = toNumber(readY(row));
     if (!Number.isNaN(value) && !group.values.has(catKey)) group.values.set(catKey, value);
   }
@@ -143,7 +146,7 @@ export function buildSlopeModel(spec: SlopeSpec, tokens: ThemeTokens, opts: Buil
     : { top: 0, right: 0, bottom: 0, left: 0 };
   const padding = { ...basePadding, ...spec.padding };
   const xFont = fontString(tokens.font.size.small, tokens.font.family, tokens.font.weight.normal);
-  const widestXLabel = categories.length ? Math.max(...categories.map((c) => measureText(c, xFont).width)) : 0;
+  const widestXLabel = categories.length ? Math.max(...categories.map((c) => measureText(categoryLabels.get(c) ?? c, xFont).width)) : 0;
   const readableXLabels = categories.length <= Math.max(2, Math.floor(opts.width / 52)) && widestXLabel <= opts.width * 0.35;
   const xShow = spec.axes?.x?.show !== false && readableXLabels;
   // Numeric ticks are opt-in for slopes; an explicit measure title is independent.
@@ -158,7 +161,7 @@ export function buildSlopeModel(spec: SlopeSpec, tokens: ThemeTokens, opts: Buil
     padding,
     font: tokens.font,
     title: titleInput(spec),
-    xAxis: { show: xShow, labels: categories, title: xTitle, edgeAnchored: categories.length <= 2 },
+    xAxis: { show: xShow, labels: categories.map((c) => categoryLabels.get(c) ?? c), title: xTitle, edgeAnchored: categories.length <= 2 },
     yAxis: { show: yTicksVisible || !!yTitle, labels: yTicksVisible ? yLabels : [], title: yTitle },
   });
   const plot = frame.plot;
@@ -166,14 +169,14 @@ export function buildSlopeModel(spec: SlopeSpec, tokens: ThemeTokens, opts: Buil
   const point = pointScale({ domain: categories, range: [plot.x, plot.x + plot.width], padding: 0.5 });
   const yScale = linearScale({ domain: yDomain, range: [plot.y + plot.height, plot.y] });
 
-  const palette = ordinalColorScale({ domain: [...grouped.keys()], palette: tokens.color.palette });
+  const palette = ordinalColorScale({ domain: [...grouped.keys()], palette: resolvePalette(spec.palette, tokens) });
   const series: SlopeSeries[] = [...grouped.values()].map((group) => {
     const points = categories
       .map((catKey) => {
         const value = group.values.get(catKey);
         const x = point.map(catKey);
         if (value == null || x == null) return null;
-        return { catKey, label: catKey, value, x, y: yScale.map(value) };
+        return { catKey, label: categoryLabels.get(catKey) ?? catKey, value, x, y: yScale.map(value) };
       })
       .filter((p): p is SlopePoint => p !== null);
 
@@ -215,9 +218,9 @@ export function buildSlopeModel(spec: SlopeSpec, tokens: ThemeTokens, opts: Buil
     pixel: (v) => point.map(toKey(v)),
   };
   const xTicks: Tick[] = categories
-    .map((label): Tick | null => {
-      const pos = point.map(label);
-      return pos == null ? null : { value: label, pos, label };
+    .map((key): Tick | null => {
+      const pos = point.map(key);
+      return pos == null ? null : { value: key, pos, label: categoryLabels.get(key) ?? key };
     })
     .filter((t): t is Tick => t !== null);
   const yTicks: Tick[] = yTickValues.map((v, i) => ({ value: v, pos: yScale.map(v), label: yLabels[i] }));

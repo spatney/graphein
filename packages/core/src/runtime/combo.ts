@@ -16,9 +16,9 @@
 import type { Datum, FieldType, Rect } from '../types';
 import type { ThemeTokens } from '../theme';
 import type { ComboLayer, ComboMark, ComboSpec, FieldDef } from '../spec/types';
-import { accessor, extent, inferType, toDate, toKey, toNumber, uniqueStrings } from '../util/data';
+import { inferType, toDate, toKey, toNumber } from '../util/data';
 import { ticks as numericTicks, timeTicks } from '../ticks';
-import { bandScale, linearScale, pointScale, timeScale } from '../scales';
+import { bandScale, linearScale, logScale, pointScale, timeScale } from '../scales';
 import { ordinalColorScale, rgbaToCss } from '../color';
 import { formatNumber, formatValue, smartDate } from '../format';
 import { computeFrame, NO_PADDING, type Frame, type LegendItem } from '../layout';
@@ -27,6 +27,8 @@ import type { Emphasis } from '../interaction/types';
 import type { CartesianChartSpec, CartesianModel, Tick, XKind, XModel } from './cartesian';
 import type { BuildOptions } from './cartesian';
 import { fontString, measureText } from '../render/text';
+import { categoryRecords, resolvePalette, type CategoryRecord } from './categories';
+import { resolveContinuousDomain, unionExtentForFields } from './resolve';
 
 export type ComboSide = 'left' | 'right';
 
@@ -102,23 +104,13 @@ function comboXKind(spec: ComboSpec, xType: FieldType): XKind {
   return 'point';
 }
 
-/** Union [min,max] of a measure across rows; null when nothing is numeric. */
-function unionExtent(layers: ComboLayer[], data: Datum[]): [number, number] | null {
-  let lo = Infinity;
-  let hi = -Infinity;
-  for (const layer of layers) {
-    const ext = extent(data, layer.encoding.y.field);
-    if (!ext) continue;
-    if (ext[0] < lo) lo = ext[0];
-    if (ext[1] > hi) hi = ext[1];
-  }
-  return lo === Infinity ? null : [lo, hi];
-}
-
 interface AxisResolution {
   domain: [number, number];
   tickValues: number[];
   labels: string[];
+  log: boolean;
+  clamp: boolean;
+  base: number;
 }
 
 function resolveYAxis(
@@ -127,23 +119,28 @@ function resolveYAxis(
   format: string | undefined,
   tickCount: number,
 ): AxisResolution {
-  let [d0, d1] = unionExtent(layers, data) ?? [0, 1];
-  // Bars and filled areas read against a zero baseline.
-  if (layers.some((l) => l.mark === 'bar' || l.mark === 'area' || (l.mark === 'line' && l.area))) {
-    d0 = Math.min(0, d0);
-    d1 = Math.max(0, d1);
-  }
-  let domain: [number, number] = [d0, d1];
-  const tickValues = numericTicks(domain[0], domain[1], tickCount);
-  if (tickValues.length >= 2) {
-    domain = [
-      Math.min(tickValues[0], domain[0]),
-      Math.max(tickValues[tickValues.length - 1], domain[1]),
-    ];
-  }
-  if (domain[0] === domain[1]) domain = [domain[0], domain[0] + 1];
+  const baseLayer = layers.find((layer) => layer.encoding.y.scale) ?? layers[0];
+  const scale = baseLayer?.encoding.y.scale;
+  const raw = unionExtentForFields(layers, data) ?? [0, 1];
+  const zeroDefault = layers.some((l) => l.mark === 'bar' || l.mark === 'area' || (l.mark === 'line' && l.area));
+  const explicitDomains = layers
+    .map((layer) => layer.encoding.y.scale?.domain)
+    .filter((domain): domain is [number, number] => Array.isArray(domain) && typeof domain[0] === 'number' && typeof domain[1] === 'number');
+  const explicitUnion = explicitDomains.length
+    ? [Math.min(...explicitDomains.map((domain) => domain[0])), Math.max(...explicitDomains.map((domain) => domain[1]))] as [number, number]
+    : undefined;
+  const resolved = resolveContinuousDomain({
+    data,
+    field: baseLayer?.encoding.y.field ?? layers[0]?.encoding.y.field ?? '',
+    scale: scale ? { ...scale, domain: explicitUnion ?? scale.domain } : undefined,
+    rawDomain: raw,
+    zeroDefault,
+    tickCount,
+  });
+  const domain = resolved.domain;
+  const tickValues = resolved.tickValues;
   const labels = tickValues.map((v) => fmtTick(v, format));
-  return { domain, tickValues, labels };
+  return { domain, tickValues, labels, log: resolved.log, clamp: scale?.clamp === true, base: scale?.base ?? 10 };
 }
 
 function buildXModel(
@@ -190,7 +187,11 @@ function buildXModel(
   }
   const domain = domainNum ?? [0, 1];
   const continuous =
-    kind === 'time' ? timeScale({ domain, range }) : linearScale({ domain, range });
+    kind === 'time'
+      ? timeScale({ domain, range, clamp: scaleCfg?.clamp === true })
+      : scaleCfg?.type === 'log'
+        ? logScale({ domain, range, base: scaleCfg.base ?? 10, clamp: scaleCfg.clamp === true })
+        : linearScale({ domain, range, clamp: scaleCfg?.clamp === true });
   return {
     kind,
     field,
@@ -260,7 +261,7 @@ export function buildComboModel(spec: ComboSpec, tokens: ThemeTokens, opts: Buil
 
   // --- Per-layer colors (palette unless overridden) ---
   const keys = spec.layers.map((_, i) => String(i));
-  const colorScale = ordinalColorScale({ domain: keys, palette: tokens.color.palette });
+  const colorScale = ordinalColorScale({ domain: keys, palette: resolvePalette(spec.palette, tokens) });
   const layerColor = (i: number): string => spec.layers[i].color ?? rgbaToCss(colorScale.map(String(i)));
 
   // --- Y axes (pixel-independent domains + tick labels) ---
@@ -274,25 +275,24 @@ export function buildComboModel(spec: ComboSpec, tokens: ThemeTokens, opts: Buil
   const rightTitle = rightLayers.length === 1 ? layerName(rightLayers[0]) : undefined;
 
   // --- X domain / categories + tick labels ---
+  let categoryList: CategoryRecord[] | undefined;
   let categories: string[] | undefined;
   let xDomainNum: [number, number] | null = null;
   const xAxisCfg = spec.axes?.x ?? {};
   if (xKind === 'band' || xKind === 'point') {
-    categories = uniqueStrings(data, xField);
+    categoryList = categoryRecords(data, xField, Array.isArray(spec.encoding.x.scale?.domain) ? spec.encoding.x.scale.domain : undefined, spec.encoding.x.format ?? xAxisCfg.format);
+    categories = categoryList.map((category) => category.key);
   } else if (xKind === 'time') {
-    const ms = data
-      .map((d) => toDate(accessor(xField)(d))?.getTime())
-      .filter((v): v is number => v != null);
-    xDomainNum = ms.length ? [Math.min(...ms), Math.max(...ms)] : [0, 1];
+    xDomainNum = resolveContinuousDomain({ data, field: xField, scale: spec.encoding.x.scale, tickCount: xAxisCfg.ticks ?? 7, temporal: true }).domain;
   } else {
-    xDomainNum = extent(data, xField) ?? [0, 1];
+    xDomainNum = resolveContinuousDomain({ data, field: xField, scale: spec.encoding.x.scale, tickCount: xAxisCfg.ticks ?? 8 }).domain;
   }
 
   let xTickValues: Array<number | string>;
   let xLabels: string[];
   if (categories) {
     xTickValues = categories;
-    xLabels = categories.slice();
+    xLabels = categoryList?.map((category) => category.label) ?? categories.slice();
   } else if (xKind === 'time') {
     const xt = timeTicks(xDomainNum![0], xDomainNum![1], xAxisCfg.ticks ?? 7);
     const stepMs = xt.length > 1 ? xt[1] - xt[0] : 0;
@@ -376,8 +376,14 @@ export function buildComboModel(spec: ComboSpec, tokens: ThemeTokens, opts: Buil
 
   // --- Scales with final pixel ranges ---
   const yRange: [number, number] = [plot.y + plot.height, plot.y];
-  const leftScale = linearScale({ domain: leftRes.domain, range: yRange });
-  const rightScale = rightRes ? linearScale({ domain: rightRes.domain, range: yRange }) : null;
+  const leftScale = leftRes.log
+    ? logScale({ domain: leftRes.domain, range: yRange, base: leftRes.base, clamp: leftRes.clamp })
+    : linearScale({ domain: leftRes.domain, range: yRange, clamp: leftRes.clamp });
+  const rightScale = rightRes
+    ? rightRes.log
+      ? logScale({ domain: rightRes.domain, range: yRange, base: rightRes.base, clamp: rightRes.clamp })
+      : linearScale({ domain: rightRes.domain, range: yRange, clamp: rightRes.clamp })
+    : null;
   const clampPx = (v: number): number =>
     v < plot.y ? plot.y : v > plot.y + plot.height ? plot.y + plot.height : v;
   const leftBaseline = clampPx(leftScale.map(0));
