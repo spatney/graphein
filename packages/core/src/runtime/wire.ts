@@ -177,6 +177,84 @@ function canAutoTarget(source: DashboardView, target: DashboardView, fields: rea
   return fields.every((field) => used.has(field));
 }
 
+function collectSources(out: DashboardView[]): WiredSource[] {
+  const sources: WiredSource[] = [];
+  out.forEach((v, i) => {
+    const type = v.spec.type;
+    // 'none'/'target' views never drive interactions, so they aren't sources.
+    const role = roleOf(v);
+    if (role === 'none' || role === 'target') return;
+    if (isSlicerType(type)) {
+      const s = v.spec as BaseSlicerSpec;
+      sources.push({ view: i, param: slicerParamName(s), fields: [s.field], as: s.as ?? 'filter', slicer: true });
+    } else if (PICKABLE.has(type)) {
+      const fields = keyFields(v.spec);
+      if (fields.length > 0) sources.push({ view: i, param: autoParamName(v), fields, as: 'highlight', slicer: false });
+      const legend = legendSource(v.spec);
+      if (legend) sources.push({ view: i, param: legend.param, fields: [legend.field], as: 'filter', slicer: true });
+    }
+  });
+  return sources;
+}
+
+function applyAutoWiring(out: DashboardView[], sources: WiredSource[]): void {
+  // AUTO (Power BI–style): every compatible source cross-filters the page.
+  for (const src of sources) {
+    if (!src.slicer) {
+      out[src.view].spec = addParam(out[src.view].spec, {
+        name: src.param,
+        select: { type: 'point', on: 'click', fields: src.fields },
+      });
+      // A 'source'-role view drives filters but is never dimmed itself.
+      if (roleOf(out[src.view]) !== 'source') out[src.view].spec = addHighlight(out[src.view].spec, src.param);
+    }
+    out.forEach((v, j) => {
+      if (isSlicerType(v.spec.type) || j === src.view) return;
+      const trole = roleOf(v);
+      if (trole === 'none' || trole === 'source') return;
+      if (!canAutoTarget(out[src.view], v, src.fields)) return;
+      out[j].spec = addFilterParam(out[j].spec, src.param);
+    });
+  }
+}
+
+function ensureSourceParam(out: DashboardView[], si: number, src: WiredSource | undefined, fields: string[]): string {
+  if (src) return src.param;
+  const name = autoParamName(out[si]);
+  out[si].spec = addParam(out[si].spec, { name, select: { type: 'point', on: 'click', fields } });
+  return name;
+}
+
+function applyExplicitWiring(out: DashboardView[], sources: WiredSource[], interactions: InteractionLink[]): void {
+  const byId = new Map(out.map((v, i) => [v.id, i]));
+  const sourceByView = new Map(sources.map((s) => [s.view, s]));
+  for (const link of interactions) {
+    const si = byId.get(link.source);
+    if (si == null) continue;
+    const src = sourceByView.get(si);
+    const fields = link.fields ?? src?.fields ?? keyFields(out[si].spec);
+    const as = link.as ?? src?.as ?? 'highlight';
+    if (as === 'none' || fields.length === 0) continue;
+    const param = ensureSourceParam(out, si, src, fields);
+    if (src && !src.slicer) out[si].spec = addParam(out[si].spec, {
+      name: param,
+      select: { type: 'point', on: 'click', fields },
+    });
+    for (const t of resolveTargets(out, byId, link, si)) {
+      if (isSlicerType(out[t].spec.type)) continue;
+      out[t].spec = as === 'filter' ? addFilterParam(out[t].spec, param) : addHighlight(out[t].spec, param);
+    }
+  }
+}
+
+function resolveTargets(out: DashboardView[], byId: Map<string, number>, link: InteractionLink, si: number): number[] {
+  return link.target === '*'
+    ? out.map((_, j) => j).filter((j) => j !== si)
+    : (Array.isArray(link.target) ? link.target : [link.target])
+        .map((id) => byId.get(id))
+        .filter((j): j is number => j != null);
+}
+
 /**
  * Rewrite a dashboard's views, injecting the params/highlight/filter that
  * implement the requested cross-interaction. Returns new view objects with new
@@ -188,106 +266,11 @@ export function wireViews(
 ): DashboardView[] {
   const out = views.map((v) => ({ ...v, spec: v.spec }));
   if (interactions === 'none') return out;
-
-  // 1) Resolve the source param for every view that can drive an interaction.
-  const sources: WiredSource[] = [];
-  out.forEach((v, i) => {
-    const type = v.spec.type;
-    // 'none'/'target' views never drive interactions, so they aren't sources.
-    const role = roleOf(v);
-    if (role === 'none' || role === 'target') return;
-    if (isSlicerType(type)) {
-      const s = v.spec as BaseSlicerSpec;
-      sources.push({
-        view: i,
-        param: slicerParamName(s),
-        fields: [s.field],
-        as: s.as ?? 'filter',
-        slicer: true,
-      });
-    } else if (PICKABLE.has(type)) {
-      const fields = keyFields(v.spec);
-      if (fields.length > 0) {
-        const param = autoParamName(v);
-        sources.push({ view: i, param, fields, as: 'highlight', slicer: false });
-      }
-      const legend = legendSource(v.spec);
-      if (legend) {
-        sources.push({ view: i, param: legend.param, fields: [legend.field], as: 'filter', slicer: true });
-      }
-    }
-  });
-
-  const explicit = Array.isArray(interactions);
-  const byId = new Map(out.map((v, i) => [v.id, i]));
-
-  if (!explicit) {
-    // 2a) AUTO (Power BI–style): every source cross-filters the whole page
-    // (filtering just subsets rows, so it's meaningful for every view, e.g. a
-    // KPI or table). A chart source additionally self-highlights so it dims its
-    // unpicked marks instead of hiding them; a source never filters itself.
-    for (const src of sources) {
-      // Pickable chart sources need a param injected so clicks publish, plus a
-      // highlight on themselves so the unpicked marks dim (e.g. pie slices).
-      if (!src.slicer) {
-        out[src.view].spec = addParam(out[src.view].spec, {
-          name: src.param,
-          select: { type: 'point', on: 'click', fields: src.fields },
-        });
-        // A 'source'-role view drives filters but is never dimmed itself.
-        if (roleOf(out[src.view]) !== 'source') {
-          out[src.view].spec = addHighlight(out[src.view].spec, src.param);
-        }
-      }
-      out.forEach((v, j) => {
-        if (isSlicerType(v.spec.type)) return; // slicers aren't highlight/filter targets
-        if (j === src.view) return; // a source filters the rest of the page, not itself
-        const trole = roleOf(v);
-        if (trole === 'none' || trole === 'source') return; // 'none'/'source' are never filtered
-        if (!canAutoTarget(out[src.view], v, src.fields)) return;
-        out[j].spec = addFilterParam(out[j].spec, src.param);
-      });
-    }
+  const sources = collectSources(out);
+  if (!Array.isArray(interactions)) {
+    applyAutoWiring(out, sources);
     return out;
   }
-
-  // 2b) EXPLICIT links replace auto-wiring.
-  const sourceByView = new Map(sources.map((s) => [s.view, s]));
-  for (const link of interactions as InteractionLink[]) {
-    const si = byId.get(link.source);
-    if (si == null) continue;
-    const src = sourceByView.get(si);
-    const fields = link.fields ?? src?.fields ?? keyFields(out[si].spec);
-    const as = link.as ?? src?.as ?? 'highlight';
-    if (as === 'none' || fields.length === 0) continue;
-    const param =
-      src?.param ??
-      (() => {
-        const name = autoParamName(out[si]);
-        out[si].spec = addParam(out[si].spec, {
-          name,
-          select: { type: 'point', on: 'click', fields },
-        });
-        return name;
-      })();
-    // A chart source still needs its publishing param injected.
-    if (src && !src.slicer) {
-      out[si].spec = addParam(out[si].spec, {
-        name: param,
-        select: { type: 'point', on: 'click', fields },
-      });
-    }
-    const targets =
-      link.target === '*'
-        ? out.map((_, j) => j).filter((j) => j !== si)
-        : (Array.isArray(link.target) ? link.target : [link.target])
-            .map((id) => byId.get(id))
-            .filter((j): j is number => j != null);
-    for (const t of targets) {
-      if (isSlicerType(out[t].spec.type)) continue;
-      if (as === 'filter') out[t].spec = addFilterParam(out[t].spec, param);
-      else out[t].spec = addHighlight(out[t].spec, param);
-    }
-  }
+  applyExplicitWiring(out, sources, interactions);
   return out;
 }
