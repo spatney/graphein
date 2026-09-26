@@ -31,6 +31,7 @@ interface Leaf extends TreemapLayoutInput {
   groupLabel?: string;
   colorValue?: unknown;
   colorNumber?: number;
+  colorNoData?: boolean;
   fill: RGBA;
   fillCss: string;
   sourceRows: number;
@@ -225,7 +226,14 @@ function colorLeaves(leaves: Leaf[], treemap: TreemapSpec, tokens: ThemeTokens):
   for (const leaf of leaves) {
     let fill: RGBA = fallback;
     if (color) {
-      if (numericColor) fill = continuous.map(leaf.colorNumber ?? domain[0]);
+      if (numericColor) {
+        if (leaf.colorNumber === undefined) {
+          fill = parseColor(tokens.color.border) ?? fallback;
+          leaf.colorNoData = true;
+        } else {
+          fill = continuous.map(leaf.colorNumber);
+        }
+      }
       else fill = ordinal.map(toKey(leaf.colorValue));
     } else if (treemap.encoding.group && leaf.groupKey !== undefined) {
       fill = ordinal.map(leaf.groupKey);
@@ -451,6 +459,7 @@ export function drawTreemap(
   }
 
   const valueLabel = treemap.encoding.value.title ?? treemap.encoding.value.field;
+  const colorLabel = treemap.encoding.color?.title ?? treemap.encoding.color?.field;
   const categoryField = treemap.encoding.category.field;
   const groupField = treemap.encoding.group?.field;
   const hitTile = (px: number, py: number): Tile | null => {
@@ -474,6 +483,13 @@ export function drawTreemap(
           title: groupField ? `${tile.groupLabel ?? '(blank)'} ▸ ${tile.categoryLabel}` : tile.categoryLabel,
           rows: [
             { swatch: tile.fillCss, label: valueLabel, value: formatValue(tile.value, treemap.encoding.value.format) },
+            ...(colorLabel
+              ? [{
+                  label: colorLabel,
+                  value: tile.colorNoData ? 'no data' : formatValue(tile.colorValue, treemap.encoding.color?.format),
+                  muted: true,
+                }]
+              : []),
             { label: 'share', value: `${((tile.value / total) * 100).toFixed(1)}%`, muted: true },
           ],
         },
