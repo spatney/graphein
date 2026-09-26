@@ -1,6 +1,6 @@
 import type { Datum } from '../types';
 import { accessor, getField, toKey, toNumber } from '../util/data';
-import { lerp } from '../util/math';
+import { medianSorted, stableSum } from '../util/math';
 
 export type AggOp =
   | 'sum'
@@ -68,25 +68,6 @@ const GRAND_TOTAL_LABEL = 'Grand Total';
 const SUBTOTAL_LABEL = 'Total';
 const PATH_SEPARATOR = '\u0000';
 
-function sumNumbers(numbers: readonly number[], divisor = 1): number | null {
-  let total = 0;
-  for (const value of numbers) total += value;
-  if (Number.isFinite(total)) return total / divisor;
-
-  let scale = 0;
-  for (const value of numbers) scale = Math.max(scale, Math.abs(value));
-  let scaled = 0;
-  let correction = 0;
-  for (const value of numbers) {
-    const unit = value / scale;
-    const next = scaled + unit;
-    correction += Math.abs(scaled) >= Math.abs(unit) ? scaled - next + unit : unit - next + scaled;
-    scaled = next;
-  }
-  const result = ((scaled + correction) / divisor) * scale;
-  return Number.isFinite(result) ? result : null;
-}
-
 export function aggregateValues(values: unknown[], op: AggOp): number | null {
   if (op === 'count') {
     return values.filter((value) => value !== null && value !== undefined).length;
@@ -122,10 +103,10 @@ export function aggregateValues(values: unknown[], op: AggOp): number | null {
 
   switch (op) {
     case 'sum':
-      return sumNumbers(numbers);
+      return stableSum(numbers);
     case 'mean':
     case 'avg':
-      return sumNumbers(numbers, numbers.length);
+      return stableSum(numbers, numbers.length);
     case 'min': {
       let min = numbers[0];
       for (const value of numbers) min = Math.min(min, value);
@@ -138,10 +119,7 @@ export function aggregateValues(values: unknown[], op: AggOp): number | null {
     }
     case 'median': {
       const sorted = [...numbers].sort((left, right) => left - right);
-      const middle = Math.floor(sorted.length / 2);
-      return sorted.length % 2 === 1
-        ? sorted[middle]
-        : lerp(sorted[middle - 1], sorted[middle], 0.5);
+      return medianSorted(sorted);
     }
   }
 
@@ -644,11 +622,11 @@ function stateValue(state: AggregateState, op: AggOp): number | null {
   switch (op) {
     case 'sum':
       if (!state.numericCount) return null;
-      return state.numbers ? sumNumbers(state.numbers) : Number.isFinite(state.sum) ? state.sum! : null;
+      return state.numbers ? stableSum(state.numbers) : Number.isFinite(state.sum) ? state.sum! : null;
     case 'mean':
     case 'avg':
       if (!state.numericCount) return null;
-      return state.numbers ? sumNumbers(state.numbers, state.numericCount) : Number.isFinite(state.sum) ? state.sum! / state.numericCount : null;
+      return state.numbers ? stableSum(state.numbers, state.numericCount) : Number.isFinite(state.sum) ? state.sum! / state.numericCount : null;
     case 'min': {
       return state.min ?? null;
     }
@@ -659,10 +637,7 @@ function stateValue(state: AggregateState, op: AggOp): number | null {
       const numbers = state.numbers ?? [];
       if (numbers.length === 0) return null;
       const sorted = [...numbers].sort((left, right) => left - right);
-      const middle = Math.floor(sorted.length / 2);
-      return sorted.length % 2 === 1
-        ? sorted[middle]
-        : lerp(sorted[middle - 1], sorted[middle], 0.5);
+      return medianSorted(sorted);
     }
   }
 }
