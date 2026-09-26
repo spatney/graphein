@@ -70,34 +70,20 @@ function fmtTick(v: number, f?: string): string {
   return f ? formatValue(v, f) : formatNumber(v, ',');
 }
 
-export function buildSlopeModel(spec: SlopeSpec, tokens: ThemeTokens, opts: BuildOptions): SlopeModel {
-  const data = (spec.data ?? []) as Datum[];
-  const xField = spec.encoding.x.field;
-  const yField = spec.encoding.y.field;
-  const seriesField = spec.encoding.series.field;
-  const readX = accessor(xField);
-  const readY = accessor(yField);
-  const readSeries = accessor(seriesField);
-  const sketch = resolveSketch(spec);
+interface SlopeGroups {
+  categories: string[];
+  categoryLabels: Map<string, string>;
+  grouped: Map<string, { key: string; label: string; value: unknown; values: Map<string, number> }>;
+}
 
+function resolveSlopeGroups(spec: SlopeSpec, data: Datum[]): SlopeGroups {
+  const xField = spec.encoding.x.field;
   const categoryList = categoryRecords(data, xField, Array.isArray(spec.encoding.x.scale?.domain) ? spec.encoding.x.scale.domain : undefined, spec.encoding.x.format ?? spec.axes?.x?.format);
   const categories = categoryList.map((category) => category.key);
   const categoryLabels = new Map(categoryList.map((category) => [category.key, category.label]));
-  let [d0, d1] = extent(data, yField) ?? [0, 1];
-  if (d0 === d1) {
-    d0 -= 1;
-    d1 += 1;
-  }
-  const yTickValues = numericTicks(d0, d1, spec.axes?.y?.ticks ?? 5);
-  const yDomain: [number, number] = [
-    Math.min(yTickValues[0] ?? d0, d0),
-    Math.max(yTickValues[yTickValues.length - 1] ?? d1, d1),
-  ];
-  const fmt = spec.format ?? spec.encoding.y.format ?? spec.axes?.y?.format;
-  const yLabels = yTickValues.map((v) => fmtTick(v, fmt));
-
-  // Group rows into one series per key up-front so we can measure the direct
-  // end-labels and reserve exactly the functional left/right space they need.
+  const readX = accessor(xField);
+  const readY = accessor(spec.encoding.y.field);
+  const readSeries = accessor(spec.encoding.series.field);
   const grouped = new Map<string, { key: string; label: string; value: unknown; values: Map<string, number> }>();
   for (const row of data) {
     const rawSeries = readSeries(row);
@@ -107,89 +93,142 @@ export function buildSlopeModel(spec: SlopeSpec, tokens: ThemeTokens, opts: Buil
       group = { key, label: labelFor(rawSeries), value: rawSeries, values: new Map() };
       grouped.set(key, group);
     }
-    const rawX = readX(row);
-    const catKey = toKey(rawX);
+    const catKey = toKey(readX(row));
     const value = toNumber(readY(row));
     if (!Number.isNaN(value) && !group.values.has(catKey)) group.values.set(catKey, value);
   }
+  return { categories, categoryLabels, grouped };
+}
 
-  // The left end carries the series name + first value, the right end the last
-  // value. Measure them so the gutters fit the actual labels — short labels then let
-  // the lines fill more width instead of a fixed decorative margin.
-  const showLabels = spec.labels !== false;
+function resolveSlopeY(spec: SlopeSpec, data: Datum[]): {
+  yDomain: [number, number];
+  yTickValues: number[];
+  yLabels: string[];
+  format?: string;
+} {
+  let [d0, d1] = extent(data, spec.encoding.y.field) ?? [0, 1];
+  if (d0 === d1) {
+    d0 -= 1;
+    d1 += 1;
+  }
+  const yTickValues = numericTicks(d0, d1, spec.axes?.y?.ticks ?? 5);
+  const yDomain: [number, number] = [
+    Math.min(yTickValues[0] ?? d0, d0),
+    Math.max(yTickValues[yTickValues.length - 1] ?? d1, d1),
+  ];
+  const format = spec.format ?? spec.encoding.y.format ?? spec.axes?.y?.format;
+  return { yDomain, yTickValues, yLabels: yTickValues.map((v) => fmtTick(v, format)), format };
+}
+
+function measureEndLabels(
+  groups: SlopeGroups['grouped'],
+  categories: string[],
+  fmt: string | undefined,
+  tokens: ThemeTokens,
+  width: number,
+  showLabels: boolean,
+): { leftLabelW: number; rightLabelW: number } {
+  if (!showLabels) return { leftLabelW: 0, rightLabelW: 0 };
   let leftLabelW = 0;
   let rightLabelW = 0;
-  if (showLabels) {
-    const boldTiny = fontString(tokens.font.size.tiny, tokens.font.family, tokens.font.weight.bold);
-    const normTiny = fontString(tokens.font.size.tiny, tokens.font.family, tokens.font.weight.normal);
-    for (const group of grouped.values()) {
-      const present = categories.filter((c) => group.values.has(c));
-      if (present.length === 0) continue;
-      const firstV = group.values.get(present[0]) as number;
-      const lastV = group.values.get(present[present.length - 1]) as number;
-      leftLabelW = Math.max(
-        leftLabelW,
-        measureText(group.label, boldTiny).width,
-        measureText(fmtTick(firstV, fmt), normTiny).width,
-      );
-      rightLabelW = Math.max(rightLabelW, measureText(fmtTick(lastV, fmt), normTiny).width);
-    }
-    const maxLeft = Math.max(18, Math.floor(opts.width * 0.28));
-    const maxRight = Math.max(18, Math.floor(opts.width * 0.18));
-    leftLabelW = Math.max(18, Math.min(maxLeft, Math.ceil(leftLabelW)));
-    rightLabelW = Math.max(18, Math.min(maxRight, Math.ceil(rightLabelW)));
+  const boldTiny = fontString(tokens.font.size.tiny, tokens.font.family, tokens.font.weight.bold);
+  const normTiny = fontString(tokens.font.size.tiny, tokens.font.family, tokens.font.weight.normal);
+  for (const group of groups.values()) {
+    const present = categories.filter((c) => group.values.has(c));
+    if (present.length === 0) continue;
+    const firstV = group.values.get(present[0]) as number;
+    const lastV = group.values.get(present[present.length - 1]) as number;
+    leftLabelW = Math.max(leftLabelW, measureText(group.label, boldTiny).width, measureText(fmtTick(firstV, fmt), normTiny).width);
+    rightLabelW = Math.max(rightLabelW, measureText(fmtTick(lastV, fmt), normTiny).width);
   }
-  // End-label blocks are placed inside the plot; only marker overhang needs outer space.
+  return {
+    leftLabelW: Math.max(18, Math.min(Math.max(18, Math.floor(width * 0.28)), Math.ceil(leftLabelW))),
+    rightLabelW: Math.max(18, Math.min(Math.max(18, Math.floor(width * 0.18)), Math.ceil(rightLabelW))),
+  };
+}
+
+function slopeFrame(input: {
+  spec: SlopeSpec;
+  tokens: ThemeTokens;
+  opts: BuildOptions;
+  categories: string[];
+  categoryLabels: Map<string, string>;
+  yLabels: string[];
+  showLabels: boolean;
+  leftLabelW: number;
+  rightLabelW: number;
+}): { frame: Frame; xShow: boolean; yAxisVisible: boolean; yTicksVisible: boolean; yTitle?: string } {
+  const { spec, tokens, opts, categories, categoryLabels, yLabels, showLabels, leftLabelW, rightLabelW } = input;
   const labelBand = 8;
   const basePadding = showLabels
     ? { top: labelBand, right: rightLabelW + 8, bottom: labelBand, left: leftLabelW + 8 }
     : { top: 0, right: 0, bottom: 0, left: 0 };
-  const padding = { ...basePadding, ...spec.padding };
   const xFont = fontString(tokens.font.size.small, tokens.font.family, tokens.font.weight.normal);
   const widestXLabel = categories.length ? Math.max(...categories.map((c) => measureText(categoryLabels.get(c) ?? c, xFont).width)) : 0;
-  const readableXLabels = categories.length <= Math.max(2, Math.floor(opts.width / 52)) && widestXLabel <= opts.width * 0.35;
-  const xShow = spec.axes?.x?.show !== false && readableXLabels;
-  // Numeric ticks are opt-in for slopes; an explicit measure title is independent.
+  const xShow = spec.axes?.x?.show !== false && categories.length <= Math.max(2, Math.floor(opts.width / 52)) && widestXLabel <= opts.width * 0.35;
   const yAxisVisible = spec.axes?.y?.show !== false;
   const yTicksVisible = yAxisVisible && spec.axes?.y?.labels !== false &&
     (spec.axes?.y?.show === true || spec.axes?.y?.labels === true);
-  const xTitle = spec.axes?.x?.title ?? spec.encoding.x.title;
   const yTitle = yAxisVisible ? spec.axes?.y?.title ?? spec.encoding.y.title : undefined;
-  const frame = computeFrame({
-    width: opts.width,
-    height: opts.height,
-    padding,
-    font: tokens.font,
-    title: titleInput(spec),
-    xAxis: { show: xShow, labels: categories.map((c) => categoryLabels.get(c) ?? c), title: xTitle, edgeAnchored: categories.length <= 2 },
-    yAxis: { show: yTicksVisible || !!yTitle, labels: yTicksVisible ? yLabels : [], title: yTitle },
+  return {
+    frame: computeFrame({
+      width: opts.width,
+      height: opts.height,
+      padding: { ...basePadding, ...spec.padding },
+      font: tokens.font,
+      title: titleInput(spec),
+      xAxis: { show: xShow, labels: categories.map((c) => categoryLabels.get(c) ?? c), title: spec.axes?.x?.title ?? spec.encoding.x.title, edgeAnchored: categories.length <= 2 },
+      yAxis: { show: yTicksVisible || !!yTitle, labels: yTicksVisible ? yLabels : [], title: yTitle },
+    }),
+    xShow,
+    yAxisVisible,
+    yTicksVisible,
+    yTitle,
+  };
+}
+
+function resolveSlopeSeries(
+  spec: SlopeSpec,
+  tokens: ThemeTokens,
+  groups: SlopeGroups['grouped'],
+  categories: string[],
+  categoryLabels: Map<string, string>,
+  point: ReturnType<typeof pointScale>,
+  yScale: ReturnType<typeof linearScale>,
+): SlopeSeries[] {
+  const palette = ordinalColorScale({ domain: [...groups.keys()], palette: resolvePalette(spec.palette, tokens) });
+  return [...groups.values()].map((group) => {
+    const points = categories.map((catKey) => {
+      const value = group.values.get(catKey);
+      const x = point.map(catKey);
+      return value == null || x == null ? null : { catKey, label: categoryLabels.get(catKey) ?? catKey, value, x, y: yScale.map(value) };
+    }).filter((p): p is SlopePoint => p !== null);
+    let color = rgbaToCss(palette.map(group.key));
+    if (spec.colorByChange && points.length >= 2) {
+      const delta = points[points.length - 1].value - points[0].value;
+      color = delta > 0 ? tokens.color.positive : delta < 0 ? tokens.color.negative : tokens.color.textMuted;
+    } else if (spec.colorByChange) color = tokens.color.textMuted;
+    return { key: group.key, label: group.label, value: group.value, color, points };
+  });
+}
+
+export function buildSlopeModel(spec: SlopeSpec, tokens: ThemeTokens, opts: BuildOptions): SlopeModel {
+  const data = (spec.data ?? []) as Datum[];
+  const xField = spec.encoding.x.field;
+  const yField = spec.encoding.y.field;
+  const sketch = resolveSketch(spec);
+  const { categories, categoryLabels, grouped } = resolveSlopeGroups(spec, data);
+  const { yDomain, yTickValues, yLabels, format: fmt } = resolveSlopeY(spec, data);
+  const showLabels = spec.labels !== false;
+  const { leftLabelW, rightLabelW } = measureEndLabels(grouped, categories, fmt, tokens, opts.width, showLabels);
+  const { frame, xShow, yAxisVisible, yTicksVisible, yTitle } = slopeFrame({
+    spec, tokens, opts, categories, categoryLabels, yLabels, showLabels, leftLabelW, rightLabelW,
   });
   const plot = frame.plot;
 
   const point = pointScale({ domain: categories, range: [plot.x, plot.x + plot.width], padding: 0.5 });
   const yScale = linearScale({ domain: yDomain, range: [plot.y + plot.height, plot.y] });
-
-  const palette = ordinalColorScale({ domain: [...grouped.keys()], palette: resolvePalette(spec.palette, tokens) });
-  const series: SlopeSeries[] = [...grouped.values()].map((group) => {
-    const points = categories
-      .map((catKey) => {
-        const value = group.values.get(catKey);
-        const x = point.map(catKey);
-        if (value == null || x == null) return null;
-        return { catKey, label: categoryLabels.get(catKey) ?? catKey, value, x, y: yScale.map(value) };
-      })
-      .filter((p): p is SlopePoint => p !== null);
-
-    let color = rgbaToCss(palette.map(group.key));
-    if (spec.colorByChange && points.length >= 2) {
-      const delta = points[points.length - 1].value - points[0].value;
-      color = delta > 0 ? tokens.color.positive : delta < 0 ? tokens.color.negative : tokens.color.textMuted;
-    } else if (spec.colorByChange) {
-      color = tokens.color.textMuted;
-    }
-
-    return { key: group.key, label: group.label, value: group.value, color, points };
-  });
+  const series = resolveSlopeSeries(spec, tokens, grouped, categories, categoryLabels, point, yScale);
 
   const baseAxes = {
     ...spec.axes,
