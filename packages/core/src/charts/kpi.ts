@@ -28,6 +28,7 @@ import { ellipsize, fontString, measureText } from '../render/text';
 import { paintCanvasText, type CanvasTextCmd } from '../render/overlayText';
 import { recordCanvasLabel, recordDomLabels } from '../render/labelLedger';
 import type { RenderContext } from './index';
+import { nextDomId } from './domIds';
 
 const SVG_NS = 'http://www.w3.org/2000/svg';
 
@@ -355,6 +356,7 @@ function buildSparkline(
   height: number,
   values: readonly number[],
   markers: boolean,
+  owner?: object,
 ): SVGSVGElement | null {
   if (values.length === 0 || width <= 0 || height <= 0) return null;
 
@@ -384,7 +386,7 @@ function buildSparkline(
   for (let i = 0; i < n; i++) lineD += `${i === 0 ? 'M' : 'L'}${xAt(i).toFixed(2)} ${yAt(values[i] as number).toFixed(2)}`;
   const areaD = `${lineD}L${xAt(n - 1).toFixed(2)} ${height}L${xAt(0).toFixed(2)} ${height}Z`;
 
-  const gradId = `graphein-spark-${Math.random().toString(36).slice(2, 9)}`;
+  const gradId = nextDomId('spark', owner);
   const defs = document.createElementNS(SVG_NS, 'defs');
   const grad = document.createElementNS(SVG_NS, 'linearGradient');
   grad.setAttribute('id', gradId);
@@ -749,7 +751,7 @@ export function drawKpi(
   if (geom.spark) {
     const node = sketch
       ? buildSparklineCanvas(tokens, geom.spark.width, geom.spark.height, displaySparkValues, markers, sketch)
-      : buildSparkline(tokens, geom.spark.width, geom.spark.height, displaySparkValues, markers);
+      : buildSparkline(tokens, geom.spark.width, geom.spark.height, displaySparkValues, markers, surface);
     if (node) addAt(node as unknown as HTMLElement, geom.spark.x, geom.spark.y, geom.spark.width);
   }
 

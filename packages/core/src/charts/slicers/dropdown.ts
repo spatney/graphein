@@ -34,6 +34,7 @@ import {
   optionMatches,
   paintSlicerText,
 } from './common';
+import { nextDomId } from '../domIds';
 
 /**
  * Tracks the open popover per surface so a re-render (e.g. a dashboard view
@@ -81,7 +82,7 @@ export function drawDropdown(
   };
 
   const trigger = makeSelectButton(tokens, summary());
-  const listId = `graphein-dropdown-${Math.random().toString(36).slice(2, 9)}`;
+  const listId = nextDomId('dropdown', surface);
   trigger.setAttribute('role', 'combobox');
   trigger.setAttribute('aria-haspopup', 'listbox');
   trigger.setAttribute('aria-expanded', 'false');
