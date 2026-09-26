@@ -33,6 +33,7 @@ const addDiagnostic = (diagnostics: RenderDiagnostic[]) => (d: RenderDiagnostic)
   diagnostics.push(withAction(d));
 };
 
+/** Clone caller-supplied evidence before mutating coverage fields for reporting. */
 function snapshotEvidence(input: ReportInput): RenderEvidence {
   if (input.evidence) return { ...input.evidence, coverage: { ...input.evidence.coverage } };
   const unknown = new EvidenceLedger();
@@ -40,6 +41,7 @@ function snapshotEvidence(input: ReportInput): RenderEvidence {
   return unknown.snapshot();
 }
 
+/** Derive legacy row/series/color counts without treating them as proof of drawing. */
 function collectMarkFacts(input: ReportInput): MarkFacts {
   const { type, spec, data, model } = input;
   const seriesColors = model ? model.series.map((s) => s.color) : [];
@@ -52,6 +54,7 @@ function collectMarkFacts(input: ReportInput): MarkFacts {
   return { seriesCount, colorCount, markCount };
 }
 
+/** Report when high-DPI backing storage was lowered to fit safe raster bounds. */
 function checkBackingStore(evidence: RenderEvidence, add: (d: RenderDiagnostic) => void): void {
   if (!evidence.backingStore?.clamped) return;
   const { requestedDpr, effectiveDpr, pixelWidth, pixelHeight } = evidence.backingStore;
@@ -64,6 +67,11 @@ function checkBackingStore(evidence: RenderEvidence, add: (d: RenderDiagnostic) 
   });
 }
 
+/**
+ * Mark evidence answers "what actually drew" separately from row counts. This
+ * preserves the old report semantics: incomplete evidence is a warning, and
+ * complete-but-empty evidence can identify a visual that rendered no marks.
+ */
 function checkMarkEvidence(input: ReportInput, evidence: RenderEvidence, add: (d: RenderDiagnostic) => void): void {
   const { type, spec, data, model } = input;
   if (evidence.coverage.marks !== 'complete') {
@@ -96,6 +104,7 @@ function checkMarkEvidence(input: ReportInput, evidence: RenderEvidence, add: (d
   }
 }
 
+/** Non-finite mark geometry is always a renderer error, not an authoring hint. */
 function addInvalidGeometry(evidence: RenderEvidence, add: (d: RenderDiagnostic) => void): void {
   add({
     code: 'invalid-mark-geometry',
@@ -105,6 +114,7 @@ function addInvalidGeometry(evidence: RenderEvidence, add: (d: RenderDiagnostic)
   });
 }
 
+/** Rows that survive data transforms but never reach marks are surfaced explicitly. */
 function addUnrepresentedData(evidence: RenderEvidence, add: (d: RenderDiagnostic) => void): void {
   add({
     code: 'unrepresented-data',
@@ -116,6 +126,7 @@ function addUnrepresentedData(evidence: RenderEvidence, add: (d: RenderDiagnosti
   });
 }
 
+/** Keep value-chart literal values from being reported as empty data. */
 function checkEmptyState(input: ReportInput, markCount: number, add: (d: RenderDiagnostic) => void): void {
   const { type, spec, data, model } = input;
   // A value chart (kpi/gauge/bullet) with a literal numeric `value` needs no
@@ -140,6 +151,7 @@ function checkEmptyState(input: ReportInput, markCount: number, add: (d: RenderD
   }
 }
 
+/** Run all diagnostics that require a resolved cartesian model. */
 function checkCartesian(input: ReportInput, add: (d: RenderDiagnostic) => void): void {
   const { model, spec, tokens, labels } = input;
   if (!model) return;
@@ -156,6 +168,7 @@ function checkCartesian(input: ReportInput, add: (d: RenderDiagnostic) => void):
   checkTruncatedBaseline(model, spec, add);
 }
 
+/** Finalize text coverage, suppressed-label counts and recorded text contrast. */
 function checkText(input: ReportInput, evidence: RenderEvidence, add: (d: RenderDiagnostic) => void): void {
   const { labels, suppressedLabels, size } = input;
   // These read the labels the chart actually drew rather than a model, so a
@@ -177,6 +190,7 @@ function checkText(input: ReportInput, evidence: RenderEvidence, add: (d: Render
     contrastChecked === labels.length ? 'complete' : contrastChecked > 0 ? 'partial' : 'none';
 }
 
+/** Flag discrete palettes with more series than readers can distinguish. */
 function checkColorCount(input: ReportInput, colorCount: number, add: (d: RenderDiagnostic) => void): void {
   if (CONTINUOUS_COLOR_TYPES.has(input.type) || colorCount <= MAX_DISTINGUISHABLE_SERIES) return;
   add({

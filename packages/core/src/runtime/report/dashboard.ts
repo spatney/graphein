@@ -8,6 +8,7 @@ import { checkLabels, checkRecordedContrast, checkSuppressedLabels } from './tex
 import type { DashboardRenderReport, RenderDiagnostic, RenderReport } from './types';
 import { withAction } from './utils';
 
+/** Scope child pointers/patches to their original view index, never display order. */
 export function scopeViewDiagnostic(
   diagnostic: RenderDiagnostic, id: string, index: number, type: string,
 ): RenderDiagnostic {
@@ -24,6 +25,7 @@ export function scopeViewDiagnostic(
   };
 }
 
+/** Browser and headless dashboard reports use identical aggregation and patch scoping. */
 export function aggregateDashboardReports(input: {
   spec: DashboardSpec;
   size: Size;

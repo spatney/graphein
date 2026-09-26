@@ -1,5 +1,6 @@
 import { EvidenceLedger, type RenderEvidence } from '../../render/evidence';
 
+/** Add counters, but do not conflate repeated row participation across views with unique source rows. */
 export function mergeRenderEvidence(items: readonly RenderEvidence[], inputRows = 0): RenderEvidence {
   const ledger = new EvidenceLedger();
   ledger.reset({ width: 0, height: 0 }, inputRows);
@@ -40,4 +41,3 @@ export function mergeRenderEvidence(items: readonly RenderEvidence[], inputRows 
   result.colors.samples = [...samples.values()];
   return result;
 }
-

@@ -18,6 +18,9 @@ export { drawOverlay } from './overlay';
 export { drawLegend } from './legend';
 export { drawTitle } from './title';
 
+// Gridlines, tick marks and baselines stay in this facade because they are the
+// canvas underlay paired with the overlay text exported above.
+
 function xGridEnabled(model: CartesianModel): boolean {
   const cfg = model.spec.axes?.x;
   if (cfg?.grid !== undefined) return cfg.grid;
