@@ -61,6 +61,9 @@ function firstPaletteColor(tokens: ThemeTokens): string {
 function histogramValues(spec: HistogramSpec): number[] {
   const read = accessor(spec.encoding.x.field);
   const values: number[] = [];
+  // Histograms represent only finite quantitative observations. Missing or
+  // nonnumeric rows are accounted for by the renderer/report path rather than
+  // being coerced into a zero bin.
   for (const row of spec.data ?? []) {
     const n = toNumber(read(row));
     if (!Number.isNaN(n)) values.push(n);
@@ -78,6 +81,8 @@ function histogramBins(spec: HistogramSpec, values: number[]): { layout: BinLayo
   });
   const bins: HistogramBinDatum[] = [];
   if (!layout) return { layout, bins };
+  // Bins are closed-open except the final bin, where computeBins' extent and the
+  // clamped index keep the maximum observation represented.
   const counts = new Array<number>(layout.count).fill(0);
   let total = 0;
   for (const v of values) {
@@ -89,6 +94,8 @@ function histogramBins(spec: HistogramSpec, values: number[]): { layout: BinLayo
     total++;
   }
   const denom = total || 1;
+  // Density mode preserves area (count / total / width); count mode preserves
+  // raw frequencies. The raw `count` is retained for reports and tooltips.
   for (let i = 0; i < layout.count; i++) {
     const start = layout.start + i * layout.step;
     const end = start + layout.step;
@@ -100,6 +107,8 @@ function histogramBins(spec: HistogramSpec, values: number[]): { layout: BinLayo
 }
 
 function histogramDomainsAndTicks(spec: HistogramSpec, layout: BinLayout | null, bins: HistogramBinDatum[]) {
+  // The x domain is the full bin extent, not just observed min/max, so empty edge
+  // bins keep their reserved bar width and tick labels align with bin boundaries.
   const xDomain: [number, number] = layout ? [layout.start, layout.start + layout.count * layout.step] : [0, 1];
   const yMax = bins.reduce((m, b) => Math.max(m, b.value), 0);
   const yTickValues = numericTicks(0, yMax || 1, spec.axes?.y?.ticks ?? 5);
@@ -160,6 +169,8 @@ function histogramBase(input: {
       return Number.isNaN(n) ? undefined : xScale.map(n);
     },
   };
+  // Default vertical (x) gridlines off — histograms read on horizontal count /
+  // density gridlines, while the custom renderer paints the actual bins.
   return {
     spec: { type: 'bar', data: spec.data ?? [], encoding: { x: spec.encoding.x, y: { field: '__count', title: spec.axes?.y?.title ?? (spec.density ? 'Density' : 'Count'), format: yFmt } },
       axes: { ...spec.axes, x: { grid: false, ...spec.axes?.x } }, title: spec.title, padding: spec.padding },

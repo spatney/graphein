@@ -118,6 +118,9 @@ function resolveWaterfallBars(
     minLevel = Math.min(minLevel, lo);
     maxLevel = Math.max(maxLevel, hi);
   };
+  // Walk source rows in order; waterfalls are sequential, so sorting or
+  // aggregating repeated stage names would change the story. The band key is
+  // prefixed with the source index to keep repeated labels in distinct slots.
   for (const [sourceIndex, row] of data.entries()) {
     const raw = readStage(row);
     const key = toKey(raw);
@@ -125,6 +128,8 @@ function resolveWaterfallBars(
     const num = toNumber(rawValue);
     const isTotal = totalsSet.has(key);
     if (raw == null && rawValue == null && !isTotal) continue;
+    // A missing change makes subsequent cumulative levels unknown. Keep the
+    // source stages in the axis, but never invent a zero change or partial total.
     if (!complete || (!isTotal && !Number.isFinite(num)) || !Number.isFinite(running + (isTotal ? 0 : num))) {
       complete = false;
       continue;
@@ -133,6 +138,8 @@ function resolveWaterfallBars(
     const top = isTotal ? running : running + num;
     const kind: WaterfallKind = isTotal ? 'total' : num < 0 ? 'decrease' : 'increase';
     if (!isTotal) running = top;
+    // Totals are absolute bars from zero to the current running level; ordinary
+    // steps float between their previous and next cumulative levels.
     bars.push({
       key: `${sourceIndex}:${key}`,
       label: labelFor(raw),
@@ -149,6 +156,8 @@ function resolveWaterfallBars(
     });
     note(Math.min(base, top), Math.max(base, top));
   }
+  // The optional grand total is synthetic: it draws and labels the final level,
+  // but has no source row and therefore cannot publish a stage selection.
   if (spec.showTotal && complete && data.length > 0) {
     bars.push({
       key: '__total__',
@@ -172,6 +181,8 @@ function resolveWaterfallDomain(
   minLevel: number,
   maxLevel: number,
 ): { yDomain: [number, number]; yTickValues: number[]; yLabels: string[]; format?: string } {
+  // The y domain covers every intermediate level plus the zero baseline, then
+  // snaps to tick endpoints so gridlines and labels meet the plot boundaries.
   const d0 = Math.min(0, minLevel);
   const d1 = Math.max(0, maxLevel);
   const yTickValues = numericTicks(d0, d1, spec.axes?.y?.ticks ?? 6);
@@ -191,6 +202,9 @@ function waterfallCategories(
   complete: boolean,
 ): { categories: string[]; categoryKeys: string[] } {
   const readStage = accessor(spec.encoding.stage.field);
+  // Labels intentionally preserve repeated stage names while category keys remain
+  // unique. Axis text tells the user the stage; the key tells the band scale the
+  // exact slot to use.
   const categories = data.map((row) => labelFor(readStage(row)));
   const categoryKeys = data.map((row, index) => `${index}:${toKey(readStage(row))}`);
   if (spec.showTotal && complete && data.length > 0) {
@@ -232,6 +246,8 @@ function placeWaterfallBars(
   band: ReturnType<typeof bandScale>,
   yPixel: (v: number) => number,
 ): void {
+  // Rects are resolved once in the model so connectors, hit-testing, evidence,
+  // and labels all share identical geometry.
   for (const bar of bars) {
     const left = band.map(bar.key);
     if (left == null) continue;
@@ -243,6 +259,8 @@ function placeWaterfallBars(
 
 function waterfallConnectors(bars: WaterfallBar[], yPixel: (v: number) => number): WaterfallConnector[] {
   const connectors: WaterfallConnector[] = [];
+  // Connectors join the ending cumulative level of bar i to the start of bar i+1.
+  // Invisible bars are skipped so we never draw misleading connector fragments.
   for (let i = 0; i < bars.length - 1; i++) {
     const a = bars[i];
     const b = bars[i + 1];
@@ -277,6 +295,9 @@ function buildWaterfallBase(input: {
     band,
     bandwidth: band.bandwidth,
     pixel: (value) => {
+      // First accept an explicit slot key (used by annotations/reporting for
+      // duplicate stages), then fall back to the first matching raw stage value
+      // for legacy tooltip/axis consumers.
       const direct = band.map(toKey(value));
       if (direct != null) return direct + band.bandwidth / 2;
       const index = data.findIndex((row) => toKey(readStage(row)) === toKey(value));

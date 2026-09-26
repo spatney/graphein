@@ -18,7 +18,7 @@ import type { ThemeTokens } from '../theme';
 import type { ComboLayer, ComboMark, ComboSpec, FieldDef } from '../spec/types';
 import { inferType, toDate, toKey, toNumber } from '../util/data';
 import { ticks as numericTicks, timeTicks } from '../ticks';
-import { bandScale, linearScale, logScale, pointScale, timeScale } from '../scales';
+import { bandScale, linearScale, logScale, pointScale, timeScale, type ContinuousScale } from '../scales';
 import { ordinalColorScale, rgbaToCss } from '../color';
 import { formatNumber, formatValue, smartDate } from '../format';
 import { computeFrame, NO_PADDING, type Frame, type LegendItem } from '../layout';
@@ -119,9 +119,15 @@ function resolveYAxis(
   format: string | undefined,
   tickCount: number,
 ): AxisResolution {
+  // One physical side may contain multiple layers. If any layer on that side
+  // carries an explicit domain we union those explicit requests; otherwise the
+  // side domain is the union of each layer's data extent. This preserves combo's
+  // "axis side owns the scale" semantics while still honoring per-layer config.
   const baseLayer = layers.find((layer) => layer.encoding.y.scale) ?? layers[0];
   const scale = baseLayer?.encoding.y.scale;
   const raw = unionExtentForFields(layers, data) ?? [0, 1];
+  // Bars and filled areas encode magnitude from a zero baseline; line/scatter do
+  // not unless the caller opts into zero on the scale config.
   const zeroDefault = layers.some((l) => l.mark === 'bar' || l.mark === 'area' || (l.mark === 'line' && l.area));
   const explicitDomains = layers
     .map((layer) => layer.encoding.y.scale?.domain)
@@ -154,6 +160,9 @@ function buildXModel(
   scaleCfg: FieldDef['scale'],
 ): XModel {
   if (kind === 'band') {
+    // Any combo containing a bar uses a band scale so bars reserve width. Line
+    // and scatter layers share the same centers, and grouped bars narrow/offset
+    // this base model later without changing the axis ticks.
     const band = bandScale({
       domain: categories ?? [],
       range,
@@ -174,6 +183,8 @@ function buildXModel(
     };
   }
   if (kind === 'point') {
+    // Non-bar nominal combos use points rather than bands: line/scatter marks
+    // should sit on a zero-width category position instead of occupying bars.
     const point = pointScale({ domain: categories ?? [], range, padding: scaleCfg?.padding ?? 0.5 });
     return {
       kind,
@@ -186,6 +197,8 @@ function buildXModel(
     };
   }
   const domain = domainNum ?? [0, 1];
+  // Continuous x scales are shared by every layer. Clamp/log/time behavior is
+  // resolved here so synthetic layer models and the base axis model cannot drift.
   const continuous =
     kind === 'time'
       ? timeScale({ domain, range, clamp: scaleCfg?.clamp === true })
@@ -244,6 +257,9 @@ function syntheticLayerSpec(spec: ComboSpec, layer: ComboLayer): CartesianChartS
 }
 
 function splitComboLayers(spec: ComboSpec): { leftLayers: ComboLayer[]; rightLayers: ComboLayer[] } {
+  // The left side is the primary axis. If the user places every layer on the
+  // right, fall back to drawing all layers on the left so the combo always has
+  // a primary scale for gridlines, overlays, and accessibility summaries.
   let leftLayers = spec.layers.filter((l) => l.axis !== 'right');
   let rightLayers = spec.layers.filter((l) => l.axis === 'right');
   if (leftLayers.length === 0) {
@@ -257,6 +273,9 @@ function resolveLayerColors(spec: ComboSpec, tokens: ThemeTokens): {
   layerColor: (index: number) => string;
   legendItems: LegendItem[];
 } {
+  // Layer colors are assigned by layer index, not by field value. That makes a
+  // combo legend stable even when two layers read the same y field or when data
+  // changes between updates.
   const keys = spec.layers.map((_, i) => String(i));
   const colorScale = ordinalColorScale({ domain: keys, palette: resolvePalette(spec.palette, tokens) });
   const layerColor = (i: number): string => spec.layers[i].color ?? rgbaToCss(colorScale.map(String(i)));
@@ -281,6 +300,9 @@ function resolveComboX(spec: ComboSpec, data: Datum[], xKind: XKind, xField: str
   let categories: string[] | undefined;
   let xDomainNum: [number, number] | null = null;
   if (xKind === 'band' || xKind === 'point') {
+    // Category records keep the canonical scale key separate from the axis label.
+    // This matters for Date category values: lookup uses epoch keys, while ticks
+    // stay human-readable.
     categoryList = categoryRecords(data, xField, Array.isArray(spec.encoding.x.scale?.domain) ? spec.encoding.x.scale.domain : undefined, spec.encoding.x.format ?? xAxisCfg.format);
     categories = categoryList.map((category) => category.key);
   } else if (xKind === 'time') {
@@ -356,6 +378,10 @@ function resolveComboFrame(
   const frameXAxis = frameInput.xAxis ?? { show: xAxisCfg.show !== false, labels: [] };
   let frame = computeFrame(frameInput);
   let wrappedXLabels: string[][] | undefined;
+  // Prefer wrapping long category labels before rotating them. Wrapping keeps
+  // labels horizontal when the plot can spare a little vertical space; the
+  // candidate frame is accepted only if it keeps the plot usable and fits every
+  // wrapped part in its final slot width.
   if (categories && xAxisCfg.show !== false && xAxisCfg.labels !== false && xAxisCfg.labelAngle === undefined && xLabels.length) {
     const font = fontString(tokens.font.size.small, tokens.font.family, tokens.font.weight.normal);
     const width = Math.max(0, frame.plot.width / xLabels.length - 8);
@@ -374,6 +400,8 @@ function resolveComboFrame(
       }
     }
   }
+  // If wrapping cannot fit, rotate once to 45°. We do this after frame layout so
+  // the decision uses measured plot width rather than the requested container.
   if (!wrappedXLabels && categories && xAxisCfg.show !== false && xAxisCfg.labels !== false && xAxisCfg.labelAngle === undefined && frame.xLabelAngle === 0) {
     const font = fontString(tokens.font.size.small, tokens.font.family, tokens.font.weight.normal);
     const widest = xLabels.reduce((width, label) => Math.max(width, measureText(label, font).width), 0);
@@ -385,6 +413,9 @@ function resolveComboFrame(
 }
 
 function makeComboScales(plot: Rect, leftRes: AxisResolution, rightRes: AxisResolution | null) {
+  // Both y axes share the same pixel range so left/right ticks align vertically.
+  // Baselines are clamped into the plot for bars/areas whose zero may lie outside
+  // an explicit caller domain.
   const yRange: [number, number] = [plot.y + plot.height, plot.y];
   const leftScale = leftRes.log
     ? logScale({ domain: leftRes.domain, range: yRange, base: leftRes.base, clamp: leftRes.clamp })
@@ -406,6 +437,8 @@ function comboTicks(
   leftScale: ReturnType<typeof linearScale>,
   rightScale: ReturnType<typeof linearScale> | null,
 ): { xTicks: Tick[]; leftTicks: Tick[]; rightTicks: Tick[] } {
+  // Tick values are resolved before layout; here we only attach final pixels and
+  // drop values that the chosen x scale cannot represent.
   const xTicks = xResolution.xTickValues
     .map((v, i) => {
       const pos = xResolution.categories ? x.pixel(v) : x.pixel(typeof v === 'number' ? v : Number(v));
@@ -417,6 +450,116 @@ function comboTicks(
     ? rightRes.tickValues.map((v, i) => ({ value: v, pos: rightScale!.map(v), label: rightRes.labels[i] }))
     : [];
   return { xTicks, leftTicks, rightTicks };
+}
+
+function comboXModel(spec: ComboSpec, xField: string, xType: FieldType, xKind: XKind, plot: Rect, xResolution: ComboXResolution): XModel {
+  return buildXModel(
+    xKind,
+    xField,
+    xType,
+    xResolution.categories,
+    xResolution.xDomainNum,
+    [plot.x, plot.x + plot.width],
+    0.2,
+    spec.encoding.x.scale,
+  );
+}
+
+function buildComboLayers(input: {
+  spec: ComboSpec;
+  tokens: ThemeTokens;
+  data: Datum[];
+  frame: Frame;
+  plot: Rect;
+  xModel: XModel;
+  xTicks: Tick[];
+  leftTicks: Tick[];
+  rightTicks: Tick[];
+  leftScale: ContinuousScale;
+  rightScale: ContinuousScale | null;
+  leftBaseline: number;
+  rightBaseline: number;
+  layerColor: (index: number) => string;
+  sketch: ResolvedSketch | null;
+}): ComboLayerModel[] {
+  const { spec, tokens, data, frame, plot, xModel, xTicks, leftTicks, rightTicks, leftScale,
+    rightScale, leftBaseline, rightBaseline, layerColor, sketch } = input;
+  // Bar layers within one combo category sit side-by-side. Non-bar layers keep
+  // the shared x model so their points/segments remain centered on the group.
+  const barLayers = spec.layers.filter((l) => l.mark === 'bar');
+  return spec.layers.map((layer, i) => {
+    const side: ComboSide = layer.axis === 'right' && rightScale ? 'right' : 'left';
+    const scale = side === 'right' ? rightScale! : leftScale;
+    const yField = layer.encoding.y.field;
+    const color = layerColor(i);
+    const name = layerName(layer);
+    const layerX = layer.mark === 'bar' ? groupedBarX(xModel, barLayers.indexOf(layer), barLayers.length) : xModel;
+    const sideTicks = side === 'right' ? rightTicks : leftTicks;
+    return {
+      mark: layer.mark,
+      side,
+      color,
+      name,
+      model: {
+        spec: syntheticLayerSpec(spec, layer),
+        tokens,
+        frame,
+        plot,
+        x: layerX,
+        y: { field: yField, scale, baseline: side === 'right' ? rightBaseline : leftBaseline, pixel: (v) => scale.map(toNumber(v)) },
+        series: [{ key: '', label: name, color, value: name, rows: data }],
+        seriesField: undefined,
+        stacked: false,
+        orientation: 'vertical',
+        project: (c, v) => ({ x: c, y: v }),
+        xTicks,
+        yTicks: sideTicks,
+        colorOf: () => color,
+        sketch,
+      },
+    };
+  });
+}
+
+function buildComboBase(input: {
+  spec: ComboSpec;
+  tokens: ThemeTokens;
+  data: Datum[];
+  frame: Frame;
+  plot: Rect;
+  xModel: XModel;
+  xTicks: Tick[];
+  leftTicks: Tick[];
+  leftScale: ContinuousScale;
+  leftBaseline: number;
+  leftLayers: ComboLayer[];
+  leftTitle?: string;
+  leftFormat?: string;
+  sketch: ResolvedSketch | null;
+}): CartesianModel {
+  const { spec, tokens, data, frame, plot, xModel, xTicks, leftTicks, leftScale, leftBaseline,
+    leftLayers, leftTitle, leftFormat, sketch } = input;
+  // The base model paints the shared x axis and primary y axis only. Actual marks
+  // are drawn from the per-layer models above, including any right-axis layer.
+  const baseY: FieldDef = { ...(leftLayers[0]?.encoding.y ?? { field: '' }), title: leftTitle, format: leftFormat };
+  return {
+    spec: { type: 'line', data, encoding: { x: spec.encoding.x, y: baseY }, axes: spec.axes,
+      title: spec.title, legend: spec.legend, padding: spec.padding },
+    tokens,
+    frame,
+    plot,
+    x: xModel,
+    y: { field: baseY.field, scale: leftScale, baseline: leftBaseline, pixel: (v) => leftScale.map(toNumber(v)) },
+    series: [],
+    seriesField: undefined,
+    stacked: false,
+    orientation: 'vertical',
+    project: (c, v) => ({ x: c, y: v }),
+    xTicks,
+    yTicks: leftTicks,
+    colorOf: () => '',
+    sketch,
+  };
 }
 
 export function buildComboModel(spec: ComboSpec, tokens: ThemeTokens, opts: BuildOptions): ComboModel {
@@ -442,79 +585,41 @@ export function buildComboModel(spec: ComboSpec, tokens: ThemeTokens, opts: Buil
   const { frame, wrappedXLabels } = resolveComboFrame(spec, tokens, frameInput, xResolution.categories, xResolution.xLabels);
   const plot = frame.plot;
   const { leftScale, rightScale, leftBaseline, rightBaseline } = makeComboScales(plot, leftRes, rightRes);
-  const xModel = buildXModel(
-    xKind,
-    xField,
-    xType,
-    xResolution.categories,
-    xResolution.xDomainNum,
-    [plot.x, plot.x + plot.width],
-    0.2,
-    spec.encoding.x.scale,
-  );
+  const xModel = comboXModel(spec, xField, xType, xKind, plot, xResolution);
   const { xTicks, leftTicks, rightTicks } = comboTicks(xModel, xResolution, leftRes, rightRes, leftScale, rightScale);
-
-  // --- Per-layer cartesian models (consumed by the existing mark renderers) ---
-  const barLayers = spec.layers.filter((l) => l.mark === 'bar');
-  const barCount = barLayers.length;
-  const layers: ComboLayerModel[] = spec.layers.map((layer, i) => {
-    const side: ComboSide = layer.axis === 'right' && rightScale ? 'right' : 'left';
-    const scale = side === 'right' ? rightScale! : leftScale;
-    const baseline = side === 'right' ? rightBaseline : leftBaseline;
-    const yField = layer.encoding.y.field;
-    const color = layerColor(i);
-    const name = layerName(layer);
-    const layerX =
-      layer.mark === 'bar' ? groupedBarX(xModel, barLayers.indexOf(layer), barCount) : xModel;
-    const sideTicks = side === 'right' ? rightTicks : leftTicks;
-    const model: CartesianModel = {
-      spec: syntheticLayerSpec(spec, layer),
-      tokens,
-      frame,
-      plot,
-      x: layerX,
-      y: { field: yField, scale, baseline, pixel: (v) => scale.map(toNumber(v)) },
-      series: [{ key: '', label: name, color, value: name, rows: data }],
-      seriesField: undefined,
-      stacked: false,
-      orientation: 'vertical',
-      project: (c, v) => ({ x: c, y: v }),
-      xTicks,
-      yTicks: sideTicks,
-      colorOf: () => color,
-      sketch,
-    };
-    return { mark: layer.mark, side, color, name, model };
-  });
-
-  // --- Base model: drives the shared axis underlay / overlay chrome (left axis) ---
-  const baseY: FieldDef = { ...(leftLayers[0]?.encoding.y ?? { field: '' }), title: leftTitle, format: leftFormat };
-  const baseSpec: CartesianChartSpec = {
-    type: 'line',
-    data,
-    encoding: { x: spec.encoding.x, y: baseY },
-    axes: spec.axes,
-    title: spec.title,
-    legend: spec.legend,
-    padding: spec.padding,
-  };
-  const base: CartesianModel = {
-    spec: baseSpec,
+  const layers = buildComboLayers({
+    spec,
     tokens,
+    data,
     frame,
     plot,
-    x: xModel,
-    y: { field: baseY.field, scale: leftScale, baseline: leftBaseline, pixel: (v) => leftScale.map(toNumber(v)) },
-    series: [],
-    seriesField: undefined,
-    stacked: false,
-    orientation: 'vertical',
-    project: (c, v) => ({ x: c, y: v }),
+    xModel,
     xTicks,
-    yTicks: leftTicks,
-    colorOf: () => '',
+    leftTicks,
+    rightTicks,
+    leftScale,
+    rightScale,
+    leftBaseline,
+    rightBaseline,
+    layerColor,
     sketch,
-  };
+  });
+  const base = buildComboBase({
+    spec,
+    tokens,
+    data,
+    frame,
+    plot,
+    xModel,
+    xTicks,
+    leftTicks,
+    leftScale,
+    leftBaseline,
+    leftLayers,
+    leftTitle,
+    leftFormat,
+    sketch,
+  });
 
   return {
     spec,

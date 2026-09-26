@@ -78,6 +78,9 @@ interface SlopeGroups {
 
 function resolveSlopeGroups(spec: SlopeSpec, data: Datum[]): SlopeGroups {
   const xField = spec.encoding.x.field;
+  // Slopes are ordinal: the x positions are category slots even when the raw
+  // values are Dates. Keys drive the point scale; labels stay formatted for axes
+  // and endpoint captions.
   const categoryList = categoryRecords(data, xField, Array.isArray(spec.encoding.x.scale?.domain) ? spec.encoding.x.scale.domain : undefined, spec.encoding.x.format ?? spec.axes?.x?.format);
   const categories = categoryList.map((category) => category.key);
   const categoryLabels = new Map(categoryList.map((category) => [category.key, category.label]));
@@ -85,6 +88,8 @@ function resolveSlopeGroups(spec: SlopeSpec, data: Datum[]): SlopeGroups {
   const readY = accessor(spec.encoding.y.field);
   const readSeries = accessor(spec.encoding.series.field);
   const grouped = new Map<string, { key: string; label: string; value: unknown; values: Map<string, number> }>();
+  // Only the first y value per (series, category) is used. A slope connects the
+  // observed endpoints; it does not aggregate duplicate observations silently.
   for (const row of data) {
     const rawSeries = readSeries(row);
     const key = toKey(rawSeries);
@@ -129,6 +134,9 @@ function measureEndLabels(
   showLabels: boolean,
 ): { leftLabelW: number; rightLabelW: number } {
   if (!showLabels) return { leftLabelW: 0, rightLabelW: 0 };
+  // The left end carries the series name + first value, the right end the last
+  // value. Measure them so short labels give the lines more width instead of
+  // using a fixed decorative margin.
   let leftLabelW = 0;
   let rightLabelW = 0;
   const boldTiny = fontString(tokens.font.size.tiny, tokens.font.family, tokens.font.weight.bold);
@@ -159,6 +167,9 @@ function slopeFrame(input: {
   rightLabelW: number;
 }): { frame: Frame; xShow: boolean; yAxisVisible: boolean; yTicksVisible: boolean; yTitle?: string } {
   const { spec, tokens, opts, categories, categoryLabels, yLabels, showLabels, leftLabelW, rightLabelW } = input;
+  // End-label blocks are placed inside the plot; only marker overhang needs
+  // outer space. Slopes hide default axis ticks unless explicitly requested so
+  // direct labels remain the primary reading surface.
   const labelBand = 8;
   const basePadding = showLabels
     ? { top: labelBand, right: rightLabelW + 8, bottom: labelBand, left: leftLabelW + 8 }
@@ -167,6 +178,8 @@ function slopeFrame(input: {
   const widestXLabel = categories.length ? Math.max(...categories.map((c) => measureText(categoryLabels.get(c) ?? c, xFont).width)) : 0;
   const xShow = spec.axes?.x?.show !== false && categories.length <= Math.max(2, Math.floor(opts.width / 52)) && widestXLabel <= opts.width * 0.35;
   const yAxisVisible = spec.axes?.y?.show !== false;
+  // Numeric y ticks are opt-in for slopes; a measure title is independent so a
+  // caller can label the scale without crowding every small multiple with ticks.
   const yTicksVisible = yAxisVisible && spec.axes?.y?.labels !== false &&
     (spec.axes?.y?.show === true || spec.axes?.y?.labels === true);
   const yTitle = yAxisVisible ? spec.axes?.y?.title ?? spec.encoding.y.title : undefined;
@@ -198,6 +211,8 @@ function resolveSlopeSeries(
 ): SlopeSeries[] {
   const palette = ordinalColorScale({ domain: [...groups.keys()], palette: resolvePalette(spec.palette, tokens) });
   return [...groups.values()].map((group) => {
+    // Missing endpoints stay missing. A one-point series draws its point/label but
+    // never invents a comparison segment to a fabricated second endpoint.
     const points = categories.map((catKey) => {
       const value = group.values.get(catKey);
       const x = point.map(catKey);

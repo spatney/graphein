@@ -412,6 +412,9 @@ function resolveSeries(
   opts: BuildOptions,
 ): SeriesResolution {
   const enc = spec.encoding;
+  // Series can come from either `series` or nominal `color`. Keep that decision
+  // centralized so palette identity, legend contents, and interactive legend
+  // filtering all see the same split.
   const seriesField = resolveSeriesField(spec);
   const rawSeries: Series[] = groupBySeries(data, seriesField);
   const seriesKeys = rawSeries.map((s) => s.key);
@@ -430,6 +433,9 @@ function resolveSeries(
     return c;
   };
   const singleSeries = rawSeries.length <= 1 && !seriesField;
+  // For a single implicit series, the legend label should describe the measure
+  // instead of the empty grouping key. Multi-series labels remain their keys so
+  // selections and legend hits round-trip through the canonical series identity.
   const series: ResolvedSeries[] = rawSeries.map((s) => ({
     key: s.key,
     label: s.key === '' ? (enc.y.title ?? yField) : s.key,
@@ -460,6 +466,9 @@ function resolveXDomain(
 ): XDomainResolution {
   if (xKind === 'band' || xKind === 'point') {
     const cfgDomain = spec.encoding.x.scale?.domain;
+    // Band/point scales use canonical category keys for lookup, but retain the
+    // formatted display label separately. This prevents Date categories from
+    // drawing at "Date.toString()" labels while pixels lookup epoch keys.
     const categoryList = opts.shared?.categories
       ? opts.shared.categories.map((key) => ({ key, label: key, raw: key }))
       : categoryRecords(
@@ -475,6 +484,8 @@ function resolveXDomain(
     const domain = spec.encoding.x.scale?.domain;
     const start = domain?.length === 2 ? toDate(domain[0]) : null;
     const stop = domain?.length === 2 ? toDate(domain[1]) : null;
+    // Explicit temporal domains are coerced with the same `toDate` path as row
+    // values, so Date objects, epoch numbers, and supported strings behave alike.
     if (start && stop) return { xDomainNum: [start.getTime(), stop.getTime()] };
     const read = accessor(xField);
     let lo = Infinity;
@@ -519,6 +530,9 @@ function resolveYDomainAndTicks(
     : stacked
       ? stackedYExtent(data, xField, yField)
       : (extent(data, yField) ?? [0, 1]);
+  // Tick values and the y-domain must be derived together so that the first and
+  // last tick sit exactly on the plot edges. A shared facet domain is treated as
+  // explicit: panels must keep identical scales and never re-expand themselves.
   const resolved = resolveContinuousDomain({
     data,
     field: yField,
@@ -545,6 +559,9 @@ function resolveXTicksAndLabels(
   xDomainNum: [number, number] | null,
 ): { xTickValues: Array<number | string>; xLabels: string[] } {
   if (categories) {
+    // Category ticks already carry the exact scale keys. Labels come from the
+    // category records so domain overrides, Dates, and missing values remain
+    // readable without changing how marks locate their pixels.
     return {
       xTickValues: categories,
       xLabels: categoryList?.map((c) => c.label) ?? categories.map((c) => c),
@@ -620,6 +637,8 @@ function buildFrameAndLegend(input: {
     xAxis: horizontal ? valueAxisInput : categoryAxisInput,
     yAxis: horizontal ? categoryAxisInput : valueAxisInput,
   });
+  // Cover the whole legend item — swatch *and* label — so clicking the text
+  // toggles the series, not just the small color chip.
   const legendHits = legendInteractive(spec) && seriesField && frame.legendItems
     ? frame.legendItems.map((item, i): LegendHitRegion => {
         const rowH = Math.max(LEGEND_SWATCH, Math.round(tokens.font.size.small * 1.35));
@@ -642,6 +661,10 @@ function scaleInsets(
   tokens: ThemeTokens,
   horizontal: boolean,
 ): EdgeInsets {
+  // Scatter bubbles are drawn with a pixel radius around each point, but scale
+  // domains end at data extremes. Reserve the largest possible bubble radius on
+  // every edge so extreme bubbles remain visible without changing the data
+  // domain or the axis labels.
   const scatterInset = spec.type === 'scatter'
     ? Math.min(
         maxScatterRadius(spec as ScatterSpec, plot.width, plot.height) + SCATTER_EDGE_MARGIN,
@@ -677,6 +700,9 @@ function buildScaleModels(input: {
 }): { x: XModel; y: YModel; xTicks: Tick[]; yTicks: Tick[] } {
   const { spec, plot, yDomain, yTickValues, yLabels, xTickValues, xLabels, xKind, xField, xType, categories, xDomainNum, horizontal, tokens } = input;
   const ins = scaleInsets(spec, plot, yDomain, tokens, horizontal);
+  // Horizontal bars swap the axes' pixel directions: the category band runs down
+  // the y-axis and the value scale runs across the x-axis. Every other chart uses
+  // the normal vertical value range.
   const valueRange: [number, number] = horizontal
     ? [plot.x + ins.left, plot.x + plot.width - ins.right]
     : [plot.y + plot.height - ins.bottom, plot.y + ins.top];
@@ -689,6 +715,9 @@ function buildScaleModels(input: {
   const baseline = yCfg?.type === 'log'
     ? horizontal ? plot.x : plot.y + plot.height
     : clampPx(yScale.map(0), valueMin, valueMax);
+  // The category scale takes the opposite direction from the value scale in
+  // horizontal bar mode. Consumers map the pair through `project`, so draw code
+  // can stay generic across orientations.
   const x = buildXModel(xKind, {
     field: xField,
     type: xType,
@@ -721,6 +750,9 @@ export function buildCartesianModel(
   const yField = enc.y.field;
   const xType = fieldType(spec, enc.x, 'nominal');
   const xKind = xKindFor(spec, xType);
+  // Horizontal orientation is intentionally gated to bars; lines, areas,
+  // scatters, and boxes keep their established x/y meanings even if a caller
+  // supplies an orientation-like field.
   const horizontal = spec.type === 'bar' && spec.orientation === 'horizontal';
   const seriesResolution = resolveSeries(spec, tokens, data, yField, opts);
   const { series, seriesField, colorOf, colorDomain } = seriesResolution;
