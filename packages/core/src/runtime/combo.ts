@@ -243,42 +243,43 @@ function syntheticLayerSpec(spec: ComboSpec, layer: ComboLayer): CartesianChartS
   }
 }
 
-export function buildComboModel(spec: ComboSpec, tokens: ThemeTokens, opts: BuildOptions): ComboModel {
-  const data = spec.data ?? [];
-  const xField = spec.encoding.x.field;
-  const xType: FieldType =
-    spec.encoding.x.type ?? (data.length ? inferType(data, xField) : 'nominal');
-  const xKind = comboXKind(spec, xType);
-  const sketch = resolveSketch(spec);
-
-  // --- Split layers across axes (everything defaults to the left axis) ---
+function splitComboLayers(spec: ComboSpec): { leftLayers: ComboLayer[]; rightLayers: ComboLayer[] } {
   let leftLayers = spec.layers.filter((l) => l.axis !== 'right');
   let rightLayers = spec.layers.filter((l) => l.axis === 'right');
   if (leftLayers.length === 0) {
     leftLayers = spec.layers;
     rightLayers = [];
   }
+  return { leftLayers, rightLayers };
+}
 
-  // --- Per-layer colors (palette unless overridden) ---
+function resolveLayerColors(spec: ComboSpec, tokens: ThemeTokens): {
+  layerColor: (index: number) => string;
+  legendItems: LegendItem[];
+} {
   const keys = spec.layers.map((_, i) => String(i));
   const colorScale = ordinalColorScale({ domain: keys, palette: resolvePalette(spec.palette, tokens) });
   const layerColor = (i: number): string => spec.layers[i].color ?? rgbaToCss(colorScale.map(String(i)));
+  const legendItems = spec.layers.map((l, i) => ({
+    label: layerName(l),
+    color: layerColor(i),
+    symbol: symbolFor(l.mark),
+  }));
+  return { layerColor, legendItems };
+}
 
-  // --- Y axes (pixel-independent domains + tick labels) ---
-  const leftFormat = spec.axes?.y?.format ?? leftLayers[0]?.encoding.y.format;
-  const rightFormat = rightLayers[0]?.encoding.y.format;
-  const leftAxisCount = spec.axes?.y?.ticks ?? 6;
-  const leftRes = resolveYAxis(leftLayers, data, leftFormat, leftAxisCount);
-  const rightRes = rightLayers.length ? resolveYAxis(rightLayers, data, rightFormat, leftAxisCount) : null;
+interface ComboXResolution {
+  categoryList?: CategoryRecord[];
+  categories?: string[];
+  xDomainNum: [number, number] | null;
+  xTickValues: Array<number | string>;
+  xLabels: string[];
+}
 
-  const leftTitle = spec.axes?.y?.title ?? (leftLayers.length === 1 ? layerName(leftLayers[0]) : undefined);
-  const rightTitle = rightLayers.length === 1 ? layerName(rightLayers[0]) : undefined;
-
-  // --- X domain / categories + tick labels ---
+function resolveComboX(spec: ComboSpec, data: Datum[], xKind: XKind, xField: string, xAxisCfg: NonNullable<ComboSpec['axes']>['x'] = {}): ComboXResolution {
   let categoryList: CategoryRecord[] | undefined;
   let categories: string[] | undefined;
   let xDomainNum: [number, number] | null = null;
-  const xAxisCfg = spec.axes?.x ?? {};
   if (xKind === 'band' || xKind === 'point') {
     categoryList = categoryRecords(data, xField, Array.isArray(spec.encoding.x.scale?.domain) ? spec.encoding.x.scale.domain : undefined, spec.encoding.x.format ?? xAxisCfg.format);
     categories = categoryList.map((category) => category.key);
@@ -287,29 +288,35 @@ export function buildComboModel(spec: ComboSpec, tokens: ThemeTokens, opts: Buil
   } else {
     xDomainNum = resolveContinuousDomain({ data, field: xField, scale: spec.encoding.x.scale, tickCount: xAxisCfg.ticks ?? 8 }).domain;
   }
-
-  let xTickValues: Array<number | string>;
-  let xLabels: string[];
   if (categories) {
-    xTickValues = categories;
-    xLabels = categoryList?.map((category) => category.label) ?? categories.slice();
-  } else if (xKind === 'time') {
+    return { categoryList, categories, xDomainNum, xTickValues: categories, xLabels: categoryList?.map((category) => category.label) ?? categories.slice() };
+  }
+  if (xKind === 'time') {
     const xt = timeTicks(xDomainNum![0], xDomainNum![1], xAxisCfg.ticks ?? 7);
     const stepMs = xt.length > 1 ? xt[1] - xt[0] : 0;
-    xTickValues = xt;
-    xLabels = xt.map((v) => (spec.encoding.x.format ? formatValue(v, spec.encoding.x.format) : smartDate(v, stepMs)));
-  } else {
-    const xt = numericTicks(xDomainNum![0], xDomainNum![1], xAxisCfg.ticks ?? 8);
-    xTickValues = xt;
-    xLabels = xt.map((v) => fmtTick(v, spec.encoding.x.format ?? xAxisCfg.format));
+    return {
+      xDomainNum,
+      xTickValues: xt,
+      xLabels: xt.map((v) => (spec.encoding.x.format ? formatValue(v, spec.encoding.x.format) : smartDate(v, stepMs))),
+    };
   }
+  const xt = numericTicks(xDomainNum![0], xDomainNum![1], xAxisCfg.ticks ?? 8);
+  return { xDomainNum, xTickValues: xt, xLabels: xt.map((v) => fmtTick(v, spec.encoding.x.format ?? xAxisCfg.format)) };
+}
 
-  // --- Legend (one entry per layer) ---
-  const legendItems: LegendItem[] = spec.layers.map((l, i) => ({
-    label: layerName(l),
-    color: layerColor(i),
-    symbol: symbolFor(l.mark),
-  }));
+function comboFrameInput(
+  spec: ComboSpec,
+  tokens: ThemeTokens,
+  opts: BuildOptions,
+  legendItems: LegendItem[],
+  xLabels: string[],
+  categories: string[] | undefined,
+  leftRes: AxisResolution,
+  rightRes: AxisResolution | null,
+  leftTitle: string | undefined,
+  rightTitle: string | undefined,
+): Parameters<typeof computeFrame>[0] {
+  const xAxisCfg = spec.axes?.x ?? {};
   const legendShow =
     spec.legend === false
       ? false
@@ -318,45 +325,47 @@ export function buildComboModel(spec: ComboSpec, tokens: ThemeTokens, opts: Buil
         : spec.layers.length > 1;
   const legendPosition =
     (typeof spec.legend === 'object' && spec.legend.position) || (legendItems.length > 8 ? 'right' : 'top');
-
-  // --- Frame (reserve title / legend / both y gutters / x axis) ---
-  const xShow = xAxisCfg.show !== false;
-  const yShow = spec.axes?.y?.show !== false;
-  const padding = { ...NO_PADDING, ...spec.padding };
   const titleInput =
     typeof spec.title === 'string'
       ? { text: spec.title }
       : spec.title
         ? { text: spec.title.text, subtitle: spec.title.subtitle }
         : undefined;
-
-  const frameInput = {
+  return {
     width: opts.width,
     height: opts.height,
-    padding,
+    padding: { ...NO_PADDING, ...spec.padding },
     font: tokens.font,
     title: titleInput,
     legend: legendShow && legendItems.length > 1 ? { items: legendItems, position: legendPosition } : undefined,
-    xAxis: { show: xShow, labels: xAxisCfg.labels === false ? [] : xLabels,
+    xAxis: { show: xAxisCfg.show !== false, labels: xAxisCfg.labels === false ? [] : xLabels,
       title: xAxisCfg.title ?? spec.encoding.x.title, edgeAnchored: !categories, labelAngle: xAxisCfg.labelAngle },
-    yAxis: { show: yShow, labels: leftRes.labels, title: leftTitle },
+    yAxis: { show: spec.axes?.y?.show !== false, labels: leftRes.labels, title: leftTitle },
     y2Axis: rightRes ? { show: true, labels: rightRes.labels, title: rightTitle } : undefined,
   };
+}
+
+function resolveComboFrame(
+  spec: ComboSpec,
+  tokens: ThemeTokens,
+  frameInput: Parameters<typeof computeFrame>[0],
+  categories: string[] | undefined,
+  xLabels: string[],
+): { frame: Frame; wrappedXLabels?: string[][] } {
+  const xAxisCfg = spec.axes?.x ?? {};
+  const frameXAxis = frameInput.xAxis ?? { show: xAxisCfg.show !== false, labels: [] };
   let frame = computeFrame(frameInput);
   let wrappedXLabels: string[][] | undefined;
-  if (categories && xShow && xAxisCfg.labels !== false && xAxisCfg.labelAngle === undefined && xLabels.length) {
+  if (categories && xAxisCfg.show !== false && xAxisCfg.labels !== false && xAxisCfg.labelAngle === undefined && xLabels.length) {
     const font = fontString(tokens.font.size.small, tokens.font.family, tokens.font.weight.normal);
     const width = Math.max(0, frame.plot.width / xLabels.length - 8);
     const wrapped = xLabels.map((label) => wrapCategory(label, width, font));
     if (wrapped.every((lines) => lines !== undefined) && wrapped.some((lines) => lines!.length > 1)) {
       const lines = wrapped as string[][];
       const count = lines.reduce((max, parts) => Math.max(max, parts.length), 1);
-      const extra = (count - 1) * Math.ceil(tokens.font.size.small * 1.2 + 2);
-      const candidate = computeFrame({
-        ...frameInput,
-        padding: { ...padding, bottom: padding.bottom + extra },
-        xAxis: { ...frameInput.xAxis, labels: lines.map((parts) => parts.reduce((a, b) => a.length > b.length ? a : b, '')), labelAngle: 0 },
-      });
+      const padding = frameInput.padding ?? NO_PADDING;
+      const candidate = computeFrame({ ...frameInput, padding: { ...padding, bottom: padding.bottom + (count - 1) * Math.ceil(tokens.font.size.small * 1.2 + 2) },
+        xAxis: { ...frameXAxis, labels: lines.map((parts) => parts.reduce((a, b) => a.length > b.length ? a : b, '')), labelAngle: 0 } });
       const candidateWidth = Math.max(0, candidate.plot.width / xLabels.length - 8);
       if (candidate.plot.height >= 24 && candidate.dropped.length <= frame.dropped.length &&
         lines.every((parts) => parts.every((part) => measureText(part, font).width <= candidateWidth))) {
@@ -365,16 +374,17 @@ export function buildComboModel(spec: ComboSpec, tokens: ThemeTokens, opts: Buil
       }
     }
   }
-  if (!wrappedXLabels && categories && xShow && xAxisCfg.labels !== false && xAxisCfg.labelAngle === undefined && frame.xLabelAngle === 0) {
+  if (!wrappedXLabels && categories && xAxisCfg.show !== false && xAxisCfg.labels !== false && xAxisCfg.labelAngle === undefined && frame.xLabelAngle === 0) {
     const font = fontString(tokens.font.size.small, tokens.font.family, tokens.font.weight.normal);
     const widest = xLabels.reduce((width, label) => Math.max(width, measureText(label, font).width), 0);
     if (xLabels.length > 1 && frame.plot.width / xLabels.length < widest + 8) {
-      frame = computeFrame({ ...frameInput, xAxis: { ...frameInput.xAxis, labelAngle: 45 } });
+      frame = computeFrame({ ...frameInput, xAxis: { ...frameXAxis, labelAngle: 45 } });
     }
   }
-  const plot = frame.plot;
+  return { frame, wrappedXLabels };
+}
 
-  // --- Scales with final pixel ranges ---
+function makeComboScales(plot: Rect, leftRes: AxisResolution, rightRes: AxisResolution | null) {
   const yRange: [number, number] = [plot.y + plot.height, plot.y];
   const leftScale = leftRes.log
     ? logScale({ domain: leftRes.domain, range: yRange, base: leftRes.base, clamp: leftRes.clamp })
@@ -384,37 +394,65 @@ export function buildComboModel(spec: ComboSpec, tokens: ThemeTokens, opts: Buil
       ? logScale({ domain: rightRes.domain, range: yRange, base: rightRes.base, clamp: rightRes.clamp })
       : linearScale({ domain: rightRes.domain, range: yRange, clamp: rightRes.clamp })
     : null;
-  const clampPx = (v: number): number =>
-    v < plot.y ? plot.y : v > plot.y + plot.height ? plot.y + plot.height : v;
-  const leftBaseline = clampPx(leftScale.map(0));
-  const rightBaseline = rightScale ? clampPx(rightScale.map(0)) : leftBaseline;
+  const clampPx = (v: number): number => v < plot.y ? plot.y : v > plot.y + plot.height ? plot.y + plot.height : v;
+  return { leftScale, rightScale, leftBaseline: clampPx(leftScale.map(0)), rightBaseline: rightScale ? clampPx(rightScale.map(0)) : clampPx(leftScale.map(0)) };
+}
 
+function comboTicks(
+  x: XModel,
+  xResolution: ComboXResolution,
+  leftRes: AxisResolution,
+  rightRes: AxisResolution | null,
+  leftScale: ReturnType<typeof linearScale>,
+  rightScale: ReturnType<typeof linearScale> | null,
+): { xTicks: Tick[]; leftTicks: Tick[]; rightTicks: Tick[] } {
+  const xTicks = xResolution.xTickValues
+    .map((v, i) => {
+      const pos = xResolution.categories ? x.pixel(v) : x.pixel(typeof v === 'number' ? v : Number(v));
+      return pos == null ? null : { value: v, pos, label: xResolution.xLabels[i] };
+    })
+    .filter((t): t is Tick => t !== null);
+  const leftTicks = leftRes.tickValues.map((v, i) => ({ value: v, pos: leftScale.map(v), label: leftRes.labels[i] }));
+  const rightTicks = rightRes
+    ? rightRes.tickValues.map((v, i) => ({ value: v, pos: rightScale!.map(v), label: rightRes.labels[i] }))
+    : [];
+  return { xTicks, leftTicks, rightTicks };
+}
+
+export function buildComboModel(spec: ComboSpec, tokens: ThemeTokens, opts: BuildOptions): ComboModel {
+  const data = spec.data ?? [];
+  const xField = spec.encoding.x.field;
+  const xType: FieldType =
+    spec.encoding.x.type ?? (data.length ? inferType(data, xField) : 'nominal');
+  const xKind = comboXKind(spec, xType);
+  const sketch = resolveSketch(spec);
+  const { leftLayers, rightLayers } = splitComboLayers(spec);
+  const { layerColor, legendItems } = resolveLayerColors(spec, tokens);
+  const leftFormat = spec.axes?.y?.format ?? leftLayers[0]?.encoding.y.format;
+  const rightFormat = rightLayers[0]?.encoding.y.format;
+  const leftAxisCount = spec.axes?.y?.ticks ?? 6;
+  const leftRes = resolveYAxis(leftLayers, data, leftFormat, leftAxisCount);
+  const rightRes = rightLayers.length ? resolveYAxis(rightLayers, data, rightFormat, leftAxisCount) : null;
+  const leftTitle = spec.axes?.y?.title ?? (leftLayers.length === 1 ? layerName(leftLayers[0]) : undefined);
+  const rightTitle = rightLayers.length === 1 ? layerName(rightLayers[0]) : undefined;
+  const xAxisCfg = spec.axes?.x ?? {};
+  const xResolution = resolveComboX(spec, data, xKind, xField, xAxisCfg);
+  const yShow = spec.axes?.y?.show !== false;
+  const frameInput = comboFrameInput(spec, tokens, opts, legendItems, xResolution.xLabels, xResolution.categories, leftRes, rightRes, leftTitle, rightTitle);
+  const { frame, wrappedXLabels } = resolveComboFrame(spec, tokens, frameInput, xResolution.categories, xResolution.xLabels);
+  const plot = frame.plot;
+  const { leftScale, rightScale, leftBaseline, rightBaseline } = makeComboScales(plot, leftRes, rightRes);
   const xModel = buildXModel(
     xKind,
     xField,
     xType,
-    categories,
-    xDomainNum,
+    xResolution.categories,
+    xResolution.xDomainNum,
     [plot.x, plot.x + plot.width],
     0.2,
     spec.encoding.x.scale,
   );
-
-  const xTicks: Tick[] = xTickValues
-    .map((v, i) => {
-      const pos = categories ? xModel.pixel(v) : xModel.pixel(typeof v === 'number' ? v : Number(v));
-      return pos == null ? null : { value: v, pos, label: xLabels[i] };
-    })
-    .filter((t): t is Tick => t !== null);
-
-  const leftTicks: Tick[] = leftRes.tickValues.map((v, i) => ({
-    value: v,
-    pos: leftScale.map(v),
-    label: leftRes.labels[i],
-  }));
-  const rightTicks: Tick[] = rightRes
-    ? rightRes.tickValues.map((v, i) => ({ value: v, pos: rightScale!.map(v), label: rightRes.labels[i] }))
-    : [];
+  const { xTicks, leftTicks, rightTicks } = comboTicks(xModel, xResolution, leftRes, rightRes, leftScale, rightScale);
 
   // --- Per-layer cartesian models (consumed by the existing mark renderers) ---
   const barLayers = spec.layers.filter((l) => l.mark === 'bar');

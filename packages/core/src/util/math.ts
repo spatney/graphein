@@ -51,6 +51,31 @@ export function median(values: readonly number[]): number {
   return quantileSorted(sorted, 0.5);
 }
 
+/** Median over a pre-sorted ascending numeric array, or NaN when empty. */
+export function medianSorted(sorted: readonly number[]): number {
+  return quantileSorted(sorted, 0.5);
+}
+
+/** Sum finite values with an overflow fallback; returns null if the result is unrepresentable. */
+export function stableSum(values: readonly number[], divisor = 1): number | null {
+  let total = 0;
+  for (const value of values) total += value;
+  if (Number.isFinite(total)) return total / divisor;
+
+  let scale = 0;
+  for (const value of values) scale = Math.max(scale, Math.abs(value));
+  let scaled = 0;
+  let correction = 0;
+  for (const value of values) {
+    const unit = value / scale;
+    const next = scaled + unit;
+    correction += Math.abs(scaled) >= Math.abs(unit) ? scaled - next + unit : unit - next + scaled;
+    scaled = next;
+  }
+  const result = ((scaled + correction) / divisor) * scale;
+  return Number.isFinite(result) ? result : null;
+}
+
 /** Tukey 1.5×IQR outlier fences for finite values, or null when not meaningful. */
 export function tukeyFences(values: readonly number[]): { q1: number; q3: number; iqr: number; lo: number; hi: number } | null {
   const sorted = values.filter(Number.isFinite).sort((a, b) => a - b);
