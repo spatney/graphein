@@ -20,6 +20,7 @@ import type { Datum, FieldType } from '../types';
 import { accessor, toNumber, toKey, inferType } from '../util/data';
 import { prettyDate } from '../format';
 import { aggregateValues } from '../pivot';
+import { pearsonCorrelation, tukeyFences } from '../util/math';
 
 /** A single salient point in a series: its value, its x-label, and row index. */
 export interface PointRef {
@@ -75,6 +76,8 @@ export interface CategoryInsights {
   bottom: PointRef;
   /** `top.value / total` (0..1), or 0 when the total is not positive. */
   topShare: number;
+  /** Repeated category labels in row-preserving charts. */
+  duplicateCategories?: string[];
 }
 
 /** Relationship facts for an x/y point cloud. */
@@ -137,16 +140,6 @@ function num(v: unknown): number | null {
   return Number.isFinite(n) ? n : null;
 }
 
-function percentile(sorted: number[], p: number): number {
-  if (sorted.length === 0) return NaN;
-  if (sorted.length === 1) return sorted[0];
-  const idx = (sorted.length - 1) * p;
-  const lo = Math.floor(idx);
-  const hi = Math.ceil(idx);
-  if (lo === hi) return sorted[lo];
-  return sorted[lo] + (sorted[hi] - sorted[lo]) * (idx - lo);
-}
-
 /**
  * Compute trend + spread insights for a parallel `values`/`labels` series.
  * Returns `null` when there are no finite values.
@@ -192,17 +185,8 @@ export function computeSeriesInsights(
   }
 
   let outliers: PointRef[] = [];
-  if (pts.length >= 4) {
-    const sortedVals = pts.map((p) => p.value).sort((a, b) => a - b);
-    const q1 = percentile(sortedVals, 0.25);
-    const q3 = percentile(sortedVals, 0.75);
-    const iqr = q3 - q1;
-    if (iqr > 0) {
-      const lo = q1 - 1.5 * iqr;
-      const hi = q3 + 1.5 * iqr;
-      outliers = pts.filter((p) => p.value < lo || p.value > hi);
-    }
-  }
+  const fences = tukeyFences(pts.map((p) => p.value));
+  if (fences) outliers = pts.filter((p) => p.value < fences.lo || p.value > fences.hi);
 
   return { key, count: pts.length, first, last, min, max, mean, sum, netChange, pctChange, direction, biggestJump, outliers };
 }
@@ -232,14 +216,48 @@ function encodingOf(spec: ChartSpec): Encoding | undefined {
   return (spec as { encoding?: Encoding }).encoding;
 }
 
-/** Build a categorical (top/bottom/total) insight by summing `measure` per `category`. */
+/** Build a categorical (top/bottom/total) insight. Aggregating charts sum by category; bars preserve rows. */
 function analyzeCategory(
   rows: readonly Datum[],
   categoryField: string,
   measureField: string,
+  aggregate = true,
 ): CategoryInsights | null {
   const readCat = accessor(categoryField);
   const readVal = accessor(measureField);
+  if (!aggregate) {
+    const points: PointRef[] = [];
+    const counts = new Map<string, number>();
+    const duplicates: string[] = [];
+    for (const d of rows) {
+      const v = num(readVal(d));
+      if (v === null) continue;
+      const raw = readCat(d);
+      const label = toKey(raw);
+      const seen = counts.get(label) ?? 0;
+      if (seen === 1) duplicates.push(label);
+      counts.set(label, seen + 1);
+      points.push({ label, value: v, index: points.length, raw });
+    }
+    if (points.length === 0) return null;
+    let top = points[0];
+    let bottom = points[0];
+    let total = 0;
+    for (const point of points) {
+      total += point.value;
+      if (point.value > top.value) top = point;
+      if (point.value < bottom.value) bottom = point;
+    }
+    return {
+      count: points.length,
+      total,
+      top,
+      bottom,
+      topShare: total > 0 ? top.value / total : 0,
+      ...(duplicates.length ? { duplicateCategories: duplicates } : {}),
+    };
+  }
+
   const totals = new Map<string, number>();
   const order: string[] = [];
   for (const d of rows) {
@@ -303,31 +321,6 @@ function analyzeSeriesFamily(
     if (si) out.push(si);
   }
   return out;
-}
-
-function pearson(xs: number[], ys: number[]): number | null {
-  const n = xs.length;
-  if (n < 2) return null;
-  let sx = 0;
-  let sy = 0;
-  for (let i = 0; i < n; i++) {
-    sx += xs[i];
-    sy += ys[i];
-  }
-  const mx = sx / n;
-  const my = sy / n;
-  let cov = 0;
-  let vx = 0;
-  let vy = 0;
-  for (let i = 0; i < n; i++) {
-    const dx = xs[i] - mx;
-    const dy = ys[i] - my;
-    cov += dx * dy;
-    vx += dx * dx;
-    vy += dy * dy;
-  }
-  if (vx <= 0 || vy <= 0) return null;
-  return cov / Math.sqrt(vx * vy);
 }
 
 /**
@@ -408,7 +401,7 @@ export function analyzeChart(spec: ChartSpec): ChartInsights | null {
       measureFormat: yf.format,
       measureLabel: fieldTitle(yf),
       categoryField: xf.field,
-      scatter: { count: xs.length, xExtent, yExtent, correlation: pearson(xs, ys) },
+      scatter: { count: xs.length, xExtent, yExtent, correlation: pearsonCorrelation(xs, ys) },
     };
   }
 
@@ -423,7 +416,7 @@ export function analyzeChart(spec: ChartSpec): ChartInsights | null {
         }
       : { cat: enc?.x, measure: enc?.y };
     if (!cfg.cat || !cfg.measure) return null;
-    const category = analyzeCategory(rows, cfg.cat.field, cfg.measure.field);
+    const category = analyzeCategory(rows, cfg.cat.field, cfg.measure.field, !barIsCategory);
     if (!category) return null;
     return {
       ...base,

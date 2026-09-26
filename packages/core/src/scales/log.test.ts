@@ -16,6 +16,20 @@ describe('logScale', () => {
     expect(scale.ticks()).toEqual([1, 2, 4, 8, 16]);
   });
 
+  it('returns finite ticks inside a single decade', () => {
+    const scale = logScale({ domain: [2, 8], range: [0, 1] });
+
+    expect(scale.ticks(5)).toEqual([2, 4, 5, 7, 8]);
+    expect(scale.tickFormat()(scale.ticks(5)[0])).toBe('2');
+    expect(scale.nice().domain).toEqual([1, 10]);
+  });
+
+  it('uses log multiples for sparse cross-decade domains and respects count/order', () => {
+    expect(logScale({ domain: [2, 50], range: [0, 1] }).ticks(5)).toEqual([2, 5, 10, 20, 50]);
+    expect(logScale({ domain: [50, 2], range: [0, 1] }).ticks(5)).toEqual([50, 20, 10, 5, 2]);
+    expect(logScale({ domain: [-50, -2], range: [0, 1] }).ticks(5)).toEqual([-50, -20, -10, -5, -2]);
+  });
+
   it('supports reversed and negative domains', () => {
     const reversed = logScale({ domain: [1000, 1], range: [0, 300] });
     const negative = logScale({ domain: [-1000, -1], range: [0, 300] });

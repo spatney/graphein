@@ -13,12 +13,23 @@ export function relativeLuminance(c: RGBA): number {
 }
 
 /** WCAG contrast ratio between two colors (1..21). */
-export function contrastRatio(a: RGBA, b: RGBA): number {
-  const la = relativeLuminance(a);
-  const lb = relativeLuminance(b);
+export function contrastRatio(fg: RGBA, bg: RGBA, backdrop: RGBA = WHITE): number {
+  const base = composite(bg, backdrop);
+  const la = relativeLuminance(composite(fg, base));
+  const lb = relativeLuminance(base);
   const lighter = Math.max(la, lb);
   const darker = Math.min(la, lb);
   return (lighter + 0.05) / (darker + 0.05);
+}
+
+/** Alpha-composite `fg` over `bg`; translucent backgrounds are assumed over white by default. */
+export function composite(fg: RGBA, bg: RGBA = WHITE): RGBA {
+  const a = Math.min(1, Math.max(0, fg.a));
+  const ba = Math.min(1, Math.max(0, bg.a));
+  const outA = a + ba * (1 - a);
+  if (outA <= 0) return { r: 0, g: 0, b: 0, a: 0 };
+  const blend = (fc: number, bc: number) => (fc * a + bc * ba * (1 - a)) / outA;
+  return { r: blend(fg.r, bg.r), g: blend(fg.g, bg.g), b: blend(fg.b, bg.b), a: outA };
 }
 
 /**
@@ -31,5 +42,5 @@ export function readableTextColor(
 ): RGBA {
   const light = options.light ?? WHITE;
   const dark = options.dark ?? BLACK;
-  return contrastRatio(bg, light) >= contrastRatio(bg, dark) ? light : dark;
+  return contrastRatio(light, bg) >= contrastRatio(dark, bg) ? light : dark;
 }

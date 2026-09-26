@@ -13,7 +13,7 @@ export interface AreaOptions {
 }
 
 const isDefinedAreaPoint = (point: AreaPoint): boolean =>
-  !Number.isNaN(point.x) && !Number.isNaN(point.y0) && !Number.isNaN(point.y1);
+  Number.isFinite(point.x) && Number.isFinite(point.y0) && Number.isFinite(point.y1);
 
 function continuingSink(sink: PathSink): PathSink {
   let firstMove = true;

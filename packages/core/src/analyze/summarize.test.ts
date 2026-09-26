@@ -77,6 +77,21 @@ describe('summarize — category / scatter / value / distribution', () => {
     expect(summarize(spec)).toBe('West is the largest at $420 (51% of the $820 total), South the smallest at $90.');
   });
 
+  it('narrates duplicate bar categories as row-preserving marks', () => {
+    const spec: ChartSpec = {
+      type: 'bar',
+      data: [
+        { region: 'A', sales: 1 },
+        { region: 'A', sales: 100 },
+        { region: 'B', sales: 50 },
+      ],
+      encoding: { x: { field: 'region' }, y: { field: 'sales' } },
+    } as ChartSpec;
+    expect(summarize(spec)).toBe(
+      'A is the largest at 100 (66% of the 151 total); repeated categories include A.',
+    );
+  });
+
   it('narrates a scatter with a correlation', () => {
     const spec: ChartSpec = {
       type: 'scatter',

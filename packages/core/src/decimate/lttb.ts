@@ -77,6 +77,56 @@ export interface DecimateOptions<T> {
   gap: () => T;
 }
 
+function sampleRun<T>(
+  run: readonly T[],
+  budget: number,
+  getX: (p: T) => number,
+  getY: (p: T) => number,
+): T[] {
+  if (budget <= 0) return [];
+  if (budget >= run.length) return run.slice();
+  if (budget === 1) return [run[0]];
+  if (budget === 2) return [run[0], run[run.length - 1]];
+  return lttbRun(run, budget, getX, getY);
+}
+
+function allocateBudgets<T>(runs: readonly T[][], finiteBudget: number): number[] {
+  if (finiteBudget <= 0) return runs.map(() => 0);
+  const budgets = runs.map(() => 0);
+  const order = runs.map((run, index) => ({ index, length: run.length })).sort((a, b) => b.length - a.length);
+
+  if (finiteBudget < runs.length * 2) {
+    for (let i = 0; i < finiteBudget; i++) budgets[order[i % order.length].index]++;
+    return budgets.map((budget, index) => Math.min(budget, runs[index].length));
+  }
+
+  let remaining = finiteBudget;
+  for (let i = 0; i < runs.length; i++) {
+    budgets[i] = Math.min(2, runs[i].length);
+    remaining -= budgets[i];
+  }
+
+  const capacities = runs.map((run, index) => Math.max(0, run.length - budgets[index]));
+  const totalCapacity = capacities.reduce((sum, value) => sum + value, 0);
+  if (remaining <= 0 || totalCapacity === 0) return budgets;
+
+  const shares = capacities.map((capacity, index) => {
+    const exact = (remaining * capacity) / totalCapacity;
+    const extra = Math.min(capacity, Math.floor(exact));
+    budgets[index] += extra;
+    return { index, remainder: exact - extra };
+  });
+  let left = finiteBudget - budgets.reduce((sum, value) => sum + value, 0);
+  shares.sort((a, b) => b.remainder - a.remainder);
+  for (const { index } of shares) {
+    if (left <= 0) break;
+    if (budgets[index] >= runs[index].length) continue;
+    budgets[index]++;
+    left--;
+  }
+  return budgets;
+}
+
 /**
  * Gap-aware LTTB. Splits `points` on non-finite (x or y) markers, decimates each
  * finite run to a share of `threshold` proportional to its length, and rejoins
@@ -90,14 +140,14 @@ export function decimate<T>(
 ): T[] {
   const { getX, getY, gap } = opts;
   if (points.length === 0) return [];
+  const limit = Math.floor(threshold);
+  if (limit <= 0) return [];
 
   const runs: T[][] = [];
   let cur: T[] = [];
-  let finiteCount = 0;
   for (const p of points) {
     if (finite(getX(p)) && finite(getY(p))) {
       cur.push(p);
-      finiteCount++;
     } else if (cur.length) {
       runs.push(cur);
       cur = [];
@@ -105,17 +155,18 @@ export function decimate<T>(
   }
   if (cur.length) runs.push(cur);
 
-  if (threshold < 3 || finiteCount <= threshold || runs.length === 0) {
+  if (points.length <= limit || runs.length === 0) {
     return points.slice();
   }
 
+  const gapCount = Math.max(0, runs.length - 1);
+  const budgets = allocateBudgets(runs, Math.max(0, limit - gapCount));
   const out: T[] = [];
   for (let r = 0; r < runs.length; r++) {
-    if (r > 0) out.push(gap());
+    if (r > 0 && out.length < limit) out.push(gap());
     const run = runs[r];
-    const budget = Math.max(2, Math.round((threshold * run.length) / finiteCount));
-    const sampled = budget >= run.length ? run : lttbRun(run, budget, getX, getY);
+    const sampled = sampleRun(run, Math.max(0, Math.min(budgets[r], limit - out.length)), getX, getY);
     for (const p of sampled) out.push(p);
   }
-  return out;
+  return out.slice(0, limit);
 }

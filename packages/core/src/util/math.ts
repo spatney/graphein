@@ -33,6 +33,69 @@ export function sum(values: readonly number[]): number {
   return total;
 }
 
+/** Type-7 quantile over a pre-sorted ascending numeric array. */
+export function quantileSorted(sorted: readonly number[], p: number): number {
+  if (sorted.length === 0) return NaN;
+  if (sorted.length === 1) return sorted[0];
+  const clamped = clamp(p, 0, 1);
+  const idx = (sorted.length - 1) * clamped;
+  const lo = Math.floor(idx);
+  const hi = Math.ceil(idx);
+  if (lo === hi) return sorted[lo];
+  return lerp(sorted[lo], sorted[hi], idx - lo);
+}
+
+/** Median of finite numeric values, or NaN when there are none. */
+export function median(values: readonly number[]): number {
+  const sorted = values.filter(Number.isFinite).sort((a, b) => a - b);
+  return quantileSorted(sorted, 0.5);
+}
+
+/** Tukey 1.5×IQR outlier fences for finite values, or null when not meaningful. */
+export function tukeyFences(values: readonly number[]): { q1: number; q3: number; iqr: number; lo: number; hi: number } | null {
+  const sorted = values.filter(Number.isFinite).sort((a, b) => a - b);
+  if (sorted.length < 4) return null;
+  const q1 = quantileSorted(sorted, 0.25);
+  const q3 = quantileSorted(sorted, 0.75);
+  const iqr = q3 - q1;
+  if (!(iqr > 0)) return null;
+  return { q1, q3, iqr, lo: q1 - 1.5 * iqr, hi: q3 + 1.5 * iqr };
+}
+
+/** Pearson correlation over finite paired samples, or null when undefined. */
+export function pearsonCorrelation(xs: readonly number[], ys: readonly number[]): number | null {
+  const len = Math.min(xs.length, ys.length);
+  let n = 0;
+  let sx = 0;
+  let sy = 0;
+  for (let i = 0; i < len; i++) {
+    const x = xs[i];
+    const y = ys[i];
+    if (!Number.isFinite(x) || !Number.isFinite(y)) continue;
+    n++;
+    sx += x;
+    sy += y;
+  }
+  if (n < 2) return null;
+  const mx = sx / n;
+  const my = sy / n;
+  let cov = 0;
+  let vx = 0;
+  let vy = 0;
+  for (let i = 0; i < len; i++) {
+    const x = xs[i];
+    const y = ys[i];
+    if (!Number.isFinite(x) || !Number.isFinite(y)) continue;
+    const dx = x - mx;
+    const dy = y - my;
+    cov += dx * dy;
+    vx += dx * dx;
+    vy += dy * dy;
+  }
+  if (vx <= 0 || vy <= 0) return null;
+  return cov / Math.sqrt(vx * vy);
+}
+
 /** Integer range [0, n). */
 export function range(n: number): number[] {
   const out: number[] = new Array(Math.max(0, n));
