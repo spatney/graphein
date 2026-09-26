@@ -633,11 +633,15 @@ export function drawSankey(
 
   const valueLabel = sankey.encoding.value.title ?? sankey.encoding.value.field;
   const linkBucketSize = 32;
+  const maxHitBuckets = 4096;
   const linkBuckets = new Map<number, SLink[]>();
+  const minBucket = Math.floor((content.x - content.x) / linkBucketSize);
+  const maxBucket = Math.min(maxHitBuckets, Math.ceil((content.x + content.width - content.x) / linkBucketSize));
   for (const link of sorted) {
     const c0 = Math.floor((Math.min(link.source.x1, link.target.x0) - content.x) / linkBucketSize);
     const c1 = Math.floor((Math.max(link.source.x1, link.target.x0) - content.x) / linkBucketSize);
-    for (let c = c0; c <= c1; c += 1) {
+    if (!Number.isFinite(c0) || !Number.isFinite(c1)) continue;
+    for (let c = Math.max(minBucket, c0); c <= Math.min(maxBucket, c1); c += 1) {
       const bucket = linkBuckets.get(c);
       if (bucket) bucket.push(link);
       else linkBuckets.set(c, [link]);

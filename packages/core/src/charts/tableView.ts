@@ -86,6 +86,7 @@ export interface BuildTableOptions {
   evidence?: EvidenceLedger;
   labels?: LabelLedger;
   dataRepresentation?: DataRepresentation;
+  sourceRepresentedRows?: number;
   refreshEvidence?: () => void;
 }
 
@@ -187,6 +188,7 @@ function recordTableDom(opts: BuildTableOptions, table: HTMLTableElement): void 
   const headerHeight = normalizedHeaderRows(opts).length * metrics.headerHeight;
   const first = opts.visibleRange ? clampInt(opts.visibleRange.start, 0, opts.rowCount) : 0;
   const last = opts.visibleRange ? clampInt(opts.visibleRange.end, first, opts.rowCount) : opts.rowCount;
+  recordTableDataEvidence(opts, first, last);
   const bodyRows = table.tBodies[0]?.rows;
   if (!bodyRows) return;
   let rowIndex = first;
@@ -214,14 +216,19 @@ function recordTableDom(opts: BuildTableOptions, table: HTMLTableElement): void 
     }
     rowIndex++;
   }
-  if (opts.dataRepresentation === 'rows') opts.evidence.data(opts.columns.length ? last - first : 0, 'rows', 0,
-    opts.columns.length ? opts.rowCount - (last - first) : 0);
-  else if (opts.visibleRange && opts.dataRepresentation === 'aggregate') {
-    const deferred = opts.columns.length ? Math.max(0, opts.rowCount - (last - first)) : 0;
-    opts.evidence.data(Math.max(0, opts.evidence.snapshot().data.inputRows - deferred), 'aggregate', 0, deferred);
-  }
   for (const th of Array.from(table.querySelectorAll('th'))) {
     if (!recordDomLabels(opts.labels, th, origin, opts.tokens.color.surface, 'axis-label', '/columns', opts.rect)) opts.evidence.partial('text');
+  }
+}
+
+function recordTableDataEvidence(opts: BuildTableOptions, first: number, last: number): void {
+  if (!opts.evidence) return;
+  if (opts.dataRepresentation === 'rows') {
+    opts.evidence.data(opts.columns.length ? last - first : 0, 'rows', 0,
+      opts.columns.length ? opts.rowCount - (last - first) : 0);
+  } else if (opts.visibleRange && opts.dataRepresentation === 'aggregate') {
+    const deferred = opts.columns.length ? Math.max(0, opts.rowCount - (last - first)) : 0;
+    opts.evidence.data(opts.sourceRepresentedRows ?? Math.max(0, opts.evidence.snapshot().data.inputRows - deferred), 'aggregate', 0, deferred);
   }
 }
 
@@ -281,6 +288,9 @@ export function paintTableCanvas(opts: CanvasTableOptions): void {
   opts.labels?.omit({ role: 'data-label', reason: 'static-viewport', required: true,
     count: (opts.rowCount - rowsToDraw) * opts.columns.length + rowsToDraw * hiddenColumns, path: '/dimensions' });
   if (opts.dataRepresentation === 'rows') opts.evidence?.data(opts.columns.length ? rowsToDraw : 0);
+  else if (opts.dataRepresentation === 'aggregate') {
+    opts.evidence?.data(opts.sourceRepresentedRows ?? opts.evidence.snapshot().data.inputRows, 'aggregate');
+  }
 
   paintHeaderCanvas(opts, widths, headerRows, metrics, pen);
   for (let rowIndex = 0; rowIndex < rowsToDraw; rowIndex += 1) {

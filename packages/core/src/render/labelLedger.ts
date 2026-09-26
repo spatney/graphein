@@ -360,7 +360,7 @@ export function boxesOverlap(a: Rect, b: Rect, tolerance = 0): boolean {
 
 /** Test the text rectangles, not just the overlapping envelopes of rotated labels. */
 export function labelsOverlap(a: LabelRecord, b: LabelRecord, tolerance = 0): boolean {
-  if (!a.text.trim() || !b.text.trim() || !boxesOverlap(a.box, b.box, tolerance)) return false;
+  if (!String(a.text).trim() || !String(b.text).trim() || !boxesOverlap(a.box, b.box, tolerance)) return false;
   if (a.angle === 0 && b.angle === 0) return true;
   const oriented = (label: LabelRecord) => {
     const angle = (label.angle * Math.PI) / 180;

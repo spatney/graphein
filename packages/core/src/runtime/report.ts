@@ -320,7 +320,7 @@ function checkSuppressedLabels(labels: SuppressedLabel[], add: (d: RenderDiagnos
     add({
       code: 'labels-suppressed',
       severity: l.required ? 'warning' : 'info',
-      message: `${l.count} ${l.required ? 'identifying' : 'optional'} ${l.role} label${l.count === 1 ? '' : 's'} not drawn (${l.reason})${l.example ? `, e.g. "${l.example.slice(0, 120)}"` : ''}.`,
+      message: `${l.count} ${l.required ? 'identifying' : 'optional'} ${l.role} label${l.count === 1 ? '' : 's'} not drawn (${l.reason})${l.example != null ? `, e.g. "${String(l.example).slice(0, 120)}"` : ''}.`,
       path: l.path,
       axis: l.axis,
       details: { count: l.count, role: l.role, reason: l.reason, required: l.required },
