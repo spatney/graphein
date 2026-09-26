@@ -168,6 +168,122 @@ function panelSpec(spec: ChartSpec, data: Datum[], value: string): CartesianChar
   return sub as unknown as CartesianChartSpec;
 }
 
+function facetSubsets(data: Datum[], field: string, values: readonly string[]): Map<string, Datum[]> {
+  const subsets = new Map<string, Datum[]>();
+  const readFacet = accessor(field);
+  for (const v of values) subsets.set(v, []);
+  for (const row of data) subsets.get(facetKey(readFacet(row)))?.push(row);
+  return subsets;
+}
+
+function sharedFacetScales(
+  spec: ChartSpec,
+  tokens: ThemeTokens,
+  size: Size,
+  colorDomain?: readonly string[],
+): { refModel: CartesianModel; shared: SharedScales } {
+  // Reference model over the FULL dataset → its scales/colors are the shared
+  // state every panel reuses, so the panels stay directly comparable.
+  const refSpec = { ...(spec as object), facet: undefined } as CartesianChartSpec;
+  const refModel = buildCartesianModel(refSpec, tokens, { ...size, colorDomain });
+  return {
+    refModel,
+    shared: {
+      categories: refModel.x.categories ? [...refModel.x.categories] : undefined,
+      xDomain: refModel.x.continuous
+        ? [refModel.x.continuous.domain[0], refModel.x.continuous.domain[1]]
+        : undefined,
+      yDomain: [refModel.y.scale.domain[0], refModel.y.scale.domain[1]],
+      colorOf: (k) => refModel.colorOf(k),
+    },
+  };
+}
+
+function facetHeaderLegend(spec: ChartSpec, refModel: CartesianModel): LegendItem[] | undefined {
+  const multiSeries = !!refModel.seriesField || refModel.series.length > 1;
+  const legendEnabled =
+    spec.legend !== false &&
+    !(typeof spec.legend === 'object' && spec.legend.show === false) &&
+    !(spec.legend === undefined && refModel.seriesField === (spec as { facet?: FacetConfig }).facet?.field);
+  return multiSeries && legendEnabled
+    ? refModel.series.map((s) => ({ label: s.label, color: s.color, symbol: legendSymbol(spec.type) }))
+    : undefined;
+}
+
+function facetOuterFrame(
+  spec: ChartSpec,
+  tokens: ThemeTokens,
+  size: Size,
+  headerLegend: LegendItem[] | undefined,
+  rows: number,
+): Frame {
+  // Outer frame reserves the overall title + shared legend; its plot is the grid region.
+  const outerInput: FrameInput = {
+    width: size.width,
+    height: size.height,
+    padding: FACET_PADDING,
+    font: tokens.font,
+    title: titleInput(spec.title),
+    legend: headerLegend
+      ? { items: headerLegend, position: typeof spec.legend === 'object' ? (spec.legend.position ?? 'top') : 'top' }
+      : undefined,
+  };
+  let outerFrame = computeFrame(outerInput);
+  // On very short panels, the automatic shared legend can consume more space than
+  // the plots themselves. When the caller did not explicitly request a legend,
+  // drop it and disclose that omission through the label ledger later.
+  if (spec.legend === undefined && headerLegend && outerFrame.plot.height / rows < 48) {
+    outerFrame = computeFrame({ ...outerInput, legend: undefined });
+    outerFrame.dropped.push('legend');
+  }
+  return outerFrame;
+}
+
+function buildFacetPanels(input: {
+  spec: ChartSpec;
+  tokens: ThemeTokens;
+  values: readonly string[];
+  subsets: Map<string, Datum[]>;
+  shared: SharedScales;
+  outerFrame: Frame;
+  columns: number;
+  rows: number;
+}): FacetPanel[] {
+  const { spec, tokens, values, subsets, shared, outerFrame, columns, rows } = input;
+  const region = outerFrame.plot;
+  const gap = region.height / rows < 100 ? 4 : FACET_GAP;
+  const cellW = Math.max(1, (region.width - gap * (columns - 1)) / columns);
+  const cellH = Math.max(1, (region.height - gap * (rows - 1)) / rows);
+  const compact = cellH < 100;
+  const panelTokens: ThemeTokens = compact
+    ? { ...tokens, font: { ...tokens.font, size: { ...tokens.font.size, title: tokens.font.size.base } } }
+    : tokens;
+  return values.map((value, i) => {
+    const col = i % columns;
+    const row = Math.floor(i / columns);
+    const sub = panelSpec(spec, subsets.get(value) ?? [], value);
+    const compactAxes: Array<'x' | 'y'> = [];
+    // Compact panels hide default axes only. Explicit user axis configuration is
+    // authoritative and must survive small-multiple layout.
+    if (compact) {
+      for (const axis of ['x', 'y'] as const) {
+        if ((spec as CartesianChartSpec).axes?.[axis] !== undefined) continue;
+        sub.axes = { ...sub.axes, [axis]: { show: false } };
+        compactAxes.push(axis);
+      }
+    }
+    const model = buildCartesianModel(sub, panelTokens, {
+      width: cellW,
+      height: cellH,
+      originX: region.x + col * (cellW + gap),
+      originY: region.y + row * (cellH + gap),
+      shared,
+      ...(compact ? { titleGap: 2, minimumPlotSize: 8 } : {}),
+    });
+    return { value, model, compactAxes };
+  });
+}
+
 /**
  * Resolve a faceted spec into a grid of panel models sharing one set of scales.
  * Returns `null` when there is nothing to facet (no rows / no distinct values),
@@ -187,100 +303,14 @@ export function buildFacetModels(
   const values = facetValues(data, field, facet.sort ?? 'ascending');
   if (values.length === 0) return null;
 
-  // Group rows by facet value.
-  const subsets = new Map<string, Datum[]>();
-  const readFacet = accessor(field);
-  for (const v of values) subsets.set(v, []);
-  for (const row of data) {
-    subsets.get(facetKey(readFacet(row)))?.push(row);
-  }
-
-  // Reference model over the FULL dataset → its scales/colors are the shared
-  // state every panel reuses, so the panels stay directly comparable.
-  const refSpec = { ...(spec as object), facet: undefined } as CartesianChartSpec;
-  const refModel = buildCartesianModel(refSpec, tokens, { ...size, colorDomain });
-  const shared: SharedScales = {
-    categories: refModel.x.categories ? [...refModel.x.categories] : undefined,
-    xDomain: refModel.x.continuous
-      ? [refModel.x.continuous.domain[0], refModel.x.continuous.domain[1]]
-      : undefined,
-    yDomain: [refModel.y.scale.domain[0], refModel.y.scale.domain[1]],
-    colorOf: (k) => refModel.colorOf(k),
-  };
-
-  const multiSeries = !!refModel.seriesField || refModel.series.length > 1;
-  const legendEnabled =
-    spec.legend !== false &&
-    !(typeof spec.legend === 'object' && spec.legend.show === false) &&
-    !(spec.legend === undefined && refModel.seriesField === field);
-  const headerLegend: LegendItem[] | undefined =
-    multiSeries && legendEnabled
-      ? refModel.series.map((s) => ({
-          label: s.label,
-          color: s.color,
-          symbol: legendSymbol(spec.type),
-        }))
-      : undefined;
-
-  // Outer frame reserves the overall title + shared legend; its plot is the grid region.
-  const outerInput: FrameInput = {
-    width: size.width,
-    height: size.height,
-    padding: FACET_PADDING,
-    font: tokens.font,
-    title: titleInput(spec.title),
-    legend: headerLegend
-      ? {
-          items: headerLegend,
-          position: typeof spec.legend === 'object' ? (spec.legend.position ?? 'top') : 'top',
-        }
-      : undefined,
-  };
-  let outerFrame = computeFrame(outerInput);
-
+  const subsets = facetSubsets(data, field, values);
+  const { refModel, shared } = sharedFacetScales(spec, tokens, size, colorDomain);
+  const headerLegend = facetHeaderLegend(spec, refModel);
   const n = values.length;
   const columns = Math.max(1, Math.min(facet.columns ?? autoColumns(n), n));
   const rows = Math.ceil(n / columns);
-  if (spec.legend === undefined && headerLegend && outerFrame.plot.height / rows < 48) {
-    outerFrame = computeFrame({ ...outerInput, legend: undefined });
-    outerFrame.dropped.push('legend');
-  }
-  const region = outerFrame.plot;
-  const gap = region.height / rows < 100 ? 4 : FACET_GAP;
-  const cellW = Math.max(1, (region.width - gap * (columns - 1)) / columns);
-  const cellH = Math.max(1, (region.height - gap * (rows - 1)) / rows);
-  const compact = cellH < 100;
-  const panelTokens: ThemeTokens = compact
-    ? {
-        ...tokens,
-        font: { ...tokens.font, size: { ...tokens.font.size, title: tokens.font.size.base } },
-      }
-    : tokens;
-
-  const panels: FacetPanel[] = values.map((value, i) => {
-    const col = i % columns;
-    const row = Math.floor(i / columns);
-    const cx = region.x + col * (cellW + gap);
-    const cy = region.y + row * (cellH + gap);
-    const sub = panelSpec(spec, subsets.get(value) ?? [], value);
-    const compactAxes: Array<'x' | 'y'> = [];
-    if (compact) {
-      for (const axis of ['x', 'y'] as const) {
-        if ((spec as CartesianChartSpec).axes?.[axis] !== undefined) continue;
-        sub.axes = { ...sub.axes, [axis]: { show: false } };
-        compactAxes.push(axis);
-      }
-    }
-    const model = buildCartesianModel(sub, panelTokens, {
-      width: cellW,
-      height: cellH,
-      originX: cx,
-      originY: cy,
-      shared,
-      ...(compact ? { titleGap: 2, minimumPlotSize: 8 } : {}),
-    });
-    return { value, model, compactAxes };
-  });
+  const outerFrame = facetOuterFrame(spec, tokens, size, headerLegend, rows);
+  const panels = buildFacetPanels({ spec, tokens, values, subsets, shared, outerFrame, columns, rows });
 
   return {
     field,

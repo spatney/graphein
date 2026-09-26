@@ -1,17 +1,6 @@
 import type { Datum, FieldType } from '../types';
 import { looksTemporalString } from './calendar';
-
-function readField(datum: Datum, field: string): unknown {
-  if (datum == null || typeof datum !== 'object') return undefined;
-  if (field in datum) return datum[field];
-  if (field.indexOf('.') === -1) return undefined;
-  let cur: unknown = datum;
-  for (const part of field.split('.')) {
-    if (cur == null || typeof cur !== 'object') return undefined;
-    cur = (cur as Record<string, unknown>)[part];
-  }
-  return cur;
-}
+import { getField } from './field';
 
 function finiteNumericString(value: string): boolean {
   const trimmed = value.trim();
@@ -42,7 +31,7 @@ export function inferFieldType(data: readonly Datum[], field: string, sample = 2
   let numbers = 0;
   let dates = 0;
   for (let i = 0; i < data.length && total < limit; i++) {
-    const t = inferValueType(readField(data[i], field));
+    const t = inferValueType(getField(data[i], field));
     if (!t) continue;
     total++;
     if (t === 'quantitative') numbers++;

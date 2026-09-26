@@ -9,19 +9,12 @@
 
 import type { Datum, FieldType } from '../types';
 import { parseDate, looksTemporalString } from './calendar';
+import { getField as readField } from './field';
 import { inferFieldType } from './infer';
 
 /** Read a (possibly nested, dot-separated) field from a record. */
 export function getField(datum: Datum, field: string): unknown {
-  if (datum == null || typeof datum !== 'object') return undefined;
-  if (field in datum) return datum[field];
-  if (field.indexOf('.') === -1) return undefined;
-  let cur: unknown = datum;
-  for (const part of field.split('.')) {
-    if (cur == null || typeof cur !== 'object') return undefined;
-    cur = (cur as Record<string, unknown>)[part];
-  }
-  return cur;
+  return readField(datum, field);
 }
 
 /** True when a record carries `field` as a (possibly nested) column key. */

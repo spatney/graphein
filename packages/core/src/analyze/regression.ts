@@ -5,6 +5,8 @@
  * `./insights`, exposed here as a reusable line-of-best-fit.
  */
 
+import { pairedMoments } from '../util/math';
+
 export interface RegressionFit {
   /** Slope (dy/dx) of the fitted line. */
   slope: number;
@@ -28,39 +30,13 @@ export function linearRegression(
   xs: readonly number[],
   ys: readonly number[],
 ): RegressionFit | null {
-  const len = Math.min(xs.length, ys.length);
-  let n = 0;
-  let sx = 0;
-  let sy = 0;
-  for (let i = 0; i < len; i++) {
-    const x = xs[i];
-    const y = ys[i];
-    if (!Number.isFinite(x) || !Number.isFinite(y)) continue;
-    n++;
-    sx += x;
-    sy += y;
-  }
-  if (n < 2) return null;
-
-  const mx = sx / n;
-  const my = sy / n;
-  let cov = 0;
-  let vx = 0;
-  let vy = 0;
-  for (let i = 0; i < len; i++) {
-    const x = xs[i];
-    const y = ys[i];
-    if (!Number.isFinite(x) || !Number.isFinite(y)) continue;
-    const dx = x - mx;
-    const dy = y - my;
-    cov += dx * dy;
-    vx += dx * dx;
-    vy += dy * dy;
-  }
+  const moments = pairedMoments(xs, ys);
+  if (!moments) return null;
+  const { n, meanX, meanY, cov, vx, vy } = moments;
   if (vx <= 0) return null;
 
   const slope = cov / vx;
-  const intercept = my - slope * mx;
+  const intercept = meanY - slope * meanX;
   // r² = (cov² / (vx·vy)); when y is constant (vy === 0) the line fits exactly.
   const r2 = vy <= 0 ? 1 : Math.min(1, (cov * cov) / (vx * vy));
 
