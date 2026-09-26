@@ -1,16 +1,19 @@
 // @vitest-environment jsdom
-import { describe, it, expect, beforeAll } from 'vitest';
+import { describe, it, expect, beforeAll, afterAll } from 'vitest';
 import { resolveTheme, type ThemeTokens } from '../theme';
 import type { BarSpec, LineSpec } from '../spec/types';
 import { buildCartesianModel, type CartesianModel } from './cartesian';
 import { buildRenderReport, repairReport } from './report';
 import { EvidenceLedger } from '../render/evidence';
+import { installCanvasStub, restoreCanvasStub } from '../test/canvasStub';
 
 // Stub canvas so measureText falls back to its deterministic heuristic
 // (length × size × 0.55) — label-overlap geometry is then reproducible.
 beforeAll(() => {
-  HTMLCanvasElement.prototype.getContext = (() =>
-    null) as typeof HTMLCanvasElement.prototype.getContext;
+  installCanvasStub({ nullContext: true });
+});
+afterAll(() => {
+  restoreCanvasStub();
 });
 
 const tokens = (): ThemeTokens => resolveTheme();

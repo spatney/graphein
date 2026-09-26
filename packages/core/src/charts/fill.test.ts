@@ -1,11 +1,15 @@
 // @vitest-environment jsdom
-import { beforeAll, describe, expect, it } from 'vitest';
+import { beforeAll, afterAll, describe, expect, it } from 'vitest';
 import { buildCartesianModel } from '../runtime/cartesian';
 import { resolveTheme } from '../theme';
 import { maxFinite, minFinite, verticalFill } from './fill';
+import { installCanvasStub, restoreCanvasStub } from '../test/canvasStub';
 
 beforeAll(() => {
-  HTMLCanvasElement.prototype.getContext = (() => null) as typeof HTMLCanvasElement.prototype.getContext;
+  installCanvasStub({ nullContext: true });
+});
+afterAll(() => {
+  restoreCanvasStub();
 });
 
 function fakeContext() {

@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { describe, it, expect, beforeAll, vi } from 'vitest';
+import { describe, it, expect, beforeAll, afterAll, vi } from 'vitest';
 import { validateSpec } from '../spec/validate';
 import { lintSpec } from '../spec/lint';
 import type { ChartSpec, ComboSpec } from '../spec/types';
@@ -10,10 +10,13 @@ import { renderToContext } from '../runtime/headless';
 import { drawCombo } from './combo';
 import { LabelLedger } from '../render/labelLedger';
 import * as comboRuntime from '../runtime/combo';
+import { createCanvasStub, installCanvasStub, restoreCanvasStub } from '../test/canvasStub';
 
 beforeAll(() => {
-  HTMLCanvasElement.prototype.getContext = (() =>
-    null) as typeof HTMLCanvasElement.prototype.getContext;
+  installCanvasStub({ nullContext: true });
+});
+afterAll(() => {
+  restoreCanvasStub();
 });
 
 const DATA = [
@@ -165,29 +168,11 @@ describe('buildComboModel', () => {
 
 /** A no-op Canvas2D context that records that draw calls happened. */
 function fakeContext(): { ctx: CanvasRenderingContext2D; calls: () => number } {
-  let count = 0;
-  const grad = { addColorStop() {} };
-  const data: Record<string, unknown> = {
-    canvas: { width: 600, height: 400 },
-    createLinearGradient: () => grad,
-    createRadialGradient: () => grad,
-    measureText: (t: string) => ({ width: String(t).length * 6 }),
-    setLineDash() {},
+  const stub = createCanvasStub({ width: 600, height: 400, measure: (text) => String(text).length * 6 });
+  return {
+    ctx: stub.ctx,
+    calls: () => stub.calls.length
   };
-  const ctx = new Proxy(data, {
-    get(t, prop: string) {
-      if (prop in t) return t[prop];
-      return (...args: unknown[]) => {
-        void args;
-        count++;
-        return undefined;
-      };
-    },
-    set() {
-      return true;
-    },
-  }) as unknown as CanvasRenderingContext2D;
-  return { ctx, calls: () => count };
 }
 
 describe('drawCombo — smoke', () => {

@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { beforeAll, describe, expect, it } from 'vitest';
+import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { render } from '../runtime/render';
 import { validateSpec } from '../spec/validate';
 import type { ChartSpec, PieSpec } from '../spec/types';
@@ -7,42 +7,28 @@ import type { Surface } from '../render/surface';
 import { boxesOverlap, LabelLedger } from '../render/labelLedger';
 import { resolveTheme } from '../theme';
 import { drawPie } from './pie';
+import { createCanvasStub, installCanvasStub, restoreCanvasStub } from '../test/canvasStub';
 
 beforeAll(() => {
-  HTMLCanvasElement.prototype.getContext = (() =>
-    fakeContext().ctx) as typeof HTMLCanvasElement.prototype.getContext;
+  installCanvasStub({ measure: (text) => String(text).length * 6 });
+});
+afterAll(() => {
+  restoreCanvasStub();
 });
 
 type Call = { name: string; args: unknown[] };
 
 function fakeContext(): { ctx: CanvasRenderingContext2D; calls: Call[]; alphaSets: unknown[]; fillStyles: unknown[] } {
-  const calls: Call[] = [];
   const alphaSets: unknown[] = [];
   const fillStyles: unknown[] = [];
-  const grad = { addColorStop() {} };
-  const data: Record<string, unknown> = {
-    canvas: { width: 640, height: 400 },
-    createLinearGradient: () => grad,
-    createRadialGradient: () => grad,
-    measureText: (t: string) => ({ width: String(t).length * 6 }),
-    setLineDash() {},
-  };
-  const ctx = new Proxy(data, {
-    get(t, prop: string) {
-      if (prop in t) return t[prop];
-      return (...args: unknown[]) => {
-        calls.push({ name: prop, args });
-        return undefined;
-      };
+  const stub = createCanvasStub({
+    measure: (text) => String(text).length * 6,
+    onSet(name, value) {
+      if (name === 'globalAlpha') alphaSets.push(value);
+      if (name === 'fillStyle') fillStyles.push(value);
     },
-    set(t, prop: string, value) {
-      t[prop] = value;
-      if (prop === 'globalAlpha') alphaSets.push(value);
-      if (prop === 'fillStyle') fillStyles.push(value);
-      return true;
-    },
-  }) as unknown as CanvasRenderingContext2D;
-  return { ctx, calls, alphaSets, fillStyles };
+  });
+  return { ctx: stub.ctx, calls: stub.calls, alphaSets, fillStyles };
 }
 
 const rows = [

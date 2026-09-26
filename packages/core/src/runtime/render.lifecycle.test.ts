@@ -4,26 +4,7 @@ import { render, type RenderOptions } from './render';
 import type { BarSpec, LineSpec } from '../spec/types';
 import { cartesianRenderers } from '../charts';
 import { createSelectionStore } from '../interaction/store';
-
-function fakeContext(): CanvasRenderingContext2D {
-  const grad = { addColorStop() {} };
-  const data: Record<string, unknown> = {
-    canvas: { width: 640, height: 400 },
-    createLinearGradient: () => grad,
-    createRadialGradient: () => grad,
-    measureText: (t: string) => ({ width: String(t).length * 6 }),
-    setLineDash() {},
-  };
-  return new Proxy(data, {
-    get(t, prop: string) {
-      if (prop in t) return t[prop];
-      return () => undefined;
-    },
-    set() {
-      return true;
-    },
-  }) as unknown as CanvasRenderingContext2D;
-}
+import { installCanvasStub, restoreCanvasStub } from '../test/canvasStub';
 
 const barSpec = (over: Partial<BarSpec> = {}): BarSpec => ({
   type: 'bar',
@@ -58,13 +39,13 @@ const mount = (width = 640, height = 400): HTMLElement => {
 let prevAnim: boolean | undefined;
 let prevResizeObserver: typeof ResizeObserver | undefined;
 beforeAll(() => {
-  HTMLCanvasElement.prototype.getContext = (() =>
-    fakeContext()) as typeof HTMLCanvasElement.prototype.getContext;
+  installCanvasStub({ measure: (text) => String(text).length * 6 });
   prevAnim = globalThis.__GRAPHEIN_DISABLE_ANIM;
   prevResizeObserver = globalThis.ResizeObserver;
   globalThis.__GRAPHEIN_DISABLE_ANIM = true;
 });
 afterAll(() => {
+  restoreCanvasStub();
   globalThis.__GRAPHEIN_DISABLE_ANIM = prevAnim;
   globalThis.ResizeObserver = prevResizeObserver;
 });

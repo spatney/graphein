@@ -6,6 +6,7 @@ import { resolveTheme } from '../../theme';
 import type { Surface } from '../../render/surface';
 import type { RenderContext } from '../index';
 import { drawRange } from './range';
+import { createCanvasStub } from '../../test/canvasStub';
 
 beforeAll(() => {
   HTMLCanvasElement.prototype.getContext = (() => null) as any;
@@ -16,26 +17,11 @@ const size = { width: 260, height: 100 };
 const rows = [{ sales: 0 }, { sales: 10 }, { sales: 20 }, { sales: 30 }];
 
 function fakeContext(): { ctx: CanvasRenderingContext2D; calls: () => number } {
-  let count = 0;
-  const data: Record<string, unknown> = {
-    canvas: { width: 640, height: 400 },
-    createLinearGradient: () => ({ addColorStop() {} }),
-    createRadialGradient: () => ({ addColorStop() {} }),
-    measureText: (t: string) => ({ width: String(t).length * 6 }),
-    setLineDash() {},
+  const stub = createCanvasStub({ width: 640, height: 400, measure: (text) => String(text).length * 6 });
+  return {
+    ctx: stub.ctx,
+    calls: () => stub.calls.length
   };
-  const ctx = new Proxy(data, {
-    get(t, prop: string) {
-      if (prop in t) return t[prop];
-      return (...args: unknown[]) => {
-        void args;
-        count++;
-        return undefined;
-      };
-    },
-    set: () => true,
-  }) as unknown as CanvasRenderingContext2D;
-  return { ctx, calls: () => count };
 }
 
 function surface(): Surface {

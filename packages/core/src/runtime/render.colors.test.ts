@@ -6,6 +6,7 @@ import { createSelectionStore } from '../interaction/store';
 import { render, type ChartInstance } from './render';
 import { renderToContext } from './headless';
 import type { RenderReport } from './report';
+import { createCanvasStub } from '../test/canvasStub';
 
 const PALETTE = ['#264653', '#2a9d8f', '#e9c46a'];
 const DATA = [
@@ -22,16 +23,7 @@ const spec = (over: Partial<BarSpec> = {}): BarSpec => ({
 });
 
 function context(): CanvasRenderingContext2D {
-  const state: Record<string, unknown> = {
-    globalAlpha: 1,
-    measureText: (text: string) => ({ width: String(text).length * 6 }),
-    createLinearGradient: () => ({ addColorStop() {} }),
-    createRadialGradient: () => ({ addColorStop() {} }),
-  };
-  return new Proxy(state, {
-    get(target, key: string) { return key in target ? target[key] : () => {}; },
-    set(target, key: string, value) { target[key] = value; return true; },
-  }) as unknown as CanvasRenderingContext2D;
+  return createCanvasStub({ measure: (text) => String(text).length * 6 }).ctx;
 }
 
 function mount() {

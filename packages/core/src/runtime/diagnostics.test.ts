@@ -11,43 +11,24 @@ import { renderDashboard } from './dashboard';
 import { renderToContext } from './headless';
 import type { ChartSpec } from '../spec/types';
 import type { DashboardSpec } from '../spec/dashboard';
+import { createCanvasStub, installCanvasStub, restoreCanvasStub } from '../test/canvasStub';
 
 function fakeContext(): CanvasRenderingContext2D {
-  const grad = { addColorStop() {} };
-  const data: Record<string, unknown> = {
-    canvas: { width: 640, height: 400 },
-    createLinearGradient: () => grad,
-    createRadialGradient: () => grad,
-    createPattern: () => ({}),
-    measureText: (t: string) => ({ width: String(t).length * 6, actualBoundingBoxAscent: 8, actualBoundingBoxDescent: 2 }),
-    getImageData: () => ({ data: new Uint8ClampedArray(4) }),
-    putImageData() {},
-    setLineDash() {},
-    getLineDash: () => [],
-  };
-  return new Proxy(data, {
-    get(t, prop: string) {
-      if (prop in t) return t[prop];
-      return () => undefined;
-    },
-    set(t, prop: string, value) {
-      t[prop] = value;
-      return true;
-    },
-  }) as unknown as CanvasRenderingContext2D;
+  return createCanvasStub({ measure: (text) => String(text).length * 6 }).ctx;
 }
 
 let previousDpr: number | undefined;
 let previousAnim: boolean | undefined;
 
 beforeAll(() => {
-  HTMLCanvasElement.prototype.getContext = (() => fakeContext()) as typeof HTMLCanvasElement.prototype.getContext;
+  installCanvasStub({ measure: (text) => String(text).length * 6 });
   previousDpr = globalThis.devicePixelRatio;
   previousAnim = globalThis.__GRAPHEIN_DISABLE_ANIM;
   globalThis.__GRAPHEIN_DISABLE_ANIM = true;
 });
 
 afterAll(() => {
+  restoreCanvasStub();
   if (previousDpr === undefined) delete globalThis.devicePixelRatio;
   else globalThis.devicePixelRatio = previousDpr;
   globalThis.__GRAPHEIN_DISABLE_ANIM = previousAnim;

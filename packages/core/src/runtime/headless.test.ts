@@ -3,37 +3,12 @@ import { describe, it, expect } from 'vitest';
 import type { LineSpec, PieSpec, KpiSpec } from '../spec/types';
 import type { ChartSpec } from '../spec/types';
 import { renderToContext } from './headless';
+import { createCanvasStub } from '../test/canvasStub';
 
 /** A 2D-context stand-in that tallies draw ops and records text (node env, no DOM). */
 function recordingCtx() {
-  const texts: string[] = [];
-  let ops = 0;
-  const grad = { addColorStop() {} };
-  const data: Record<string, unknown> = {
-    canvas: { width: 800, height: 500 },
-    createLinearGradient: () => grad,
-    createRadialGradient: () => grad,
-    measureText: (t: string) => ({ width: String(t).length * 6 }),
-    setLineDash() {},
-    fillText: (t: string) => {
-      ops++;
-      texts.push(String(t));
-    },
-  };
-  const ctx = new Proxy(data, {
-    get(t, p: string) {
-      if (p in t) return t[p];
-      return (...args: unknown[]) => {
-        void args;
-        ops++;
-        return undefined;
-      };
-    },
-    set() {
-      return true;
-    },
-  }) as unknown as CanvasRenderingContext2D;
-  return { ctx, texts, ops: () => ops };
+  const stub = createCanvasStub({ width: 800, height: 500, measure: (text) => String(text).length * 6 });
+  return { ctx: stub.ctx, texts: stub.texts, ops: () => stub.calls.length };
 }
 
 const lineSpec: LineSpec = {

@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { beforeAll, describe, expect, it } from 'vitest';
+import { beforeAll, afterAll, describe, expect, it } from 'vitest';
 import { validateSpec } from '../spec/validate';
 import type { ChartSpec, KpiSpec, KpiComparison } from '../spec/types';
 import { render } from '../runtime/render';
@@ -7,10 +7,13 @@ import { renderToContext } from '../runtime/headless';
 import type { Surface } from '../render/surface';
 import { resolveTheme } from '../theme';
 import { drawKpi, formatDelta, kpiSparklineSeries } from './kpi';
+import { createCanvasStub, installCanvasStub, restoreCanvasStub } from '../test/canvasStub';
 
 beforeAll(() => {
-  HTMLCanvasElement.prototype.getContext = (() =>
-    fakeContext()) as typeof HTMLCanvasElement.prototype.getContext;
+  installCanvasStub({ measure: (text) => String(text).length * 6 });
+});
+afterAll(() => {
+  restoreCanvasStub();
 });
 
 const kpiSpec = (over: Partial<KpiSpec> = {}): KpiSpec => ({
@@ -21,26 +24,7 @@ const kpiSpec = (over: Partial<KpiSpec> = {}): KpiSpec => ({
 });
 
 function fakeContext(): CanvasRenderingContext2D {
-  const grad = { addColorStop() {} };
-  const data: Record<string, unknown> = {
-    canvas: { width: 640, height: 400 },
-    createLinearGradient: () => grad,
-    createRadialGradient: () => grad,
-    measureText: (t: string) => ({ width: String(t).length * 6 }),
-    setLineDash() {},
-  };
-  return new Proxy(data, {
-    get(t, prop: string) {
-      if (prop in t) return t[prop];
-      return (...args: unknown[]) => {
-        void args;
-        return undefined;
-      };
-    },
-    set() {
-      return true;
-    },
-  }) as unknown as CanvasRenderingContext2D;
+  return createCanvasStub({ measure: (text) => String(text).length * 6 }).ctx;
 }
 
 function makeSurface(): Surface {

@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { describe, it, expect, beforeAll } from 'vitest';
+import { describe, it, expect, beforeAll, afterAll } from 'vitest';
 import { validateSpec } from '../spec/validate';
 import { lintSpec } from '../spec/lint';
 import type { ChartSpec, HistogramSpec } from '../spec/types';
@@ -7,10 +7,13 @@ import { resolveTheme } from '../theme';
 import type { Surface } from '../render/surface';
 import { buildHistogramModel } from '../runtime/histogram';
 import { drawHistogram } from './histogram';
+import { createCanvasStub, installCanvasStub, restoreCanvasStub } from '../test/canvasStub';
 
 beforeAll(() => {
-  HTMLCanvasElement.prototype.getContext = (() =>
-    null) as typeof HTMLCanvasElement.prototype.getContext;
+  installCanvasStub({ nullContext: true });
+});
+afterAll(() => {
+  restoreCanvasStub();
 });
 
 const rows = (values: number[]) => values.map((v) => ({ v }));
@@ -117,29 +120,11 @@ describe('buildHistogramModel', () => {
 // --- End-to-end draw smoke ------------------------------------------------
 
 function fakeContext(): { ctx: CanvasRenderingContext2D; calls: () => number } {
-  let count = 0;
-  const grad = { addColorStop() {} };
-  const data: Record<string, unknown> = {
-    canvas: { width: 600, height: 400 },
-    createLinearGradient: () => grad,
-    createRadialGradient: () => grad,
-    measureText: (t: string) => ({ width: String(t).length * 6 }),
-    setLineDash() {},
+  const stub = createCanvasStub({ width: 600, height: 400, measure: (text) => String(text).length * 6 });
+  return {
+    ctx: stub.ctx,
+    calls: () => stub.calls.length
   };
-  const ctx = new Proxy(data, {
-    get(t, prop: string) {
-      if (prop in t) return t[prop];
-      return (...args: unknown[]) => {
-        void args;
-        count++;
-        return undefined;
-      };
-    },
-    set() {
-      return true;
-    },
-  }) as unknown as CanvasRenderingContext2D;
-  return { ctx, calls: () => count };
 }
 
 describe('drawHistogram — smoke', () => {

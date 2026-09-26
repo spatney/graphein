@@ -1,14 +1,17 @@
 // @vitest-environment jsdom
-import { describe, it, expect, beforeAll } from 'vitest';
+import { describe, it, expect, beforeAll, afterAll } from 'vitest';
 import { resolveTheme, type ThemeTokens } from '../theme';
 import { validateSpec } from '../spec/validate';
 import type { BarSpec, ChartSpec, LineSpec } from '../spec/types';
 import { isFaceted, buildFacetModels, FACETABLE_TYPES } from './facet';
+import { installCanvasStub, restoreCanvasStub } from '../test/canvasStub';
 
 // Stub canvas so measureText uses the deterministic SSR heuristic.
 beforeAll(() => {
-  HTMLCanvasElement.prototype.getContext = (() =>
-    null) as typeof HTMLCanvasElement.prototype.getContext;
+  installCanvasStub({ nullContext: true });
+});
+afterAll(() => {
+  restoreCanvasStub();
 });
 
 const tokens = (): ThemeTokens => resolveTheme();

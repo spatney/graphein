@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { describe, it, expect, beforeAll } from 'vitest';
+import { describe, it, expect, beforeAll, afterAll } from 'vitest';
 import { validateSpec } from '../spec/validate';
 import type { ChartSpec, ScatterSpec } from '../spec/types';
 import { buildCartesianModel } from '../runtime/cartesian';
@@ -7,10 +7,13 @@ import { resolveTheme } from '../theme';
 import { crisp } from '../util/math';
 import type { Surface } from '../render/surface';
 import { drawTrendlines, drawTrendlineLabels } from './trendline';
+import { installCanvasStub, restoreCanvasStub } from '../test/canvasStub';
 
 beforeAll(() => {
-  HTMLCanvasElement.prototype.getContext = (() =>
-    null) as typeof HTMLCanvasElement.prototype.getContext;
+  installCanvasStub({ nullContext: true });
+});
+afterAll(() => {
+  restoreCanvasStub();
 });
 
 // --- Validation -----------------------------------------------------------
