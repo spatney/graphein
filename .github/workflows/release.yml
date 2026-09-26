@@ -101,6 +101,9 @@ jobs:
       - name: Build packages
         run: npm run build
 
+      - name: Check canonical gallery reports
+        run: npm run check:reports --workspace @graphein/gallery
+
       - name: Build gallery
         run: npm run build --workspace @graphein/gallery
 

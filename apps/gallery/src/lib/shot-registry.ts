@@ -7,6 +7,28 @@ import { STRESS_MUTATORS, STRESS_SIZES } from '../../../../packages/core/src/run
 import { dashboardStressCases } from '../../../../packages/core/src/runtime/dashboardStress.fixtures';
 import { mutationApplicability, stressExpectation, STRESS_MUTATION_IDS, type StressMutationId } from '../../../../packages/core/src/runtime/stress.coverage';
 
+function compactDashboardShot(): DashboardSpec {
+  const base = dashboardDemo();
+  const pick = (id: string) => {
+    const view = base.views.find((candidate) => candidate.id === id);
+    if (!view) throw new Error(`Missing dashboard view: ${id}`);
+    return view;
+  };
+  return {
+    ...base,
+    title: undefined,
+    subtitle: undefined,
+    layout: { cols: 12, density: 'compact', padding: 4 },
+    views: [
+      { ...pick('region'), w: 12, h: 1 },
+      { ...pick('total'), subtitle: undefined, w: 6, h: 2 },
+      { ...pick('units'), subtitle: undefined, w: 6, h: 2 },
+      { ...pick('by-region'), subtitle: undefined, w: 6, h: 2 },
+      { ...pick('share'), subtitle: undefined, w: 6, h: 2 },
+    ],
+  };
+}
+
 export interface ShotEntry {
   id: string;
   kind: 'chart' | 'dashboard';
@@ -40,7 +62,7 @@ export function buildShotRegistry(): Map<string, ShotEntry> {
     const id = `starter-${info.type}`;
     map.set(id, { id, kind: 'chart', type: info.type, title: info.type, group: 'Controls & dashboards', canonical: false, spec: info.example });
   }
-  map.set('dashboard-cockpit', { id: 'dashboard-cockpit', kind: 'dashboard', type: 'dashboard', title: 'Revenue dashboard', group: 'Controls & dashboards', canonical: true, spec: dashboardDemo() });
+  map.set('dashboard-cockpit', { id: 'dashboard-cockpit', kind: 'dashboard', type: 'dashboard', title: 'Revenue dashboard', group: 'Controls & dashboards', canonical: true, spec: compactDashboardShot() });
   for (const fixture of dashboardStressCases().filter((entry) => entry.sizeId === 'page' && !entry.id.startsWith('catalog-'))) {
     const id = `dashboard-stress-${fixture.id}`;
     map.set(id, { id, kind: 'dashboard', type: 'dashboard', title: `Dashboard · ${fixture.id.replaceAll('-', ' ')}`, group: 'Controls & dashboards', canonical: false, spec: fixture.spec });
