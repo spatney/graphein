@@ -29,6 +29,8 @@ const MAX_DISCRETE_AXIS = 50;
 
 /** Channels that map to a positional/categorical axis on cartesian charts. */
 const POSITIONAL_AXES: (keyof Encoding)[] = ['x', 'y'];
+const TYPE_CHANNELS: (keyof Encoding)[] = ['x', 'y', 'color', 'series'];
+const SERIES_CHANNELS: (keyof Encoding)[] = ['series', 'color'];
 
 function isObject(v: unknown): v is Record<string, unknown> {
   return typeof v === 'object' && v !== null && !Array.isArray(v);
@@ -52,26 +54,14 @@ function effectiveData(spec: ChartSpec): Datum[] {
   }
 }
 
-/**
- * Lint a (structurally valid) chart spec for best-practice issues. Returns an
- * empty array for slicers/dashboards or when no rule fires. Pure and total.
- */
-export function lintSpec(spec: ChartSpec): LintFinding[] {
-  const findings: LintFinding[] = [];
-  const add = (rule: string, path: string, message: string, severity: 'warning' | 'info' = 'warning') =>
+function makeAdder(findings: LintFinding[]) {
+  return (rule: string, path: string, message: string, severity: 'warning' | 'info' = 'warning') =>
     findings.push({ rule, path, message, severity });
+}
 
-  const encoding = (isObject(spec) ? (spec as { encoding?: unknown }).encoding : undefined) as
-    | Encoding
-    | undefined;
-  const data = effectiveData(spec);
-  if (data.length === 0) return findings; // nothing to measure against
-
-  // --- Rule: temporal field typed as a category ---------------------------
-  // A field that looks like dates but is declared nominal/ordinal will render on
-  // a categorical axis (no time spacing), a very common agent mistake.
-  if (encoding) {
-    for (const channel of ['x', 'y', 'color', 'series'] as (keyof Encoding)[]) {
+function lintTemporalCategorical(findings: LintFinding[], encoding: Encoding | undefined, data: Datum[]): void {
+    if (!encoding) return;
+    for (const channel of TYPE_CHANNELS) {
       const def = fieldDef(encoding, channel);
       if (!def) continue;
       const declared = def.type as FieldType | undefined;
@@ -87,8 +77,13 @@ export function lintSpec(spec: ChartSpec): LintFinding[] {
     }
   }
 
-  // --- Rule: pie / donut with too many slices -----------------------------
-  if (spec.type === 'pie') {
+  function lintPieSlices(
+    spec: ChartSpec,
+    encoding: Encoding | undefined,
+    data: Datum[],
+    add: ReturnType<typeof makeAdder>,
+  ): void {
+    if (spec.type !== 'pie') return;
     const def = fieldDef(encoding, 'color') ?? fieldDef(encoding, 'theta');
     const slices = def ? uniqueValues(data, def.field).length : data.length;
     if (slices > MAX_PIE_SLICES) {
@@ -100,24 +95,25 @@ export function lintSpec(spec: ChartSpec): LintFinding[] {
     }
   }
 
-  // --- Rule: too many series / legend colors ------------------------------
-  for (const channel of ['series', 'color'] as (keyof Encoding)[]) {
-    const def = fieldDef(encoding, channel);
-    if (!def) continue;
-    if (inferType(data, def.field) === 'quantitative' && channel === 'color') continue; // continuous color is fine
-    const count = uniqueValues(data, def.field).length;
-    if (count > MAX_SERIES) {
-      add(
-        'too-many-series',
-        `encoding.${channel}`,
-        `"${def.field}" has ${count} distinct values (> ${MAX_SERIES}); the legend/colors become hard to tell apart. Filter, group, or facet instead.`,
-      );
-      break; // one finding is enough
+  function lintSeriesCardinality(encoding: Encoding | undefined, data: Datum[], add: ReturnType<typeof makeAdder>): void {
+    for (const channel of SERIES_CHANNELS) {
+      const def = fieldDef(encoding, channel);
+      if (!def) continue;
+      if (inferType(data, def.field) === 'quantitative' && channel === 'color') continue; // continuous color is fine
+      const count = uniqueValues(data, def.field).length;
+      if (count > MAX_SERIES) {
+        add(
+          'too-many-series',
+          `encoding.${channel}`,
+          `"${def.field}" has ${count} distinct values (> ${MAX_SERIES}); the legend/colors become hard to tell apart. Filter, group, or facet instead.`,
+        );
+        break; // one finding is enough
+      }
     }
   }
 
-  // --- Rule: bar baseline not at zero -------------------------------------
-  if (spec.type === 'bar') {
+  function lintBarBaseline(spec: ChartSpec, encoding: Encoding | undefined, add: ReturnType<typeof makeAdder>): void {
+    if (spec.type !== 'bar') return;
     const y = fieldDef(encoding, 'y');
     const scale = y?.scale;
     if (scale?.zero === false) {
@@ -135,9 +131,9 @@ export function lintSpec(spec: ChartSpec): LintFinding[] {
     }
   }
 
-  // --- Rule: log scale with non-positive data -----------------------------
-  if (encoding) {
-    for (const channel of ['x', 'y'] as (keyof Encoding)[]) {
+  function lintLogScales(encoding: Encoding | undefined, data: Datum[], add: ReturnType<typeof makeAdder>): void {
+    if (!encoding) return;
+    for (const channel of POSITIONAL_AXES) {
       const def = fieldDef(encoding, channel);
       if ((def?.scale?.type as ScaleType | undefined) !== 'log') continue;
       const read = accessor(def!.field);
@@ -155,8 +151,13 @@ export function lintSpec(spec: ChartSpec): LintFinding[] {
     }
   }
 
-  // --- Rule: high-cardinality categorical axis ----------------------------
-  if (spec.type === 'bar' || spec.type === 'line' || spec.type === 'area') {
+  function lintHighCardinalityAxis(
+    spec: ChartSpec,
+    encoding: Encoding | undefined,
+    data: Datum[],
+    add: ReturnType<typeof makeAdder>,
+  ): void {
+    if (spec.type !== 'bar' && spec.type !== 'line' && spec.type !== 'area') return;
     for (const channel of POSITIONAL_AXES) {
       const def = fieldDef(encoding, channel);
       if (!def) continue;
@@ -174,27 +175,22 @@ export function lintSpec(spec: ChartSpec): LintFinding[] {
     }
   }
 
-  // --- Rule: histogram on a non-numeric field ----------------------------
-  // A histogram bins a quantitative measure; a nominal/temporal field can't be
-  // binned meaningfully. Warn so the agent picks a numeric field (or a bar chart).
-  if (spec.type === 'histogram') {
+  function lintHistogram(spec: ChartSpec, encoding: Encoding | undefined, data: Datum[], add: ReturnType<typeof makeAdder>): void {
+    if (spec.type !== 'histogram') return;
     const def = fieldDef(encoding, 'x');
-    if (def) {
-      const t = (def.type as FieldType | undefined) ?? inferType(data, def.field);
-      if (t !== 'quantitative') {
-        add(
-          'histogram-nonnumeric-field',
-          'encoding.x',
-          `Histogram field "${def.field}" is ${t}, not quantitative — binning needs numbers. Use a numeric field, or a bar chart for categories.`,
-        );
-      }
+    if (!def) return;
+    const t = (def.type as FieldType | undefined) ?? inferType(data, def.field);
+    if (t !== 'quantitative') {
+      add(
+        'histogram-nonnumeric-field',
+        'encoding.x',
+        `Histogram field "${def.field}" is ${t}, not quantitative — binning needs numbers. Use a numeric field, or a bar chart for categories.`,
+      );
     }
   }
 
-  // --- Rule: dual-axis combo advisory -------------------------------------
-  // A secondary y-axis can imply a correlation that isn't there; only use it for
-  // genuinely different units. Advisory (info), fires only when both axes are used.
-  if (spec.type === 'combo' && Array.isArray((spec as ComboSpec).layers)) {
+function lintComboAxis(spec: ChartSpec, add: ReturnType<typeof makeAdder>): void {
+    if (spec.type !== 'combo' || !Array.isArray((spec as ComboSpec).layers)) return;
     const layers = (spec as ComboSpec).layers;
     const hasRight = layers.some((l) => isObject(l) && l.axis === 'right');
     const hasLeft = layers.some((l) => isObject(l) && l.axis !== 'right');
@@ -205,8 +201,52 @@ export function lintSpec(spec: ChartSpec): LintFinding[] {
         'Dual-axis combo: a secondary y-axis can suggest correlations that are not real. Use it only for genuinely different units/scales, and label both axes clearly.',
         'info',
       );
-    }
   }
+}
+
+/**
+ * Lint a (structurally valid) chart spec for best-practice issues. Returns an
+ * empty array for slicers/dashboards or when no rule fires. Pure and total.
+ */
+export function lintSpec(spec: ChartSpec): LintFinding[] {
+  const findings: LintFinding[] = [];
+  const add = makeAdder(findings);
+
+  const encoding = (isObject(spec) ? (spec as { encoding?: unknown }).encoding : undefined) as
+    | Encoding
+    | undefined;
+  const data = effectiveData(spec);
+  if (data.length === 0) return findings; // nothing to measure against
+
+  // --- Rule: temporal field typed as a category ---------------------------
+  // A field that looks like dates but is declared nominal/ordinal will render on
+  // a categorical axis (no time spacing), a very common agent mistake.
+  lintTemporalCategorical(findings, encoding, data);
+
+  // --- Rule: pie / donut with too many slices -----------------------------
+  lintPieSlices(spec, encoding, data, add);
+
+  // --- Rule: too many series / legend colors ------------------------------
+  lintSeriesCardinality(encoding, data, add);
+
+  // --- Rule: bar baseline not at zero -------------------------------------
+  lintBarBaseline(spec, encoding, add);
+
+  // --- Rule: log scale with non-positive data -----------------------------
+  lintLogScales(encoding, data, add);
+
+  // --- Rule: high-cardinality categorical axis ----------------------------
+  lintHighCardinalityAxis(spec, encoding, data, add);
+
+  // --- Rule: histogram on a non-numeric field ----------------------------
+  // A histogram bins a quantitative measure; a nominal/temporal field can't be
+  // binned meaningfully. Warn so the agent picks a numeric field (or a bar chart).
+  lintHistogram(spec, encoding, data, add);
+
+  // --- Rule: dual-axis combo advisory -------------------------------------
+  // A secondary y-axis can imply a correlation that isn't there; only use it for
+  // genuinely different units. Advisory (info), fires only when both axes are used.
+  lintComboAxis(spec, add);
 
   return findings;
 }

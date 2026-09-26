@@ -340,21 +340,18 @@ interface QualityRun {
   renderError?: string;
 }
 
-/** Shared synchronous controller; adapters own surfaces and encode only its selected final frame. */
-export function runQualityLoop(
-  spec: AnySpec,
+interface QualityLoopState {
+  quality: QualityResult;
+  result: QualityRun;
+  seenSpecs: Set<string>;
+  seenPatches: Set<string>;
+}
+
+function makePaintPass(
+  quality: QualityResult,
   paint: (spec: AnySpec) => AnyRenderReport,
-  options: true | QualityOptions,
-  cleanup: () => void,
-  replayProblem?: () => string | undefined,
-): QualityRun {
-  const quality = qualityResult(options, 'no-actions');
-  const result: QualityRun = { spec, quality };
-  const paintPass = (
-    candidate: AnySpec,
-    phase: QualityIteration['phase'],
-    patches: JsonPatchOp[] = [],
-  ): QualityIteration => {
+): (candidate: AnySpec, phase: QualityIteration['phase'], patches?: JsonPatchOp[]) => QualityIteration {
+  return (candidate, phase, patches = []) => {
     const iteration: QualityIteration = {
       pass: ++quality.renderPasses, phase, patches, outcome: 'selected',
     };
@@ -367,7 +364,126 @@ export function runQualityLoop(
     }
     return iteration;
   };
+}
 
+function collectQualityActions(
+  spec: AnySpec,
+  selectedSpec: AnySpec,
+  selectedReport: AnyRenderReport,
+  state: QualityLoopState,
+): { candidate: AnySpec; proposed: QualityAction[]; hadFix: boolean; hadNoOp: boolean } {
+  let candidate = selectedSpec;
+  const proposed: QualityAction[] = [];
+  let hadFix = false;
+  let hadNoOp = false;
+  for (const diagnostic of selectedReport.diagnostics) {
+    if (!diagnostic.fix) continue;
+    hadFix = true;
+    const action: QualityAction = {
+      diagnostic: diagnostic.code, patches: diagnostic.fix,
+      ...(diagnostic.path ? { path: diagnostic.path } : {}),
+      ...(diagnostic.viewId ? { viewId: diagnostic.viewId } : {}),
+      reason: 'Fills an unspecified presentation default.',
+    };
+    const signature = JSON.stringify(action.patches);
+    let reason = diagnostic.action &&
+      (diagnostic.action.kind !== 'presentation' || diagnostic.action.safety !== 'default-only')
+      ? 'The diagnostic requires an explicit caller decision.'
+      : state.seenPatches.has(signature) ? 'Repeated or no-op action.' : undefined;
+    let next = candidate;
+    for (const patch of action.patches) {
+      reason ??= eligible(spec, next, patch);
+      if (reason) break;
+      next = applyPresentationPatch(next, patch);
+    }
+    state.seenPatches.add(signature);
+    if (!reason && fingerprint(next) === fingerprint(candidate)) reason = 'Repeated or no-op action.';
+    if (reason) {
+      hadNoOp ||= reason === 'Repeated or no-op action.';
+      state.quality.rejected.push({ ...action, reason });
+    } else {
+      candidate = next;
+      proposed.push(action);
+    }
+  }
+  return { candidate, proposed, hadFix, hadNoOp };
+}
+
+function rejectActions(quality: QualityResult, actions: QualityAction[], reason: string): void {
+  quality.rejected.push(...actions.map((a) => ({ ...a, reason })));
+}
+
+function validateCandidate(
+  spec: AnySpec,
+  candidate: AnySpec,
+  actions: QualityAction[],
+  state: QualityLoopState,
+  replayProblem?: () => string | undefined,
+): boolean {
+  const validation = validateSpec(candidate);
+  if (!validation.valid) {
+    rejectActions(state.quality, actions, `Candidate failed validation: ${validation.errors.map((e) => `${e.path}: ${e.message}`).join('; ')}`);
+    state.quality.stopReason = 'candidate-invalid';
+    return false;
+  }
+  const candidateKey = fingerprint(candidate);
+  if (state.seenSpecs.has(candidateKey)) {
+    rejectActions(state.quality, actions, 'This effective presentation spec was already evaluated.');
+    state.quality.stopReason = 'repeated-spec';
+    return false;
+  }
+  if (state.quality.renderPasses + 2 > state.quality.maxPasses) {
+    rejectActions(state.quality, actions, 'The remaining budget cannot cover both a candidate render and a possible restoration.');
+    state.quality.stopReason = 'pass-limit';
+    return false;
+  }
+  const blockedReplay = replayProblem?.();
+  if (blockedReplay) {
+    rejectActions(state.quality, actions, blockedReplay);
+    state.quality.stopReason = 'blocked';
+    return false;
+  }
+  state.seenSpecs.add(candidateKey);
+  return fingerprint(spec) !== candidateKey || state.seenSpecs.has(candidateKey);
+}
+
+function handleRejectedCandidate(
+  selectedSpec: AnySpec,
+  selectedReport: AnyRenderReport,
+  attempted: QualityIteration,
+  proposed: QualityAction[],
+  state: QualityLoopState,
+  paintPass: (candidate: AnySpec, phase: QualityIteration['phase'], patches?: JsonPatchOp[]) => QualityIteration,
+  cleanup: () => void,
+): void {
+  const comparison = attempted.report ? compare(selectedReport, attempted.report) : 'worse';
+  if (attempted.report) attempted.outcome = 'rejected';
+  state.quality.stopReason = !attempted.report ? 'candidate-failed'
+    : comparison === 'worse' ? 'candidate-regressed' : 'no-progress';
+  rejectActions(state.quality, proposed, attempted.error ?? (comparison === 'worse'
+    ? 'Candidate regressed diagnostics or represented content/plot area; restored the selected spec.'
+    : 'Candidate did not establish reliable improvement in the available diagnostics; restored the selected spec.'));
+  const restored = paintPass(selectedSpec, 'restore');
+  state.result.report = restored.report;
+  state.quality.selectedPass = restored.report ? restored.pass : undefined;
+  if (!restored.report) {
+    state.quality.stopReason = 'restore-failed';
+    state.result.renderError = restored.error;
+    cleanup();
+  }
+}
+
+/** Shared synchronous controller; adapters own surfaces and encode only its selected final frame. */
+export function runQualityLoop(
+  spec: AnySpec,
+  paint: (spec: AnySpec) => AnyRenderReport,
+  options: true | QualityOptions,
+  cleanup: () => void,
+  replayProblem?: () => string | undefined,
+): QualityRun {
+  const quality = qualityResult(options, 'no-actions');
+  const result: QualityRun = { spec, quality };
+  const paintPass = makePaintPass(quality, paint);
   const initial = paintPass(spec, 'initial');
   if (!initial.report) {
     quality.stopReason = 'render-failed';
@@ -378,8 +494,12 @@ export function runQualityLoop(
   quality.evaluated = true;
   quality.selectedPass = initial.pass;
   result.report = initial.report;
-  const seenSpecs = new Set([fingerprint(spec)]);
-  const seenPatches = new Set<string>();
+  const state: QualityLoopState = {
+    quality,
+    result,
+    seenSpecs: new Set([fingerprint(spec)]),
+    seenPatches: new Set<string>(),
+  };
 
   while (result.report) {
     const selectedReport = result.report;
@@ -388,72 +508,12 @@ export function runQualityLoop(
       quality.stopReason = 'satisfied';
       break;
     }
-    let candidate = selectedSpec;
-    const proposed: QualityAction[] = [];
-    let hadFix = false;
-    let hadNoOp = false;
-    for (const diagnostic of selectedReport.diagnostics) {
-      if (!diagnostic.fix) continue;
-      hadFix = true;
-      const action: QualityAction = {
-        diagnostic: diagnostic.code, patches: diagnostic.fix,
-        ...(diagnostic.path ? { path: diagnostic.path } : {}),
-        ...(diagnostic.viewId ? { viewId: diagnostic.viewId } : {}),
-        reason: 'Fills an unspecified presentation default.',
-      };
-      const signature = JSON.stringify(action.patches);
-      let reason = diagnostic.action &&
-        (diagnostic.action.kind !== 'presentation' || diagnostic.action.safety !== 'default-only')
-        ? 'The diagnostic requires an explicit caller decision.'
-        : seenPatches.has(signature) ? 'Repeated or no-op action.' : undefined;
-      let next = candidate;
-      for (const patch of action.patches) {
-        reason ??= eligible(spec, next, patch);
-        if (reason) break;
-        next = applyPresentationPatch(next, patch);
-      }
-      seenPatches.add(signature);
-      if (!reason && fingerprint(next) === fingerprint(candidate)) reason = 'Repeated or no-op action.';
-      if (reason) {
-        hadNoOp ||= reason === 'Repeated or no-op action.';
-        quality.rejected.push({ ...action, reason });
-      } else {
-        candidate = next;
-        proposed.push(action);
-      }
-    }
+    const { candidate, proposed, hadFix, hadNoOp } = collectQualityActions(spec, selectedSpec, selectedReport, state);
     if (!proposed.length) {
       quality.stopReason = hadNoOp ? 'no-progress' : hadFix ? 'blocked' : 'no-actions';
       break;
     }
-    const reject = (reason: string) => {
-      quality.rejected.push(...proposed.map((a) => ({ ...a, reason })));
-    };
-    const validation = validateSpec(candidate);
-    if (!validation.valid) {
-      reject(`Candidate failed validation: ${validation.errors.map((e) => `${e.path}: ${e.message}`).join('; ')}`);
-      quality.stopReason = 'candidate-invalid';
-      break;
-    }
-    const candidateKey = fingerprint(candidate);
-    if (seenSpecs.has(candidateKey)) {
-      reject('This effective presentation spec was already evaluated.');
-      quality.stopReason = 'repeated-spec';
-      break;
-    }
-    // Every candidate mutates the current target. Its rollback must fit in the same budget.
-    if (quality.renderPasses + 2 > quality.maxPasses) {
-      reject('The remaining budget cannot cover both a candidate render and a possible restoration.');
-      quality.stopReason = 'pass-limit';
-      break;
-    }
-    const blockedReplay = replayProblem?.();
-    if (blockedReplay) {
-      reject(blockedReplay);
-      quality.stopReason = 'blocked';
-      break;
-    }
-    seenSpecs.add(candidateKey);
+    if (!validateCandidate(spec, candidate, proposed, state, replayProblem)) break;
     const attempted = paintPass(candidate, 'candidate', proposed.flatMap((a) => a.patches));
     const comparison = attempted.report ? compare(selectedReport, attempted.report) : 'worse';
     if (attempted.report && comparison === 'improved') {
@@ -463,20 +523,7 @@ export function runQualityLoop(
       quality.applied.push(...proposed);
       continue;
     }
-    if (attempted.report) attempted.outcome = 'rejected';
-    quality.stopReason = !attempted.report ? 'candidate-failed'
-      : comparison === 'worse' ? 'candidate-regressed' : 'no-progress';
-    reject(attempted.error ?? (comparison === 'worse'
-      ? 'Candidate regressed diagnostics or represented content/plot area; restored the selected spec.'
-      : 'Candidate did not establish reliable improvement in the available diagnostics; restored the selected spec.'));
-    const restored = paintPass(selectedSpec, 'restore');
-    result.report = restored.report;
-    quality.selectedPass = restored.report ? restored.pass : undefined;
-    if (!restored.report) {
-      quality.stopReason = 'restore-failed';
-      result.renderError = restored.error;
-      cleanup();
-    }
+    handleRejectedCandidate(selectedSpec, selectedReport, attempted, proposed, state, paintPass, cleanup);
     break;
   }
   return result;
