@@ -1,3 +1,5 @@
+import { addLocalDays, addLocalMonths, addLocalYears, startOfLocalDay } from '../util/calendar';
+
 type FixedUnit = 'second' | 'minute' | 'hour' | 'day' | 'week';
 type CalendarUnit = 'month' | 'year';
 
@@ -34,6 +36,15 @@ const INTERVALS: TimeInterval[] = [
   { unit: 'month', step: 1, duration: MONTH },
   { unit: 'month', step: 3, duration: 3 * MONTH },
   { unit: 'year', step: 1, duration: YEAR },
+  { unit: 'year', step: 2, duration: 2 * YEAR },
+  { unit: 'year', step: 5, duration: 5 * YEAR },
+  { unit: 'year', step: 10, duration: 10 * YEAR },
+  { unit: 'year', step: 20, duration: 20 * YEAR },
+  { unit: 'year', step: 25, duration: 25 * YEAR },
+  { unit: 'year', step: 50, duration: 50 * YEAR },
+  { unit: 'year', step: 100, duration: 100 * YEAR },
+  { unit: 'year', step: 200, duration: 200 * YEAR },
+  { unit: 'year', step: 500, duration: 500 * YEAR },
 ];
 
 const MONTH_NAMES = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
@@ -84,11 +95,11 @@ function fixedDuration(interval: TimeInterval): number {
 function floorFixed(value: number, interval: TimeInterval): number {
   const date = new Date(value);
   if (interval.unit === 'day') {
-    return new Date(date.getFullYear(), date.getMonth(), date.getDate()).getTime();
+    return startOfLocalDay(date).getTime();
   }
   if (interval.unit === 'week') {
     const day = date.getDay();
-    return new Date(date.getFullYear(), date.getMonth(), date.getDate() - day).getTime();
+    return startOfLocalDay(addLocalDays(date, -day)).getTime();
   }
   const duration = fixedDuration(interval);
   return Math.floor(value / duration) * duration;
@@ -97,10 +108,10 @@ function floorFixed(value: number, interval: TimeInterval): number {
 function addFixed(value: number, interval: TimeInterval): number {
   const date = new Date(value);
   if (interval.unit === 'day') {
-    return new Date(date.getFullYear(), date.getMonth(), date.getDate() + interval.step).getTime();
+    return addLocalDays(date, interval.step).getTime();
   }
   if (interval.unit === 'week') {
-    return new Date(date.getFullYear(), date.getMonth(), date.getDate() + 7 * interval.step).getTime();
+    return addLocalDays(date, 7 * interval.step).getTime();
   }
   return value + fixedDuration(interval);
 }
@@ -120,10 +131,10 @@ function floorYear(value: number, step: number): number {
 function addCalendar(value: number, interval: TimeInterval): number {
   const date = new Date(value);
   if (interval.unit === 'month') {
-    return new Date(date.getFullYear(), date.getMonth() + interval.step, 1).getTime();
+    return addLocalMonths(date, interval.step).getTime();
   }
 
-  return new Date(date.getFullYear() + interval.step, 0, 1).getTime();
+  return addLocalYears(date, interval.step).getTime();
 }
 
 function floorTime(value: number, interval: TimeInterval): number {

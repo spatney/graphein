@@ -3,6 +3,8 @@
  * a sensible representation from the time span being shown (used by time axes).
  */
 
+import { dayOfYear } from '../util/calendar';
+
 const MONTHS = [
   'January',
   'February',
@@ -39,11 +41,7 @@ const TOKENS: Record<string, (d: Date) => string> = {
   B: (d) => MONTHS[d.getMonth()],
   a: (d) => DAYS[d.getDay()].slice(0, 3),
   A: (d) => DAYS[d.getDay()],
-  j: (d) => {
-    const start = new Date(d.getFullYear(), 0, 0);
-    const diff = d.getTime() - start.getTime();
-    return pad(Math.floor(diff / 86_400_000), 3);
-  },
+  j: (d) => pad(dayOfYear(d), 3),
 };
 
 /** Format a date with a strftime-like pattern, e.g. `%b %Y` → "Jan 2024". */

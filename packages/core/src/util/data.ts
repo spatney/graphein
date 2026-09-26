@@ -8,6 +8,8 @@
  */
 
 import type { Datum, FieldType } from '../types';
+import { parseDate, looksTemporalString } from './calendar';
+import { inferFieldType } from './infer';
 
 /** Read a (possibly nested, dot-separated) field from a record. */
 export function getField(datum: Datum, field: string): unknown {
@@ -55,49 +57,18 @@ export function toNumber(value: unknown): number {
   return NaN;
 }
 
-/** Coerce a value to a Date, or null when it cannot be parsed. */
-const ISO_YEAR_RE = /^(\d{4})$/;
-const ISO_DATE_RE = /^(\d{4})-(\d{2})(?:-(\d{2}))?$/;
-const ISO_DATETIME_RE =
-  /^(\d{4})-(\d{2})-(\d{2})[T ]\d{2}:\d{2}(?::\d{2}(?:\.\d{1,3})?)?(?:Z|[+-]\d{2}:?\d{2})?$/;
-
-function isLocalCalendarDate(year: number, month: number, day: number): boolean {
-  const d = new Date(year, month - 1, day);
-  return d.getFullYear() === year && d.getMonth() === month - 1 && d.getDate() === day;
-}
-
 export function toDate(value: unknown): Date | null {
-  if (value instanceof Date) return Number.isNaN(value.getTime()) ? null : value;
-  if (typeof value === 'number') {
-    const d = new Date(value);
-    return Number.isNaN(d.getTime()) ? null : d;
-  }
-  if (typeof value === 'string') {
-    // Bare ISO dates (YYYY-MM / YYYY-MM-DD) have no zone; the JS spec parses
-    // them as UTC, which then renders as the previous day in any timezone west
-    // of UTC. Parse them in LOCAL time so the calendar day matches the input.
-    // Date-time (with a clock) and slash forms are already local via Date.parse.
-    const y = ISO_YEAR_RE.exec(value);
-    if (y) {
-      const d = new Date(Date.parse(value));
-      return d.getUTCFullYear() === +y[1] && d.getUTCMonth() === 0 && d.getUTCDate() === 1 ? d : null;
-    }
-    const m = ISO_DATE_RE.exec(value);
-    if (m) {
-      const year = +m[1];
-      const month = +m[2];
-      const day = m[3] ? +m[3] : 1;
-      return isLocalCalendarDate(year, month, day) ? new Date(year, month - 1, day) : null;
-    }
-    const dt = ISO_DATETIME_RE.exec(value);
-    if (dt && !isLocalCalendarDate(+dt[1], +dt[2], +dt[3])) return null;
-    const ms = Date.parse(value);
-    return Number.isNaN(ms) ? null : new Date(ms);
-  }
-  return null;
+  return parseDate(value);
 }
 
-/** Stable string key for grouping (dates by epoch, null as ""). */
+/**
+ * Canonical identity for grouping, domains, legends, slicers, and selections.
+ *
+ * Semantics are intentionally coercive and stable across the library:
+ * - `null` and `undefined` share the missing key `''` (as does a literal empty string).
+ * - Dates key by epoch milliseconds.
+ * - All other values key by JavaScript `String(value)`, so `1` and `"1"` match.
+ */
 export function toKey(value: unknown): string {
   if (value == null) return '';
   if (value instanceof Date) return String(value.getTime());
@@ -187,36 +158,11 @@ export function groupBySeries(data: readonly Datum[], field?: string): Series[] 
  * Numbers → quantitative, Dates / ISO-ish strings → temporal, else nominal.
  */
 export function inferType(data: readonly Datum[], field: string): FieldType {
-  const read = accessor(field);
-  let numbers = 0;
-  let dates = 0;
-  let total = 0;
-  for (const d of data) {
-    const v = read(d);
-    if (v == null || v === '') continue;
-    total++;
-    if (typeof v === 'number' && Number.isFinite(v)) {
-      numbers++;
-    } else if (v instanceof Date && toDate(v)) {
-      dates++;
-    } else if (typeof v === 'string') {
-      if (Number.isFinite(Number(v)) && v.trim() !== '') numbers++;
-      else if (looksTemporal(v)) dates++;
-    }
-    if (total >= 200) break;
-  }
-  if (total === 0) return 'nominal';
-  if (dates > 0 && dates >= numbers) return 'temporal';
-  if (numbers / total >= 0.8) return 'quantitative';
-  return 'nominal';
+  return inferFieldType(data, field, 200);
 }
 
-const TEMPORAL_RE =
-  /^\d{4}-\d{2}(-\d{2})?([ T]\d{2}:\d{2})?|^\d{4}\/\d{1,2}\/\d{1,2}|^\d{1,2}\/\d{1,2}\/\d{2,4}/;
-
 export function looksTemporal(s: string): boolean {
-  if (!TEMPORAL_RE.test(s)) return false;
-  return toDate(s) !== null;
+  return looksTemporalString(s);
 }
 
 /**
