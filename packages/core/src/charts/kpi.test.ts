@@ -5,7 +5,7 @@ import type { ChartSpec, KpiSpec, KpiComparison } from '../spec/types';
 import { render } from '../runtime/render';
 import type { Surface } from '../render/surface';
 import { resolveTheme } from '../theme';
-import { drawKpi, formatDelta } from './kpi';
+import { drawKpi, formatDelta, kpiSparklineSeries } from './kpi';
 
 beforeAll(() => {
   HTMLCanvasElement.prototype.getContext = (() =>
@@ -183,6 +183,28 @@ describe('render — kpi DOM', () => {
 
     expect(container.textContent).toContain('—');
     expect(container.querySelector('svg')).toBeNull();
+  });
+
+  it('filters non-finite sparkline values and renders one-point/all-equal sparklines', () => {
+    const single = kpiSpec({
+      data: [{ v: 'n/a' }, { v: 5 }, { v: NaN }],
+      value: { field: 'v', aggregate: 'sum' },
+      delta: undefined,
+      sparkline: { field: 'v' },
+    });
+    expect(kpiSparklineSeries(single, single.data ?? [])).toEqual([5]);
+    const { container } = mount(single);
+    expect(container.querySelector('svg circle')).not.toBeNull();
+
+    const equal = mount(
+      kpiSpec({
+        data: [{ v: 2 }, { v: 2 }, { v: 2 }],
+        value: { field: 'v', aggregate: 'sum' },
+        delta: undefined,
+        sparkline: { field: 'v' },
+      }),
+    );
+    expect(equal.container.querySelector('svg path[stroke]')).not.toBeNull();
   });
 });
 
