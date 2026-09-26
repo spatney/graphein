@@ -21,6 +21,7 @@ import { maxFinite, minFinite, verticalFill } from './fill';
 import { seriesEmphasisMode, type SeriesEmphasisMode } from './emphasis';
 import { isolatedPoints, lineStrokeWidth, markerRadius, markerStroke } from '../render/metrics';
 import { recordRuns } from '../render/evidence';
+import { drawMatchedPointMarkers, drawSeriesMarkers } from './pointMarkers';
 
 /** Longest single-band point run — drives density-aware marker sizing. */
 function maxBandLength(bands: BandPoints[]): number {
@@ -314,33 +315,8 @@ function drawAreaNormal(
     ctx.globalAlpha = 1;
   }
 
-  for (const { series, markers, alpha } of bands) {
-    ctx.fillStyle = series.color;
-    ctx.strokeStyle = tokens.color.background;
-    ctx.lineWidth = geometry.markerSW;
-    ctx.globalAlpha = alpha;
-    for (const point of markers) {
-      ctx.beginPath();
-      ctx.arc(point.x, point.y1, geometry.markerR, 0, Math.PI * 2);
-      ctx.fill();
-      ctx.stroke();
-    }
-  }
-
-  for (const { series, mode, matchPoints } of bands) {
-    if (mode !== 'partial') continue;
-    ctx.fillStyle = series.color;
-    ctx.strokeStyle = tokens.color.background;
-    ctx.lineWidth = geometry.markerSW;
-    ctx.globalAlpha = 1;
-    for (const p of matchPoints) {
-      ctx.beginPath();
-      ctx.arc(p.x, p.y, geometry.markerR, 0, Math.PI * 2);
-      ctx.fill();
-      ctx.stroke();
-    }
-  }
-  ctx.globalAlpha = 1;
+  drawSeriesMarkers(ctx, tokens, bands, geometry, (point) => ({ x: point.x, y: point.y1 }), false, false);
+  drawMatchedPointMarkers(ctx, tokens, bands, geometry);
 }
 
 export function drawArea(surface: Surface, model: CartesianModel): void {
