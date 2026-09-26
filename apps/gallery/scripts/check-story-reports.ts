@@ -1,7 +1,15 @@
+import { fileURLToPath } from 'node:url';
 import { renderChart } from '../../../packages/node/src/index.ts';
 import { buildShotRegistry } from '../src/lib/shot-registry.ts';
 
 const CANONICAL_SIZE = { width: 820, height: 460, dpr: 1 } as const;
+
+// Register the gallery's font (Inter) so reports match the browser and are identical on
+// every platform; system fallback fonts differ between Windows, macOS and Linux.
+const FONTS = ['400', '500', '600', '700'].map((weight) => ({
+  path: fileURLToPath(new URL(`./fonts/Inter-${weight}.ttf`, import.meta.url)),
+  family: 'Inter',
+}));
 
 interface AllowedDiagnostic {
   id: string;
@@ -27,7 +35,7 @@ const allowed: string[] = [];
 for (const entry of buildShotRegistry().values()) {
   if (!entry.canonical) continue;
   checked++;
-  const out = renderChart(entry.spec as never, CANONICAL_SIZE);
+  const out = renderChart(entry.spec as never, { ...CANONICAL_SIZE, fonts: FONTS });
   if (out.report.ok) continue;
   const unexpected = out.report.diagnostics.filter((diagnostic) => !allowedReason(entry.id, diagnostic.code));
   if (unexpected.length === 0) {
