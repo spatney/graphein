@@ -88,7 +88,14 @@ export function tukeyFences(values: readonly number[]): { q1: number; q3: number
 }
 
 /** Pearson correlation over finite paired samples, or null when undefined. */
-export function pearsonCorrelation(xs: readonly number[], ys: readonly number[]): number | null {
+export function pairedMoments(xs: readonly number[], ys: readonly number[]): {
+  n: number;
+  meanX: number;
+  meanY: number;
+  cov: number;
+  vx: number;
+  vy: number;
+} | null {
   const len = Math.min(xs.length, ys.length);
   let n = 0;
   let sx = 0;
@@ -102,8 +109,8 @@ export function pearsonCorrelation(xs: readonly number[], ys: readonly number[])
     sy += y;
   }
   if (n < 2) return null;
-  const mx = sx / n;
-  const my = sy / n;
+  const meanX = sx / n;
+  const meanY = sy / n;
   let cov = 0;
   let vx = 0;
   let vy = 0;
@@ -111,14 +118,20 @@ export function pearsonCorrelation(xs: readonly number[], ys: readonly number[])
     const x = xs[i];
     const y = ys[i];
     if (!Number.isFinite(x) || !Number.isFinite(y)) continue;
-    const dx = x - mx;
-    const dy = y - my;
+    const dx = x - meanX;
+    const dy = y - meanY;
     cov += dx * dy;
     vx += dx * dx;
     vy += dy * dy;
   }
-  if (vx <= 0 || vy <= 0) return null;
-  return cov / Math.sqrt(vx * vy);
+  return { n, meanX, meanY, cov, vx, vy };
+}
+
+/** Pearson correlation over finite paired samples, or null when undefined. */
+export function pearsonCorrelation(xs: readonly number[], ys: readonly number[]): number | null {
+  const moments = pairedMoments(xs, ys);
+  if (!moments || moments.vx <= 0 || moments.vy <= 0) return null;
+  return moments.cov / Math.sqrt(moments.vx * moments.vy);
 }
 
 /** Integer range [0, n). */
