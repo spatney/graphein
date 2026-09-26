@@ -7,7 +7,8 @@
  */
 
 import type { Datum, Size } from '../types';
-import type { ChartSpec, ChartType, KpiSpec, ValueRef } from '../spec/types';
+import type { ChartSpec, KpiSpec, ValueRef } from '../spec/types';
+import { chartTypesWhere, chartDefinition } from '../spec/chartDefinitions';
 import { resolveSketch } from '../spec/sketch';
 import { applyTransforms } from '../spec/transform';
 import { validateSpec } from '../spec/validate';
@@ -133,40 +134,14 @@ declare global {
   var __GRAPHEIN_DISABLE_ANIM: boolean | undefined;
 }
 
-/**
- * Chart kinds whose data marks are painted to the `marks` canvas. Data updates
- * to these bitmap cross-fade the marks layer — a whole-canvas dissolve from the
- * previous frame to the new one, so any canvas-painted visual gets a smooth
- * transition with no per-mark tween. Excludes the DOM-rendered kinds
- * (table/matrix/slicers, whose marks canvas is empty) and the value visuals
- * (kpi/gauge, which roll their number/needle instead).
- */
-const CANVAS_MARK_TYPES: ReadonlySet<ChartType> = new Set<ChartType>([
-  'line',
-  'area',
-  'bar',
-  'scatter',
-  'box',
-  'pie',
-  'heatmap',
-  'sankey',
-  'choropleth',
-  'combo',
-  'histogram',
-  'funnel',
-  'treemap',
-  'waterfall',
-  'calendarHeatmap',
-  'slope',
-  'dumbbell',
-  'bullet',
-]);
+/** Chart kinds whose data marks are painted to the `marks` canvas and can cross-fade on update. */
+const CANVAS_MARK_TYPES = chartTypesWhere((definition) => definition.paintsMarks);
 
 /** Value charts whose number rolls up from 0 on entrance (kpi). */
-const COUNT_UP_TYPES: ReadonlySet<ChartType> = new Set<ChartType>(['kpi']);
+const COUNT_UP_TYPES = chartTypesWhere((definition) => definition.entrance === 'countUp');
 
 /** Radial charts whose wedges/needle sweep in on entrance (pie/gauge). */
-const SWEEP_TYPES: ReadonlySet<ChartType> = new Set<ChartType>(['pie', 'gauge']);
+const SWEEP_TYPES = chartTypesWhere((definition) => definition.entrance === 'sweep');
 
 /** Stable empty-data sentinel so the no-data path keeps a single reference. */
 const EMPTY_DATA: Datum[] = [];
@@ -335,6 +310,7 @@ export function render(
   // The diagnostics from the most recent draw(), exposed via instance.report().
   let lastReport: RenderReport | null = null;
   let refreshReport: (() => RenderReport) | undefined;
+  let frameController: AbortController | undefined;
   // Palette history retains keys only; cross-filters never reseed it from a subset.
   let retainedSeriesField: string | undefined;
   let retainedColorKeys: string[] = [];
@@ -372,6 +348,9 @@ export function render(
     compareTweenFrom?: number,
     sparklineTweenFrom?: number[],
   ): void => {
+    frameController?.abort('redraw');
+    frameController = new AbortController();
+    const frameSignal = frameController.signal;
     entrance?.cancel();
     entrance = undefined;
     updateTransition?.cancel();
@@ -489,7 +468,7 @@ export function render(
           currentSpec.background,
           anim,
           finishEntrance,
-          type === 'bar' ? 'grow' : 'wipe',
+          chartDefinition(type).entrance === 'grow' ? 'grow' : 'wipe',
         );
       }
     } else {
@@ -502,6 +481,7 @@ export function render(
           def: ownParam?.select,
           sourceData: baseData,
           framed: options?.frame === true,
+          signal: frameSignal,
           requestRedraw: () => {
             if (!destroyed) draw(false);
           },
@@ -773,6 +753,8 @@ export function render(
     hostListeners.clear();
     entrance?.cancel();
     updateTransition?.cancel();
+    frameController?.abort('destroy');
+    frameController = undefined;
     observer?.disconnect();
     inspector?.destroy();
     interaction?.destroy();

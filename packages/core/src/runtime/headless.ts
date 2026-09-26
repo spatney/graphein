@@ -162,6 +162,7 @@ export function renderToContext(target: HeadlessTarget, spec: ChartSpec | Dashbo
     if (!renderer) {
       throw new Error(`Graphein: no renderer registered for chart type "${type}".`);
     }
+    // No signal: headless rendering has no DOM frame lifecycle or destroy hook.
     const rctx: RenderContext = {
       emphasis: resolveEmphasis(spec.highlight, store, DIM_ALPHA),
       store,
