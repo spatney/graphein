@@ -53,6 +53,7 @@ export type {
 } from './util/profile';
 export type {
   RecommendOptions,
+  RecommendationEvidence,
   RecommendationResult,
   RecommendedChart,
 } from './analyze/recommend';
@@ -84,7 +85,17 @@ export type {
   RenderEvidence,
   RenderReport,
   ReportSeverity,
+  ReportInput,
 } from './runtime/report';
+export type {
+  BackingStoreEvidence,
+  DataRepresentation,
+  EvidenceCoverage,
+  LogicalMarkCount,
+  MarkBoundary,
+  MarkKind,
+  PaintEvidence,
+} from './render/evidence';
 export type {
   DraftOptions,
   DraftResult,
@@ -94,6 +105,12 @@ export type {
   QualityResult,
   QualityStopReason,
 } from './runtime/draft';
+export type { HeadlessTarget } from './runtime/headless';
+export type {
+  DiagnosticCatalog,
+  DiagnosticCatalogEntry,
+  DiagnosticCode,
+} from './runtime/diagnostics';
 export type {
   SelectionStore,
   SelectionListener,
@@ -103,9 +120,29 @@ export type {
   PointScale,
   ContinuousScale,
 } from './scales/types';
+export type {
+  BandScaleOptions,
+  LinearScaleOptions,
+  LogScaleOptions,
+  PointScaleOptions,
+  TimeScaleOptions,
+} from './scales';
 export type { NumberFormatSpec } from './format/number';
 export type { Interpolator } from './color/interpolate';
 export type { ColorScale } from './color/scales';
+export type { OKLab, OKLCH } from './color/convert';
+export type {
+  AggOp,
+  GroupedMap,
+  PivotCell,
+  PivotFlatRow,
+  PivotHeaderNode,
+  PivotOptions,
+  PivotResult,
+  PivotValueDef,
+} from './pivot';
+export type { DecimateOptions } from './decimate';
+export type { LintFinding } from './spec/lint';
 
 export {
   validateSpec,
@@ -116,9 +153,9 @@ export { lintSpec } from './spec/lint';
 export { repairSpec } from './spec/repair';
 export { applyPatch, toPointer } from './spec/jsonpatch';
 export {
-  inferFieldType as inferSpecFieldType,
-  inferFieldTypes as inferSpecFieldTypes,
-  inferValueType as inferSpecValueType,
+  inferFieldType,
+  inferFieldTypes,
+  inferValueType,
 } from './spec/infer';
 export {
   CHART_DEFINITIONS,
@@ -139,47 +176,9 @@ export {
 } from './spec/transform';
 
 export {
-  dataFields,
-  isMissingValue,
   profileColumns,
   profileData,
-  profileEncoding,
 } from './util/profile';
-export {
-  inferFieldType,
-  inferFieldTypes,
-  inferValueType,
-} from './util/infer';
-export {
-  getField,
-  hasField,
-  accessor,
-  toNumber,
-  toDate,
-  toKey,
-  extent,
-  extentOf,
-  uniqueValues,
-  uniqueStrings,
-  groupBySeries,
-  inferType,
-  looksTemporal,
-  sumField,
-} from './util/data';
-export {
-  addLocalDays,
-  addLocalMonths,
-  addLocalYears,
-  dateOnlyPeriod,
-  dayOfYear,
-  formatLocalISODate,
-  isTemporalValue,
-  looksTemporalString,
-  parseDate,
-  startOfLocalDay,
-  temporalInstant,
-  temporalRangeBound,
-} from './util/calendar';
 
 export {
   summarize,
@@ -202,8 +201,15 @@ export {
 export {
   render,
   renderDashboard,
+  renderToContext,
+  renderDashboardToContext,
   draft,
+  buildRenderReport,
 } from './runtime';
+export {
+  describeDiagnostic,
+  DIAGNOSTIC_CATALOG,
+} from './runtime/diagnostics';
 
 export {
   formatNumber,
@@ -275,3 +281,4 @@ export {
   decimate,
   lttbRun,
 } from './decimate';
+export { ExpressionError } from './spec/transform';
