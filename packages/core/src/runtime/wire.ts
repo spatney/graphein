@@ -178,6 +178,7 @@ function canAutoTarget(source: DashboardView, target: DashboardView, fields: rea
 }
 
 function collectSources(out: DashboardView[]): WiredSource[] {
+  // 1) Resolve the source param for every view that can drive an interaction.
   const sources: WiredSource[] = [];
   out.forEach((v, i) => {
     const type = v.spec.type;
@@ -198,9 +199,14 @@ function collectSources(out: DashboardView[]): WiredSource[] {
 }
 
 function applyAutoWiring(out: DashboardView[], sources: WiredSource[]): void {
-  // AUTO (Power BI–style): every compatible source cross-filters the page.
+  // 2a) AUTO (Power BI–style): every compatible source cross-filters the page
+  // (filtering just subsets rows, so it's meaningful for every view, e.g. a
+  // KPI or table). A chart source additionally self-highlights so it dims its
+  // unpicked marks instead of hiding them; a source never filters itself.
   for (const src of sources) {
     if (!src.slicer) {
+      // Pickable chart sources need a param injected so clicks publish, plus a
+      // highlight on themselves so the unpicked marks dim (e.g. pie slices).
       out[src.view].spec = addParam(out[src.view].spec, {
         name: src.param,
         select: { type: 'point', on: 'click', fields: src.fields },
@@ -226,6 +232,7 @@ function ensureSourceParam(out: DashboardView[], si: number, src: WiredSource | 
 }
 
 function applyExplicitWiring(out: DashboardView[], sources: WiredSource[], interactions: InteractionLink[]): void {
+  // 2b) EXPLICIT links replace auto-wiring.
   const byId = new Map(out.map((v, i) => [v.id, i]));
   const sourceByView = new Map(sources.map((s) => [s.view, s]));
   for (const link of interactions) {
@@ -236,6 +243,7 @@ function applyExplicitWiring(out: DashboardView[], sources: WiredSource[], inter
     const as = link.as ?? src?.as ?? 'highlight';
     if (as === 'none' || fields.length === 0) continue;
     const param = ensureSourceParam(out, si, src, fields);
+    // A chart source still needs its publishing param injected.
     if (src && !src.slicer) out[si].spec = addParam(out[si].spec, {
       name: param,
       select: { type: 'point', on: 'click', fields },

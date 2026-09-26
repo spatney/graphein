@@ -211,6 +211,7 @@ function drawIndexHover(
     ctx.stroke();
     ctx.setLineDash([]);
   }
+  // Focus dots.
   for (let i = 0; i < dots.length; i++) drawIndexDot(ctx, model, best, dots[i], i === nearestIdx);
   ctx.restore();
 }
