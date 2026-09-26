@@ -26,10 +26,41 @@ interface SpecLike {
   data?: unknown;
 }
 
-/** A shallow copy of a spec without its top-level `data` array (config only). */
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return value !== null && typeof value === 'object' && !Array.isArray(value) && !(value instanceof Date);
+}
+
+function stripDataDeep(value: unknown): unknown {
+  if (Array.isArray(value)) return value.map(stripDataDeep);
+  if (!isRecord(value)) return value;
+  const result: Record<string, unknown> = {};
+  for (const [key, child] of Object.entries(value)) {
+    if (key === 'data') continue;
+    result[key] = stripDataDeep(child);
+  }
+  return result;
+}
+
+function restoreDataDeep(config: unknown, source: unknown): unknown {
+  if (Array.isArray(config)) {
+    return config.map((child, index) => restoreDataDeep(child, Array.isArray(source) ? source[index] : undefined));
+  }
+  if (!isRecord(config)) return config;
+  const result: Record<string, unknown> = { ...config };
+  const sourceRecord = isRecord(source) ? source : undefined;
+  if (sourceRecord && Object.prototype.hasOwnProperty.call(sourceRecord, 'data') &&
+      !Object.prototype.hasOwnProperty.call(result, 'data')) {
+    result.data = sourceRecord.data;
+  }
+  for (const [key, child] of Object.entries(config)) {
+    result[key] = restoreDataDeep(child, sourceRecord?.[key]);
+  }
+  return result;
+}
+
+/** A copy of a spec without any nested `data` arrays (config only). */
 export function stripData<T extends SpecLike>(spec: T): Omit<T, 'data'> {
-  const { data: _data, ...config } = spec as T & { data?: unknown };
-  return config;
+  return stripDataDeep(spec) as Omit<T, 'data'>;
 }
 
 /** Serialize a spec's config (its `data` excluded) to a JSON string. */
@@ -69,12 +100,14 @@ export function createInspector(root: HTMLElement, options: InspectorOptions): I
   // value equals it is our own write (or an identical re-normalization) and is
   // ignored, so external edits never echo back into a render loop.
   let lastWritten: string | null = null;
+  let lastSpec: SpecLike | null = null;
   let disposed = false;
 
   const write = (spec: SpecLike): void => {
     const type = typeof spec.type === 'string' ? spec.type : '';
     if (type) root.setAttribute(TYPE_ATTR, type);
     const json = serializeSpec(spec);
+    lastSpec = spec;
     if (json === lastWritten) return;
     lastWritten = json;
     root.setAttribute(SPEC_ATTR, json);
@@ -97,7 +130,7 @@ export function createInspector(root: HTMLElement, options: InspectorOptions): I
       // runtime's normalized re-write (and its identical follow-up mutation) is
       // recognized as ours and doesn't loop.
       lastWritten = current;
-      options.onExternalEdit(parsed as Record<string, unknown>);
+      options.onExternalEdit(restoreDataDeep(parsed, lastSpec) as Record<string, unknown>);
     });
     observer.observe(root, { attributes: true, attributeFilter: [SPEC_ATTR] });
   }
