@@ -249,6 +249,8 @@ function addDumbbellValueLabels(ctx: DumbbellRowsContext, pixelDots: PixelDot[],
 function drawDumbbellRows(ctx: DumbbellRowsContext): PixelRow[] {
   const pixelRows: PixelRow[] = [];
   const draw = ctx.surface.marks.ctx;
+  // Size dots (and their connector) to the row band so sparse, tall charts read
+  // as substantial rather than a few small dots lost in whitespace.
   const dotR = Math.max(4, Math.min(13, ctx.yBand.bandwidth * 0.16));
   const connectorW = Math.max(3, Math.min(9, dotR * 0.7));
   const rowLabelEvery = Math.max(1, Math.ceil((ctx.tokens.font.size.small * 1.2 + 2) / Math.max(1, ctx.yBand.step)));

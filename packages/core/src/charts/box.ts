@@ -43,6 +43,7 @@ export interface BoxLayout {
   showOutliers: boolean;
 }
 
+/** Type-7 (linear interpolation) quantile of a pre-sorted ascending array. */
 export function computeStats(values: number[], whisker: 'tukey' | 'minMax'): BoxStats | null {
   const sorted = values.filter((v) => Number.isFinite(v)).sort((a, b) => a - b);
   if (sorted.length === 0) return null;

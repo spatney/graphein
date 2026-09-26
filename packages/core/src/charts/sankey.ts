@@ -457,6 +457,7 @@ function drawSankeyMarks(
       l.source.color, 0.4 * a, undefined, 1, undefined, a < 1, boundary);
   }
 
+  // Nodes.
   const radius = Math.min(3, tokens.radius.sm);
   const sketch = resolveSketch(spec);
   const pen = sketch ? new RoughPen(ctx, sketch) : null;
@@ -483,6 +484,8 @@ function drawSankeyMarks(
 function buildSankeyLabelRows(graph: Graph, frame: SankeyFrame): SankeyLabelRow[] {
   const labelGap = 6;
   const mid = frame.area.x + frame.area.width / 2;
+  // Labels: outermost columns sit outside the plot in their gutter; interior
+  // nodes draw toward the chart center so text stays over the flows, not clipped.
   return graph.nodes.map((n) => {
     const outerLeft = n.layer === 0;
     const outerRight = n.layer === graph.maxLayer && graph.maxLayer > 0;

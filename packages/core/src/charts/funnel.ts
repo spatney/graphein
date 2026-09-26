@@ -242,6 +242,7 @@ function drawFunnelLabelRows(ctx: FunnelLabelContext, labelOrder: number[], labe
     const dim = ctx.alphaOf(s) !== 1;
     const labelTop = clamp(midY - labelBlockH / 2, ctx.content.y, ctx.content.y + ctx.content.height - labelBlockH);
     const valueText = formatValue(s.value, ctx.funnel.encoding.value.format);
+    // Stage name + value in the left gutter.
     addOverlayText(ctx.surface, ctx.tokens, {
       left: ctx.content.x,
       top: labelTop,
@@ -268,6 +269,9 @@ function drawFunnelLabelRows(ctx: FunnelLabelContext, labelOrder: number[], labe
 }
 
 function drawFunnelPercentPill(ctx: FunnelLabelContext, index: number, midY: number, bandMidY: number, dim: boolean): void {
+  // Retained % in a themed pill so it reads identically on every fill. When
+  // the pill is wider than the segment at this row, place it just outside to
+  // the right instead of letting the text spill over the narrow band.
   const pctText = `${Math.round(ctx.pctOf(index) * 100)}%`;
   const padX = 7;
   const badgeW = Math.ceil(measureText(pctText, ctx.labelFont).width) + padX * 2 + 2;
