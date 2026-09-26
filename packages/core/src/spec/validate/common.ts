@@ -48,6 +48,7 @@ export type Reporter = (path: string, message: string, extra?: Partial<Validatio
 export type FieldChecker = (path: string, field: unknown) => void;
 export type ValueRefChecker = (path: string, ref: unknown, label: string, required: boolean) => void;
 
+/** Required field channels for encoding-based charts, derived from the registry. */
 export const REQUIRED_CHANNELS = Object.freeze(Object.fromEntries(
   CHART_TYPES.map((chartType) => [chartType, chartDefinition(chartType).encodingChannels]),
 ) as { readonly [K in ChartType]: readonly string[] });
@@ -57,6 +58,7 @@ export const DENSITIES = ['comfortable', 'standard', 'compact'];
 export const NEGATIVE_STYLES = ['sign', 'parens', 'red', 'parens-red'];
 export const SHOW_AS = ['value', 'percentOfRow', 'percentOfColumn', 'percentOfTotal'];
 
+/** True for plain records that can safely be inspected as spec fragments. */
 export function isObject(v: unknown): v is Record<string, unknown> {
   return typeof v === 'object' && v !== null && !Array.isArray(v);
 }
@@ -83,6 +85,10 @@ export function fieldRepair(value: unknown, fields: Set<string> | null): Partial
   return cands.length ? { suggestion: { kind: 'field', candidates: cands } } : {};
 }
 
+/**
+ * Unknown nested option names mirror top-level behavior: warn (not error) and
+ * offer did-you-mean candidates, because a renderer can ignore extra JSON keys.
+ */
 export function warnUnknownKeys(path: string, obj: Record<string, unknown>, allowed: readonly string[], warn: Reporter): void {
   for (const key of Object.keys(obj)) {
     if (allowed.includes(key)) continue;

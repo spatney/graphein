@@ -11,6 +11,11 @@ const TRENDLINE_METHODS = ['linear'];
 const FACETABLE_TYPES = chartTypesWhere((definition) => definition.facetable);
 const FACET_SORTS = ['ascending', 'descending', 'none'];
 
+/**
+ * Validate `insights` — the auto-annotation opt-in. Accepts `true`/`false`, or an
+ * `{ max?, min?, outliers? }` object of booleans. Only line/area/bar draw insights,
+ * so any other host gets an advisory warning.
+ */
 export function validateInsights(insights: unknown, chartType: ChartType, err: Reporter, warn: Reporter): void {
   if (typeof insights !== 'boolean' && !isObject(insights)) {
     err('insights', '"insights" must be a boolean or an { max?, min?, outliers? } object.');
@@ -27,6 +32,12 @@ export function validateInsights(insights: unknown, chartType: ChartType, err: R
   }
 }
 
+/**
+ * Validate `trendline` — the derived line-of-best-fit overlay. Accepts
+ * `true`/`false`, or a `{ method?, groupBy?, label?, color?, strokeWidth?,
+ * strokeDash? }` object. A regression needs a continuous/temporal x, so any
+ * other host (e.g. a band-axis bar) gets an advisory warning.
+ */
 export function validateTrendline(trendline: unknown, chartType: ChartType, err: Reporter, warn: Reporter): void {
   if (typeof trendline !== 'boolean' && !isObject(trendline)) {
     err('trendline', '"trendline" must be a boolean or a { method?, groupBy?, label?, color?, strokeWidth?, strokeDash? } object.');
@@ -46,6 +57,11 @@ export function validateTrendline(trendline: unknown, chartType: ChartType, err:
   if (trendline.strokeDash !== undefined && (!Array.isArray(trendline.strokeDash) || trendline.strokeDash.some((n) => typeof n !== 'number'))) err('trendline.strokeDash', '"strokeDash" must be an array of numbers.');
 }
 
+/**
+ * Validate `facet` — small-multiples faceting. Requires a `field`; `columns` must
+ * be a positive integer; `sort` is one of ascending/descending/none. Faceting only
+ * applies to line/area/bar/scatter, so any other host gets an advisory warning.
+ */
 export function validateFacet(facet: unknown, chartType: ChartType, err: Reporter, warn: Reporter): void {
   if (!isObject(facet)) {
     err('facet', '"facet" must be a { field, columns?, sort? } object.');
@@ -57,6 +73,11 @@ export function validateFacet(facet: unknown, chartType: ChartType, err: Reporte
   if (!FACETABLE_TYPES.has(chartType)) warn('facet', `Faceting is only drawn on line/area/bar/scatter charts; ignored for "${chartType}".`);
 }
 
+/**
+ * Validate `annotations` — reference lines, bands, and threshold zones. A `line`
+ * needs a `value`; a `band`/`zone` needs `from` and `to`. Annotations only draw
+ * on cartesian charts, so a non-cartesian host gets an advisory warning.
+ */
 export function validateAnnotations(annotations: unknown, chartType: ChartType, err: Reporter, warn: Reporter): void {
   if (!Array.isArray(annotations)) {
     err('annotations', '"annotations" must be an array of reference lines/bands.');

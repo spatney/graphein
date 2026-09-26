@@ -7,6 +7,7 @@ const SCALE_TYPES = ['linear', 'log', 'time', 'band', 'point'];
 const FIELD_DEF_KEYS = ['field', 'type', 'aggregate', 'title', 'format', 'scale'];
 const SCALE_KEYS = ['type', 'domain', 'nice', 'zero', 'clamp', 'padding', 'base', 'reverse'];
 
+/** Validate an explicit categorical palette without normalizing or repairing it. */
 export function validatePalette(palette: unknown, path: string, err: Reporter): void {
   if (palette === undefined || typeof palette === 'string') return;
   if (!Array.isArray(palette)) {
@@ -25,6 +26,7 @@ export function validatePalette(palette: unknown, path: string, err: Reporter): 
   });
 }
 
+/** Warn when a theme override opts into an empty palette fallback. */
 export function validateThemePalette(theme: unknown, warn: Reporter): void {
   if (!isObject(theme) || !isObject(theme.color)) return;
   const palette = theme.color.palette;
@@ -35,6 +37,7 @@ export function validateThemePalette(theme: unknown, warn: Reporter): void {
   }
 }
 
+/** Validate a per-channel scale override against the public ScaleConfig shape. */
 export function validateScale(path: string, scale: unknown, err: Reporter, warn: Reporter): void {
   if (scale === undefined) return;
   if (!isObject(scale)) {
@@ -71,12 +74,16 @@ function validateScaleDomain(path: string, scale: Record<string, unknown>, err: 
   } else if (allNumbers && (domain[0] as number) >= (domain[1] as number)) {
     err(`${path}.domain`, '"domain" min must be less than max.');
   } else if (scale.type === 'log' && allNumbers && domain.some((v) => (v as number) <= 0)) {
+    // A "log" scale needs a strictly positive domain — zero and negatives have
+    // no logarithm. Keep this compatibility warning repairable by dropping the
+    // explicit domain so the runtime can derive a positive one from data.
     warn(`${path}.domain`, 'A "log" scale needs a strictly positive domain; values <= 0 have no logarithm. The domain will be clamped to the positive data range.', {
       rule: 'log-scale-nonpositive-domain', severity: 'warning', fix: [{ op: 'remove', path: toPointer(`${path}.domain`) }],
     });
   }
 }
 
+/** Validate a FieldDef: field identity, enum-like options, and scale overrides. */
 export function validateFieldDef(path: string, def: unknown, checkField: FieldChecker, err: Reporter, warn: Reporter): void {
   if (!isObject(def)) {
     err(path, 'Encoding channels must be field definition objects.');
@@ -96,6 +103,7 @@ export function validateFieldDef(path: string, def: unknown, checkField: FieldCh
   validateScale(`${path}.scale`, def.scale, err, warn);
 }
 
+/** A ValueRef is a literal number or { field, aggregate? } (kpi/gauge/bullet). */
 export function validateValueRef(path: string, ref: unknown, label: string, required: boolean, checkField: FieldChecker, err: Reporter): void {
   if (ref === undefined) {
     if (required) err(path, `"${label}" requires a "${path}" (a number or { field, aggregate? }).`);
@@ -113,6 +121,7 @@ export function validateValueRef(path: string, ref: unknown, label: string, requ
   }
 }
 
+/** Shared validation for histogram bins and the declarative bin transform. */
 export function validateBinParams(path: string, bin: Record<string, unknown>, err: Reporter): void {
   if (bin.maxbins !== undefined && (typeof bin.maxbins !== 'number' || !Number.isInteger(bin.maxbins) || bin.maxbins < 1)) {
     err(`${path}.maxbins`, '"maxbins" must be a positive integer.');

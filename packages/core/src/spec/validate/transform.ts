@@ -5,7 +5,9 @@ import { validateBinParams } from './fieldDef';
 /**
  * Validate a declarative `transform` pipeline. Returns the set of output column
  * names the pipeline produces, so the caller can treat them as available fields
- * downstream.
+ * downstream. Input fields are checked against a running set (original columns +
+ * prior steps' outputs); unknown inputs warn rather than error, mirroring the
+ * lenient field-existence checks elsewhere.
  */
 export function validateTransform(transform: unknown, baseFields: Set<string> | null, err: Reporter, warn: Reporter): Set<string> {
   const outputs = new Set<string>();
@@ -19,6 +21,7 @@ export function validateTransform(transform: unknown, baseFields: Set<string> | 
   return outputs;
 }
 
+/** State shared while walking transform steps in pipeline order. */
 interface TransformContext {
   available: Set<string> | null;
   checkInput(path: string, field: unknown): void;
@@ -62,6 +65,8 @@ function validateStep(p: string, step: unknown, ctx: TransformContext): void {
     return;
   }
   const kind = present[0];
+  // Transform steps are discriminated by their single operator key; dispatching
+  // here keeps per-step validation focused without changing paths/messages.
   if (kind === 'aggregate') validateAggregateStep(p, step, ctx);
   else if (kind === 'bin') validateBinStep(p, step, ctx);
   else if (kind === 'filter') validateFilterPredicate(`${p}.filter`, step.filter, ctx.err);
@@ -179,6 +184,9 @@ function validateFilterLeaf(path: string, pred: Record<string, unknown>, err: Re
   const ops = ['equals', 'ne', 'oneOf', 'range', 'contains', 'gt', 'gte', 'lt', 'lte', 'valid'];
   const present = ops.filter((op) => op in pred);
   if (present.length === 0) err(path, `A filter on "${pred.field}" needs one of: ${ops.join(', ')}.`);
+  // Runtime predicates choose the first comparison form; multiple comparison
+  // operators in a single leaf are ambiguous, so require `range` or explicit
+  // boolean composition instead of silently ignoring the rest.
   else if (present.length > 1) err(path, `A filter leaf on "${pred.field}" must use exactly one comparison operator; found: ${present.join(', ')}. Use "range" or wrap separate comparisons in "and".`);
   if ('oneOf' in pred && !Array.isArray(pred.oneOf)) err(`${path}.oneOf`, '"oneOf" must be an array of values.');
   if ('range' in pred && (!Array.isArray(pred.range) || pred.range.length !== 2)) err(`${path}.range`, '"range" must be a [min, max] pair.');
