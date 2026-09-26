@@ -203,4 +203,25 @@ describe('drawList', () => {
     expect(row.textContent).toBe(label);
     expect(s.overlay.querySelector('input[type="checkbox"]')).not.toBeNull();
   });
+
+  it('filters case/diacritic-insensitively and windows high-cardinality option lists', () => {
+    const data = [
+      { region: 'Québec' },
+      ...Array.from({ length: 350 }, (_, i) => ({ region: `Region ${i}` })),
+    ];
+    const s = surface();
+    drawList(s, { type: 'list', field: 'region', data, searchThreshold: 1 }, tokens, size, {
+      store: createSelectionStore(),
+      sourceData: data,
+    });
+    expect(s.overlay.querySelectorAll('input[type="checkbox"]').length).toBeLessThan(100);
+    const first = s.overlay.querySelector('label')!;
+    expect(first.getAttribute('aria-setsize')).toBe('351');
+
+    const search = s.overlay.querySelector('input[type="search"]') as HTMLInputElement;
+    search.value = 'quebec';
+    search.dispatchEvent(new Event('input', { bubbles: true }));
+    expect(s.overlay.textContent).toContain('Québec');
+    expect(s.overlay.querySelectorAll('input[type="checkbox"]')).toHaveLength(1);
+  });
 });

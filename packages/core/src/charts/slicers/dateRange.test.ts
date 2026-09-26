@@ -118,4 +118,16 @@ describe('drawDateRange', () => {
     expect(s.overlay.textContent).toContain('2024/01/01');
     expect(s.overlay.textContent).toContain('2024/01/31');
   });
+
+  it('steps by local calendar days across the fall DST transition', () => {
+    const data = [{ day: '2024-11-02' }, { day: '2024-11-03' }, { day: '2024-11-04' }];
+    const spec = { type: 'dateRange', field: 'day', data, presets: false } as const;
+    const s = surface();
+    const c = context(data, { day: { kind: 'range', field: 'day', min: '2024-11-03', max: '2024-11-04' } });
+
+    drawDateRange(s, spec, tokens, size, c);
+    const thumbs = s.overlay.querySelectorAll('[role="slider"]');
+    thumbs[0].dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowRight', bubbles: true }));
+    expect(c.store.get('day')).toEqual({ kind: 'range', field: 'day', min: '2024-11-04', max: '2024-11-04' });
+  });
 });

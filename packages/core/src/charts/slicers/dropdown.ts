@@ -29,7 +29,9 @@ import {
   publish,
   slicerLabel,
   slicerOptions,
+  slicerOptionRecords,
   observeSlicer,
+  optionMatches,
   paintSlicerText,
 } from './common';
 
@@ -62,7 +64,8 @@ export function drawDropdown(
     label: slicerLabel(s),
   });
 
-  const options = slicerOptions(s, context);
+  const optionRecords = slicerOptionRecords(s, context);
+  const options = optionRecords.map((o) => o.value);
   const display = (v: unknown): string => formatValue(v, undefined) || '—';
   const placeholder = s.placeholder ?? (s.multiple ? 'Any' : 'All');
 
@@ -78,6 +81,11 @@ export function drawDropdown(
   };
 
   const trigger = makeSelectButton(tokens, summary());
+  const listId = `graphein-dropdown-${Math.random().toString(36).slice(2, 9)}`;
+  trigger.setAttribute('role', 'combobox');
+  trigger.setAttribute('aria-haspopup', 'listbox');
+  trigger.setAttribute('aria-expanded', 'false');
+  trigger.setAttribute('aria-controls', listId);
   shell.body.appendChild(trigger);
 
   const refreshChrome = (): void => {
@@ -110,6 +118,11 @@ export function drawDropdown(
     if (pop) {
       pop.remove();
       pop = null;
+      trigger.setAttribute('aria-expanded', 'false');
+      trigger.removeAttribute('aria-activedescendant');
+      if (typeTimer) clearTimeout(typeTimer);
+      typeTimer = undefined;
+      typeAhead = '';
       document.removeEventListener('pointerdown', onOutside, true);
       document.removeEventListener('keydown', onKey, true);
       window.removeEventListener('scroll', reposition, true);
@@ -127,41 +140,138 @@ export function drawDropdown(
     }
   };
 
+  let activeIndex = Math.max(0, optionRecords.findIndex((o) => selected.has(o.key)));
+  let typeAhead = '';
+  let typeTimer: ReturnType<typeof setTimeout> | undefined;
+  const rowHeight = 30;
+  const windowed = optionRecords.length > 200;
+
   const openMenu = (): void => {
     if (pop) {
       closeMenu();
       return;
     }
+    if (context?.signal?.aborted) return;
     pop = makePopover(tokens);
-    for (const opt of options) {
-      const key = toKey(opt);
+    pop.id = listId;
+    pop.setAttribute('role', 'listbox');
+    pop.setAttribute('aria-label', slicerLabel(s));
+    if (s.multiple) pop.setAttribute('aria-multiselectable', 'true');
+
+    const activate = (index: number): void => {
+      if (!pop || optionRecords.length === 0) return;
+      activeIndex = Math.max(0, Math.min(optionRecords.length - 1, index));
+      if (windowed) {
+        const top = activeIndex * rowHeight;
+        const bottom = top + rowHeight;
+        if (top < pop.scrollTop) pop.scrollTop = top;
+        else if (bottom > pop.scrollTop + pop.clientHeight) pop.scrollTop = bottom - pop.clientHeight;
+      }
+      renderOptions();
+    };
+    const choose = (index: number): void => {
+      const opt = optionRecords[index];
+      if (!opt) return;
+      const key = opt.key;
+      if (s.multiple) {
+        if (selected.has(key)) selected.delete(key);
+        else selected.add(key);
+        emit();
+        renderOptions();
+      } else {
+        if (selected.has(key) && selected.size === 1) selected.clear();
+        else {
+          selected.clear();
+          selected.add(key);
+        }
+        emit();
+        closeMenu();
+      }
+    };
+    const typeTo = (char: string): void => {
+      if (typeTimer) clearTimeout(typeTimer);
+      typeAhead += char;
+      typeTimer = setTimeout(() => {
+        typeAhead = '';
+      }, 700);
+      const start = activeIndex + 1;
+      const match = (i: number): boolean => optionMatches(display(optionRecords[i].value), typeAhead);
+      for (let offset = 0; offset < optionRecords.length; offset += 1) {
+        const i = (start + offset) % optionRecords.length;
+        if (match(i)) {
+          activate(i);
+          break;
+        }
+      }
+    };
+    const renderOptions = (): void => {
+      if (!pop) return;
+      pop.replaceChildren();
+      const height = pop.clientHeight || Number.parseFloat(pop.style.maxHeight) || 240;
+      const start = windowed ? Math.max(0, Math.floor(pop.scrollTop / rowHeight) - 4) : 0;
+      const count = windowed ? Math.ceil(height / rowHeight) + 8 : optionRecords.length;
+      const end = Math.min(optionRecords.length, start + count);
+      if (windowed && start > 0) {
+        const spacer = document.createElement('div');
+        spacer.style.height = `${start * rowHeight}px`;
+        pop.appendChild(spacer);
+      }
+      for (let i = start; i < end; i += 1) {
+        const opt = optionRecords[i];
+        const key = opt.key;
       const row = makeOptionRow(tokens, {
-        label: display(opt),
+        label: display(opt.value),
         selected: selected.has(key),
         checkbox: s.multiple === true,
-        onToggle: () => {
-          if (s.multiple) {
-            if (selected.has(key)) selected.delete(key);
-            else selected.add(key);
-            emit();
-          } else {
-            // Single-select: clicking the active option clears it.
-            if (selected.has(key) && selected.size === 1) selected.clear();
-            else {
-              selected.clear();
-              selected.add(key);
-            }
-            emit();
-            closeMenu();
-          }
-        },
+        onToggle: () => choose(i),
       });
+        row.id = `${listId}-option-${i}`;
+        row.setAttribute('role', 'option');
+        row.setAttribute('aria-selected', String(selected.has(key)));
+        row.setAttribute('aria-setsize', String(optionRecords.length));
+        row.setAttribute('aria-posinset', String(i + 1));
+        row.style.height = `${rowHeight}px`;
+        row.style.boxSizing = 'border-box';
+        if (i === activeIndex) {
+          row.style.outline = `2px solid ${tokens.color.accent}`;
+          row.style.outlineOffset = '-2px';
+          trigger.setAttribute('aria-activedescendant', row.id);
+        }
       pop.appendChild(row);
     }
+      if (windowed && end < optionRecords.length) {
+        const spacer = document.createElement('div');
+        spacer.style.height = `${(optionRecords.length - end) * rowHeight}px`;
+        pop.appendChild(spacer);
+      }
+    };
+    pop.addEventListener('scroll', renderOptions);
+    pop.addEventListener('keydown', (e) => {
+      if (e.key === 'ArrowDown') {
+        e.preventDefault();
+        activate(activeIndex + 1);
+      } else if (e.key === 'ArrowUp') {
+        e.preventDefault();
+        activate(activeIndex - 1);
+      } else if (e.key === 'Home') {
+        e.preventDefault();
+        activate(0);
+      } else if (e.key === 'End') {
+        e.preventDefault();
+        activate(optionRecords.length - 1);
+      } else if (e.key === 'Enter' || e.key === ' ') {
+        e.preventDefault();
+        choose(activeIndex);
+      } else if (e.key.length === 1 && !e.ctrlKey && !e.metaKey && !e.altKey) {
+        typeTo(e.key);
+      }
+    });
     // Portal to the document body so the menu floats above any clipping
     // ancestor (e.g. the dashboard view cell's `overflow:hidden`).
     document.body.appendChild(pop);
     positionPopover(pop, trigger);
+    renderOptions();
+    trigger.setAttribute('aria-expanded', 'true');
     openMenus.set(surface, closeMenu);
     document.addEventListener('pointerdown', onOutside, true);
     document.addEventListener('keydown', onKey, true);
@@ -169,7 +279,24 @@ export function drawDropdown(
     window.addEventListener('resize', reposition);
   };
 
+  const onTriggerKey = (e: KeyboardEvent): void => {
+    if (e.key === 'ArrowDown' || e.key === 'ArrowUp' || e.key === 'Home' || e.key === 'End' || e.key === 'Enter' || e.key === ' ') {
+      e.preventDefault();
+      const wasOpen = !!pop;
+      if (!pop) openMenu();
+      const delta = e.key === 'ArrowDown' ? 1 : e.key === 'ArrowUp' ? -1 : 0;
+      if (pop && delta) pop.dispatchEvent(new KeyboardEvent('keydown', { key: e.key, bubbles: true }));
+      if (pop && (e.key === 'Home' || e.key === 'End')) pop.dispatchEvent(new KeyboardEvent('keydown', { key: e.key, bubbles: true }));
+      if (pop && wasOpen && (e.key === 'Enter' || e.key === ' ')) pop.dispatchEvent(new KeyboardEvent('keydown', { key: e.key, bubbles: true }));
+    } else if (e.key.length === 1 && !e.ctrlKey && !e.metaKey && !e.altKey) {
+      if (!pop) openMenu();
+      pop?.dispatchEvent(new KeyboardEvent('keydown', { key: e.key, bubbles: true }));
+    }
+  };
+
   trigger.addEventListener('click', openMenu);
+  trigger.addEventListener('keydown', onTriggerKey);
+  context?.signal?.addEventListener('abort', closeMenu, { once: true });
   refreshChrome();
   observeSlicer(surface, shell.host, () => [trigger], tokens, size, s.title);
 }

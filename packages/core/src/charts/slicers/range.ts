@@ -59,6 +59,7 @@ export function drawRange(
     low: Number.isNaN(low) ? min : low,
     high: Number.isNaN(high) ? max : high,
     format: fmt,
+    signal: context?.signal,
     onChange: (lo, hi) => emit(lo, hi),
   });
   shell.body.appendChild(slider.el);

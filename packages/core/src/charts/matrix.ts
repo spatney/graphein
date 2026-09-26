@@ -8,6 +8,7 @@ import {
   type BuildTableOptions,
   type HeaderCell,
   type ViewColumn,
+  densityMetrics,
 } from './tableView';
 import { pivot, type PivotFlatRow, type PivotHeaderNode } from '../pivot';
 import { resolveSketch } from '../spec/sketch';
@@ -17,6 +18,7 @@ import type { ThemeTokens } from '../theme';
 import type { Size } from '../types';
 
 const PATH_SEPARATOR = '\u0000';
+const BUFFER_ROWS = 8;
 
 export function drawMatrix(surface: Surface, spec: ChartSpec, tokens: ThemeTokens, size: Size): void {
   if (spec.type !== 'matrix') return;
@@ -70,45 +72,60 @@ function renderMatrix(surface: Surface, spec: MatrixSpec, tokens: ThemeTokens, s
   const sketch = resolveSketch(spec);
   const host = document.createElement('div');
   surface.overlay.appendChild(host);
-  const buildOpts: BuildTableOptions = {
-    container: host,
-    evidence: surface.evidence,
-    labels: surface.labels,
-    dataRepresentation: 'aggregate',
-    tokens,
-    rect,
-    columns: prepared.columns,
-    rowCount: prepared.rows.length,
-    getCell(rowIndex, colIndex) {
-      const row = prepared.rows[rowIndex];
-      if (colIndex === 0) return { value: rowLabel(row), raw: null };
-      const { leaf, valueIndex } = prepared.leafValueColumns[colIndex - 1];
-      const value = row.cellsByColumnKey.get(leaf.path.join(PATH_SEPARATOR))?.values[valueIndex] ?? null;
-      const display = displayMatrixValue(value, rowIndex, colIndex - 1, prepared.denominators, spec);
-      return { value: display, raw: display };
-    },
-    rowClass(rowIndex) {
-      const row = prepared.rows[rowIndex];
-      return row.isGrandTotal === true ? 'grandtotal' : row.isSubtotal === true ? 'subtotal' : 'normal';
-    },
-    cellIndent(rowIndex, colIndex) {
-      return colIndex === 0 ? prepared.rows[rowIndex].depth * 16 : 0;
-    },
-    rowHeaderSpan: 1,
-    stickyHeader: true,
-    striped: false,
-    conditionalDomains: prepared.bodyDomains,
-    headerRows: prepared.headerRows,
-    density: spec.density,
-    sketch,
+  let buildOpts: BuildTableOptions | null = null;
+  let drawSketch = (): void => {};
+  const rowHeight = densityMetrics(spec.density).rowHeight;
+  const renderWindow = (): void => {
+    surface.evidence?.reset(size, spec.data?.length ?? 0, spec.background ?? tokens.color.background);
+    surface.evidence?.begin('aggregate');
+    if (surface.labels) surface.labels.records.splice(0, surface.labels.records.length,
+      ...surface.labels.records.filter((l) => l.role === 'title' || l.role === 'subtitle'));
+    const scrollTop = host.scrollTop || 0;
+    const start = Math.max(0, Math.floor(scrollTop / rowHeight) - BUFFER_ROWS);
+    const visible = Math.ceil(Math.max(rect.height, host.clientHeight || rect.height) / rowHeight) + BUFFER_ROWS * 2;
+    const end = Math.min(prepared.rows.length, start + visible);
+    buildOpts = {
+      container: host,
+      evidence: surface.evidence,
+      labels: surface.labels,
+      dataRepresentation: 'aggregate',
+      tokens,
+      rect,
+      columns: prepared.columns,
+      rowCount: prepared.rows.length,
+      getCell(rowIndex, colIndex) {
+        const row = prepared.rows[rowIndex];
+        if (colIndex === 0) return { value: rowLabel(row), raw: null };
+        const { leaf, valueIndex } = prepared.leafValueColumns[colIndex - 1];
+        const value = row.cellsByColumnKey.get(leaf.path.join(PATH_SEPARATOR))?.values[valueIndex] ?? null;
+        const display = displayMatrixValue(value, rowIndex, colIndex - 1, prepared.denominators, spec);
+        return { value: display, raw: display };
+      },
+      rowClass(rowIndex) {
+        const row = prepared.rows[rowIndex];
+        return row.isGrandTotal === true ? 'grandtotal' : row.isSubtotal === true ? 'subtotal' : 'normal';
+      },
+      cellIndent(rowIndex, colIndex) {
+        return colIndex === 0 ? prepared.rows[rowIndex].depth * 16 : 0;
+      },
+      rowHeaderSpan: 1,
+      stickyHeader: true,
+      striped: false,
+      conditionalDomains: prepared.bodyDomains,
+      headerRows: prepared.headerRows,
+      density: spec.density,
+      visibleRange: { start, end, rowHeight },
+      sketch,
+    };
+    buildTable(buildOpts);
+    drawSketch();
   };
-  buildTable(buildOpts);
   surface.collectEvidence = () => {
     surface.evidence?.reset(size, spec.data?.length ?? 0, spec.background ?? tokens.color.background);
     surface.evidence?.begin('aggregate');
     if (surface.labels) surface.labels.records.splice(0, surface.labels.records.length,
       ...surface.labels.records.filter((l) => l.role === 'title' || l.role === 'subtitle'));
-    buildOpts.refreshEvidence?.();
+    buildOpts?.refreshEvidence?.();
   };
 
   if (sketch) {
@@ -116,14 +133,14 @@ function renderMatrix(surface: Surface, spec: MatrixSpec, tokens: ThemeTokens, s
     if (overlay.ctx) {
       surface.overlay.appendChild(overlay.canvas);
       const ctx = overlay.ctx;
-      const draw = (): void => {
+      drawSketch = (): void => {
         paintSketchGridOverlay(ctx, {
           sketch,
           tokens,
           rect,
           dpr: overlay.dpr,
           columns: prepared.columns,
-          widths: buildOpts.widths ?? [],
+          widths: buildOpts?.widths ?? [],
           rowCount: prepared.rows.length,
           headerRowCount: prepared.headerRows.length,
           hasFooter: false,
@@ -133,7 +150,6 @@ function renderMatrix(surface: Surface, spec: MatrixSpec, tokens: ThemeTokens, s
           scrollTop: host.scrollTop || 0,
         });
       };
-      draw();
       let frame = 0;
       host.addEventListener('scroll', () => {
         if (frame !== 0) return;
@@ -141,15 +157,31 @@ function renderMatrix(surface: Surface, spec: MatrixSpec, tokens: ThemeTokens, s
           typeof requestAnimationFrame === 'function'
             ? requestAnimationFrame(() => {
                 frame = 0;
-                draw();
+                renderWindow();
               })
             : window.setTimeout(() => {
                 frame = 0;
-                draw();
+                renderWindow();
               }, 16);
       });
+      renderWindow();
+      return;
     }
   }
+  let frame = 0;
+  host.addEventListener('scroll', () => {
+    if (frame !== 0) return;
+    frame = typeof requestAnimationFrame === 'function'
+      ? requestAnimationFrame(() => {
+          frame = 0;
+          renderWindow();
+        })
+      : window.setTimeout(() => {
+          frame = 0;
+          renderWindow();
+        }, 16);
+  });
+  renderWindow();
 }
 
 function prepareMatrix(spec: MatrixSpec): {

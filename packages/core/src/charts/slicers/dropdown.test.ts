@@ -145,4 +145,56 @@ describe('drawDropdown', () => {
     expect(document.body.querySelectorAll('[role="option"]')).toHaveLength(0);
     expect(trigger.textContent).toContain('All');
   });
+
+  it('removes an open portaled popover when the render signal aborts', () => {
+    const spec = { type: 'dropdown', field: 'region', data: rows } as const;
+    const s = surface();
+    const controller = new AbortController();
+    const context = { ...ctx(), signal: controller.signal };
+
+    drawDropdown(s, spec, tokens, size, context);
+    const trigger = s.overlay.querySelector('button')!;
+    trigger.dispatchEvent(new MouseEvent('click', { bubbles: true }));
+    expect(document.body.querySelectorAll('[role="option"]')).toHaveLength(3);
+    expect(trigger.getAttribute('aria-expanded')).toBe('true');
+
+    controller.abort('destroy');
+    expect(document.body.querySelectorAll('[role="option"]')).toHaveLength(0);
+    expect(trigger.getAttribute('aria-expanded')).toBe('false');
+    document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
+    expect(document.body.querySelectorAll('[role="option"]')).toHaveLength(0);
+  });
+
+  it('exposes combobox/listbox ARIA and keyboard selection', () => {
+    const spec = { type: 'dropdown', field: 'region', data: rows } as const;
+    const s = surface();
+    const context = ctx();
+    drawDropdown(s, spec, tokens, size, context);
+    const trigger = s.overlay.querySelector('button')!;
+
+    expect(trigger.getAttribute('role')).toBe('combobox');
+    expect(trigger.getAttribute('aria-haspopup')).toBe('listbox');
+    trigger.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowDown', bubbles: true }));
+    const listbox = document.body.querySelector('[role="listbox"]')!;
+    expect(listbox).not.toBeNull();
+    expect(trigger.getAttribute('aria-expanded')).toBe('true');
+    expect(trigger.getAttribute('aria-activedescendant')).toBeTruthy();
+
+    trigger.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }));
+    expect(context.store.get('region')).toEqual({ kind: 'set', field: 'region', values: ['East'] });
+    expect(document.body.querySelector('[role="listbox"]')).toBeNull();
+  });
+
+  it('windows high-cardinality menus while preserving option counts for assistive tech', () => {
+    const many = Array.from({ length: 500 }, (_, i) => ({ region: `Region ${i}` }));
+    const spec = { type: 'dropdown', field: 'region', data: many } as const;
+    const s = surface();
+    drawDropdown(s, spec, tokens, size, ctx(many));
+    const trigger = s.overlay.querySelector('button')!;
+    trigger.dispatchEvent(new MouseEvent('click', { bubbles: true }));
+
+    const options = [...document.body.querySelectorAll('[role="option"]')] as HTMLElement[];
+    expect(options.length).toBeLessThan(100);
+    expect(options[0].getAttribute('aria-setsize')).toBe('500');
+  });
 });
