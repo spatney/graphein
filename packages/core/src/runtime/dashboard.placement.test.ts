@@ -73,6 +73,17 @@ describe('shared dashboard placement', () => {
     expectDisjoint(placed, 4);
   });
 
+  it('moves a row-pinned card to the next free slot instead of escaping the grid', () => {
+    const placed = placeViews([
+      card('left', { x: 1, y: 1, w: 2, h: 1 }),
+      card('right', { x: 3, y: 1, w: 2, h: 1 }),
+      card('row-pinned', { y: 1, w: 2, h: 1 }),
+    ], 4, 'auto');
+    expect(placed[2]).toMatchObject({ x: 1, y: 2 });
+    expect(placed[2].placement?.code).toBe('dashboard-placement-adjusted');
+    expectDisjoint(placed, 4);
+  });
+
   it('preserves intentional coordinate overlaps while keeping automatic views away', () => {
     const placed = placeViews([
       card('first', { x: 1, y: 1, w: 2, h: 2 }),

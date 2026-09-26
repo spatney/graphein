@@ -252,4 +252,26 @@ describe('headless dashboard flat-label allocation', () => {
     expect(report.views?.find((view) => view.id === 'second')!.report.size).toEqual({ width: 384, height: 160 });
     expect(report.diagnostics.some((finding) => finding.code === 'empty-view')).toBe(false);
   });
+
+  it('matches browser dashboard structure by rendering top navigators before collapsed section headers', () => {
+    const spec: DashboardSpec = {
+      type: 'dashboard',
+      data: [{ region: 'West', month: 'Jan', sales: 1 }],
+      layout: { cols: 2, rowHeight: 100, gap: 8, padding: 0,
+        sections: [{ title: 'Collapsed group', views: ['chart'], collapsed: true }] },
+      views: [
+        { id: 'region', title: 'Region filter', spec: { type: 'dropdown', field: 'region' } },
+        { id: 'chart', title: 'Chart', spec: { type: 'bar', encoding: { x: { field: 'month' }, y: { field: 'sales' } } } },
+      ],
+    };
+    const probe = stressContext(640, 360);
+    const { result, ledgers } = captureLabels(() =>
+      renderDashboardToContext({ marks: probe.ctx, width: 640, height: 360 }, spec));
+    const labels = chromeLabels(ledgers);
+    expect(result.views?.map((view) => view.id)).toEqual(['region']);
+    expect(labels.find((label) => label.text === 'Collapsed group')).toBeDefined();
+    const nav = labels.find((label) => label.path === '/views/0/title')!;
+    const section = labels.find((label) => label.text === 'Collapsed group')!;
+    expect(nav.box.y).toBeLessThan(section.box.y);
+  });
 });

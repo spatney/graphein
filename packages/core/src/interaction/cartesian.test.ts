@@ -71,7 +71,11 @@ describe('cartesian interaction hit-testing', () => {
     expect(hover?.content.title).toBe('Feb');
     expect(hover?.content.rows.map((r) => r.label)).toEqual(['North', 'South']);
     expect(hover?.content.rows.some((r) => r.strong)).toBe(true);
-    expect(interaction!.pick?.(febX, model.y.pixel(18))).toEqual({ kind: 'point', fields: ['month'], tuples: [['Feb']] });
+    expect(interaction!.pick?.(febX, model.y.pixel(18))).toEqual({
+      kind: 'point',
+      fields: ['month', 'region'],
+      tuples: [['Feb', 'North']],
+    });
 
     const { ctx, calls, methodCalls } = fakeContext();
     hover?.draw?.(ctx);

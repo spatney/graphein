@@ -62,7 +62,7 @@ interface SeriesLookup {
   label: string;
   color: string;
   /** xKey → raw y value. */
-  byX: Map<string, number>;
+  byX: Map<string, { y: number; seriesValue: unknown }>;
 }
 
 function indexInteraction(model: CartesianModel): InteractionModel | null {
@@ -81,12 +81,12 @@ function indexInteraction(model: CartesianModel): InteractionModel | null {
   const lookups: SeriesLookup[] = [];
 
   for (const s of series) {
-    const byX = new Map<string, number>();
+    const byX = new Map<string, { y: number; seriesValue: unknown }>();
     for (const row of s.rows) {
       const xv = readX(row);
       const k = toKey(xv);
       const yv = toNumber(readY(row));
-      if (!Number.isNaN(yv)) byX.set(k, yv);
+      if (!Number.isNaN(yv)) byX.set(k, { y: yv, seriesValue: s.value });
       if (!stopByKey.has(k)) {
         const px = x.pixel(xv);
         if (px != null) stopByKey.set(k, { key: k, value: xv, px });
@@ -125,7 +125,7 @@ function indexInteraction(model: CartesianModel): InteractionModel | null {
     for (const lk of lookups) {
       const raw = lk.byX.get(best.key);
       if (raw == null) continue;
-      const dotY = y.pixel(raw);
+      const dotY = y.pixel(raw.y);
       if (showDots) {
         const dy = Math.abs(dotY - py);
         if (dy < nearestDy) {
@@ -137,7 +137,7 @@ function indexInteraction(model: CartesianModel): InteractionModel | null {
       rows.push({
         swatch: lk.color,
         label: multi ? lk.label : (model.spec.encoding.y.title ?? yField),
-        value: formatValue(raw, yFormat),
+        value: formatValue(raw.y, yFormat),
       });
     }
 
@@ -193,6 +193,23 @@ function indexInteraction(model: CartesianModel): InteractionModel | null {
   const pick = (px: number, py: number): SelectionValue | null => {
     if (!inside(plot, px, py, 6)) return null;
     const best = nearestStop(horizontal ? py : px);
+    if (model.seriesField) {
+      let nearest: { seriesValue: unknown } | undefined;
+      let bestDist = Infinity;
+      const valuePx = horizontal ? px : py;
+      for (const lk of lookups) {
+        const raw = lk.byX.get(best.key);
+        if (!raw) continue;
+        const d = Math.abs(y.pixel(raw.y) - valuePx);
+        if (d < bestDist) {
+          bestDist = d;
+          nearest = raw;
+        }
+      }
+      if (nearest) {
+        return { kind: 'point', fields: [xField, model.seriesField], tuples: [[best.value, nearest.seriesValue]] };
+      }
+    }
     return { kind: 'point', fields: [xField], tuples: [[best.value]] };
   };
 

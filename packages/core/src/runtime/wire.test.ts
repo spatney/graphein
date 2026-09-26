@@ -28,15 +28,32 @@ describe('specFields', () => {
   it('collects every encoded field of a chart', () => {
     expect([...specFields(scatterByCategory)].sort()).toEqual(['category', 'price', 'sales']);
   });
+  it('collects value refs, facets, table columns, and matrix fields', () => {
+    expect([...specFields({
+      type: 'kpi',
+      data: [],
+      value: { field: 'sales' },
+      delta: { field: 'prior' },
+      sparkline: { field: 'month' },
+    })].sort()).toEqual(['month', 'prior', 'sales']);
+    expect([...specFields({ type: 'table', data: [], columns: [{ field: 'region' }, { field: 'sales' }] })].sort())
+      .toEqual(['region', 'sales']);
+    expect([...specFields({ type: 'matrix', data: [], rows: ['region'], columns: ['month'], values: [{ field: 'sales', op: 'sum' }] })].sort())
+      .toEqual(['month', 'region', 'sales']);
+    expect([...specFields({ ...barByRegion, facet: { field: 'channel' } })].sort()).toEqual(['channel', 'region', 'sales']);
+  });
   it('returns a slicer field', () => {
     expect([...specFields(regionSlicer)]).toEqual(['region']);
   });
 });
 
 describe('keyFields', () => {
-  it('uses x for bar/line/area/box', () => {
+  it('uses x and split fields for bar/line/area/box', () => {
     expect(keyFields(barByRegion)).toEqual(['region']);
-    expect(keyFields(lineByRegion)).toEqual(['region']);
+    expect(keyFields({
+      ...lineByRegion,
+      encoding: { x: { field: 'month' }, y: { field: 'sales' }, series: { field: 'region' } },
+    })).toEqual(['month', 'region']);
   });
   it('prefers a scatter series/color field over x+y', () => {
     expect(keyFields(scatterByCategory)).toEqual(['category']);
@@ -72,10 +89,25 @@ describe('wireViews — auto', () => {
     // Slicer is untouched as a target.
     expect(slicer.filter).toBeUndefined();
     expect(slicer.highlight).toBeUndefined();
-    // Every non-slicer view gets the slicer's filter (page-level filtering),
-    // even the scatter that doesn't encode "region".
+    // Separate datasets only react when the target references the selected field.
     expect(bar.filter).toContainEqual({ param: 'region' });
-    expect(scatter.filter).toContainEqual({ param: 'region' });
+    expect(scatter.filter).toBeUndefined();
+  });
+
+  it('auto-filters all non-slicer peers that inherit the same dashboard dataset', () => {
+    const sharedBar = { type: 'bar', encoding: { x: { field: 'region' }, y: { field: 'sales' } } } as ChartSpec;
+    const sharedScatter = { type: 'scatter', encoding: { x: { field: 'price' }, y: { field: 'sales' }, series: { field: 'category' } } } as ChartSpec;
+    const wired = wireViews(views({ type: 'dropdown', field: 'region' } as ChartSpec, sharedBar, sharedScatter), 'auto');
+    expect(wired[1].spec.filter).toContainEqual({ param: 'region' });
+    expect(wired[2].spec.filter).toContainEqual({ param: 'region' });
+  });
+
+  it('does not auto-filter a separate dataset that merely has the selected field unused', () => {
+    const wired = wireViews([
+      { id: 'source', spec: { type: 'dropdown', data: [{ region: 'West' }], field: 'region' } },
+      { id: 'target', spec: { type: 'kpi', data: [{ region: 'West', sales: 1 }], value: { field: 'sales' } } },
+    ], 'auto');
+    expect(wired[1].spec.filter).toBeUndefined();
   });
 
   it('injects a publish param, self-highlights, and cross-filters every other view', () => {
@@ -87,22 +119,23 @@ describe('wireViews — auto', () => {
     // Source emphasizes itself (dims unpicked marks) — never filters itself.
     expect(bar.highlight).toEqual([{ param: '__sel__v0' }]);
     expect(bar.filter ?? []).not.toContainEqual({ param: '__sel__v0' });
-    // Every other view subsets rows by the bar's param (whole-page cross-filter).
+    // Separate datasets only react when they use the source identity fields.
     expect(line.filter).toContainEqual({ param: '__sel__v0' });
-    expect(scatter.filter).toContainEqual({ param: '__sel__v0' });
+    expect(scatter.filter ?? []).not.toContainEqual({ param: '__sel__v0' });
     // Each chart self-highlights and filters peers, regardless of shared fields.
     expect(line.highlight).toEqual([{ param: '__sel__v1' }]);
     expect(scatter.highlight).toEqual([{ param: '__sel__v2' }]);
     expect(bar.filter).toContainEqual({ param: '__sel__v1' });
-    expect(bar.filter).toContainEqual({ param: '__sel__v2' });
+    expect(bar.filter ?? []).not.toContainEqual({ param: '__sel__v2' });
   });
 
   it('treats interactive legends as visible-series filter sources', () => {
     const legendSource: ChartSpec = {
-      ...scatterByCategory,
+      type: 'scatter',
+      encoding: { x: { field: 'price' }, y: { field: 'sales' }, series: { field: 'category' } },
       legend: { interactive: true, param: 'visibleCategory' },
     };
-    const wired = wireViews(views(legendSource, barByRegion), 'auto');
+    const wired = wireViews(views(legendSource, { type: 'bar', encoding: { x: { field: 'region' }, y: { field: 'sales' } } } as ChartSpec), 'auto');
     const [scatter, bar] = wired.map((v) => v.spec);
     expect(scatter.filter ?? []).not.toContainEqual({ param: 'visibleCategory' });
     expect(bar.filter).toContainEqual({ param: 'visibleCategory' });
