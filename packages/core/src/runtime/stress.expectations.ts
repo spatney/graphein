@@ -10,5 +10,13 @@ export function consumeExpectedDiagnostic(allowances: StressDiagnosticExpectatio
     Object.entries(item.details ?? {}).every(([key, value]) => diagnostic.details?.[key] === value));
   if (!allowance) return false;
   allowance.max -= 1;
+  (allowance as StressDiagnosticExpectation & { observed?: number }).observed =
+    ((allowance as StressDiagnosticExpectation & { observed?: number }).observed ?? 0) + 1;
   return true;
+}
+
+export function missingRequiredDiagnostics(allowances: StressDiagnosticExpectation[]): string[] {
+  return allowances
+    .filter((item) => item.required && ((item as StressDiagnosticExpectation & { observed?: number }).observed ?? 0) === 0)
+    .map((item) => `${item.viewId ? `${item.viewId} ` : item.scope ? `${item.scope} ` : ''}${item.code}${item.details ? ` ${JSON.stringify(item.details)}` : ''}: ${item.reason}`);
 }

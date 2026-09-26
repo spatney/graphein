@@ -71,6 +71,8 @@ export interface WaterfallModel {
   format?: string;
   cornerRadius: number;
   showLabels: boolean;
+  /** Band-domain slot keys in draw order, including repeated stage labels. */
+  slotKeys: string[];
   /** Synthetic cartesian model that drives the axis chrome. */
   base: CartesianModel;
   sketch: ResolvedSketch | null;
@@ -222,7 +224,7 @@ export function buildWaterfallModel(
   const fmt = spec.encoding.value.format ?? spec.axes?.y?.format;
   const yLabels = yTickValues.map((v) => (fmt ? formatValue(v, fmt) : formatNumber(v, ',')));
   const categories = data.map((row) => labelFor(readStage(row)));
-  const categoryKeys = data.map((_row, index) => String(index));
+  const categoryKeys = data.map((row, index) => `${index}:${toKey(readStage(row))}`);
   if (spec.showTotal && complete && data.length > 0) {
     categories.push(spec.totalLabel ?? 'Total');
     categoryKeys.push('__total__');
@@ -258,7 +260,7 @@ export function buildWaterfallModel(
 
   // --- Place bar rects ---
   for (const bar of bars) {
-    const left = band.map(bar.sourceIndex === undefined ? '__total__' : String(bar.sourceIndex));
+    const left = band.map(bar.key);
     if (left == null) continue;
     const topPx = yPixel(Math.max(bar.base, bar.top));
     const botPx = yPixel(Math.min(bar.base, bar.top));
@@ -309,8 +311,11 @@ export function buildWaterfallModel(
     band,
     bandwidth: band.bandwidth,
     pixel: (value) => {
+      const slot = toKey(value);
+      const direct = band.map(slot);
+      if (direct != null) return direct + band.bandwidth / 2;
       const index = data.findIndex((row) => toKey(readStage(row)) === toKey(value));
-      const p = index < 0 ? undefined : band.map(String(index));
+      const p = index < 0 ? undefined : band.map(categoryKeys[index]);
       return p == null ? undefined : p + band.bandwidth / 2;
     },
   };
@@ -360,6 +365,7 @@ export function buildWaterfallModel(
     format: fmt,
     cornerRadius: Math.max(0, spec.cornerRadius ?? Math.min(2, tokens.radius.sm)),
     showLabels: spec.labels !== false,
+    slotKeys: categoryKeys,
     base,
     sketch,
   };

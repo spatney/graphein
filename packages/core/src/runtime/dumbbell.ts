@@ -9,12 +9,13 @@
 
 import type { ThemeTokens } from '../theme';
 import type { DumbbellSpec } from '../spec/types';
-import { accessor, toKey, toNumber, uniqueStrings, extent } from '../util/data';
+import { accessor, toKey, toNumber, extent } from '../util/data';
 import { ticks as numericTicks } from '../ticks';
 import { formatNumber, formatValue } from '../format';
 import { ordinalColorScale, rgbaToCss } from '../color';
 import { resolveSketch, type ResolvedSketch } from '../spec/sketch';
 import type { BuildOptions } from '../runtime/cartesian';
+import { categoryRecords, resolvePalette } from './categories';
 
 export interface DumbbellGroup {
   key: string;
@@ -102,9 +103,9 @@ export function buildDumbbellModel(
   const readCategory = accessor(spec.encoding.category.field);
   const readValue = accessor(spec.encoding.value.field);
   const readGroup = accessor(spec.encoding.group.field);
-  const colorScale = ordinalColorScale({ palette: tokens.color.palette });
+  const colorScale = ordinalColorScale({ palette: resolvePalette(spec.palette, tokens) });
 
-  const groupLabels = uniqueStrings(data, spec.encoding.group.field);
+  const groupCategories = categoryRecords(data, spec.encoding.group.field);
   const groupOrder: string[] = [];
   const groupRaw = new Map<string, unknown>();
   for (const row of data) {
@@ -116,9 +117,9 @@ export function buildDumbbellModel(
     }
   }
 
-  const groups: DumbbellGroup[] = groupOrder.map((key, index) => ({
+  const groups: DumbbellGroup[] = groupOrder.map((key) => ({
     key,
-    label: labelFor(groupRaw.get(key) ?? groupLabels[index]),
+    label: groupCategories.find((category) => category.key === key)?.label ?? labelFor(groupRaw.get(key)),
     color: rgbaToCss(colorScale.map(key)),
     rawValue: groupRaw.get(key),
   }));

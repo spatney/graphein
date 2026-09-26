@@ -15,7 +15,7 @@ import { renderToContext } from './headless';
 import { stressCases, stressCoverageManifest, STRESS_MUTATORS, STRESS_VARIANTS, type StressCase } from './stress.fixtures';
 import { STRESS_MUTATION_IDS, STRESS_TYPE_COVERAGE, STRESS_VARIANT_IDS, typeCoverage } from './stress.coverage';
 import { freezeStressData, stressContext } from './stress.context';
-import { consumeExpectedDiagnostic } from './stress.expectations';
+import { consumeExpectedDiagnostic, missingRequiredDiagnostics } from './stress.expectations';
 import { STRESS_BUDGET } from './stress.budget';
 import { validateSpec } from '../spec/validate';
 import { listChartTypes, starterSpec } from '../spec/templates';
@@ -61,6 +61,14 @@ const KNOWN_GAPS: Record<string, number> = STRESS_BUDGET;
 function unexpectedDiagnostics(o: Outcome) {
   const allowed = o.c.expected.diagnostics.map((d) => ({ ...d }));
   return (o.report?.diagnostics ?? []).filter((d) => d.severity !== 'info' && !consumeExpectedDiagnostic(allowed, d));
+}
+
+function missingRequired(o: Outcome): string[] {
+  const allowed = o.c.expected.diagnostics.map((d) => ({ ...d }));
+  for (const d of o.report?.diagnostics ?? []) {
+    if (d.severity !== 'info') consumeExpectedDiagnostic(allowed, d);
+  }
+  return missingRequiredDiagnostics(allowed).map((message) => `${label(o.c)}: ${message}`);
 }
 
 function tally(): Map<string, number> {
@@ -246,6 +254,11 @@ describe('stress matrix', () => {
       }
     }
     expect(regressions, regressions.join('\n')).toEqual([]);
+  });
+
+  it('retains required stress disclosures', () => {
+    const missing = OUTCOMES.flatMap(missingRequired);
+    expect(missing, missing.slice(0, 40).join('\n')).toEqual([]);
   });
 
   it('keeps the budget tight — no stale allowances', () => {

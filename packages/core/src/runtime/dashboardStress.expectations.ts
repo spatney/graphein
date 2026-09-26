@@ -46,7 +46,7 @@ export function dashboardExpectedLimits(id: string, sizeId: string, viewCount: n
   const invisibleViews = ids(limits?.invisible);
   const diagnostics: StressDiagnosticExpectation[] = [
     ...clippedViews.map((viewId) => ({
-      code: 'view-clipped', viewId, max: 1,
+      code: 'view-clipped', viewId, max: 1, required: true,
       reason: 'This exact fixed-height snapshot cannot show the declared scrollable page; a view-specific static-viewport warning is required.',
     })),
     ...clippedViews.map((viewId) => ({

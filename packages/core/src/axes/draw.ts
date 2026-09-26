@@ -126,6 +126,21 @@ function yGridEnabled(model: CartesianModel): boolean {
   return model.spec.axes?.y?.grid !== false;
 }
 
+function axisSegment(pen: RoughPen, model: CartesianModel, sx0: number, sy0: number, sx1: number, sy1: number, stroke: string): void {
+  pen.polyline(
+    [
+      { x: sx0, y: sy0 },
+      { x: sx1, y: sy1 },
+    ],
+    {
+      stroke,
+      strokeWidth: 1,
+      roughness: model.sketch!.roughness * 0.5,
+      bowing: model.sketch!.bowing * 0.55,
+    },
+  );
+}
+
 /** Draw gridlines + axis baselines + tick marks on the marks canvas (behind marks). */
 export function drawAxesUnderlay(surface: Surface, model: CartesianModel): void {
   if (model.orientation === 'horizontal') {
@@ -149,20 +164,8 @@ export function drawAxesUnderlay(surface: Surface, model: CartesianModel): void 
   // When sketching, gridlines/ticks are drawn as gently wavy hand-drawn segments
   // (reduced roughness keeps them subtle behind the bolder data marks).
   const pen = model.sketch ? new RoughPen(ctx, model.sketch) : null;
-  const seg = (sx0: number, sy0: number, sx1: number, sy1: number, stroke: string): void => {
-    pen!.polyline(
-      [
-        { x: sx0, y: sy0 },
-        { x: sx1, y: sy1 },
-      ],
-      {
-        stroke,
-        strokeWidth: 1,
-        roughness: model.sketch!.roughness * 0.5,
-        bowing: model.sketch!.bowing * 0.55,
-      },
-    );
-  };
+  const seg = (sx0: number, sy0: number, sx1: number, sy1: number, stroke: string): void =>
+    axisSegment(pen!, model, sx0, sy0, sx1, sy1, stroke);
 
   // Horizontal y gridlines.
   if (yGridEnabled(model)) {
@@ -245,20 +248,8 @@ function drawHorizontalAxesUnderlay(surface: Surface, model: CartesianModel): vo
   ctx.lineWidth = 1;
 
   const pen = model.sketch ? new RoughPen(ctx, model.sketch) : null;
-  const seg = (sx0: number, sy0: number, sx1: number, sy1: number, stroke: string): void => {
-    pen!.polyline(
-      [
-        { x: sx0, y: sy0 },
-        { x: sx1, y: sy1 },
-      ],
-      {
-        stroke,
-        strokeWidth: 1,
-        roughness: model.sketch!.roughness * 0.5,
-        bowing: model.sketch!.bowing * 0.55,
-      },
-    );
-  };
+  const seg = (sx0: number, sy0: number, sx1: number, sy1: number, stroke: string): void =>
+    axisSegment(pen!, model, sx0, sy0, sx1, sy1, stroke);
 
   // Vertical value gridlines (the value axis runs horizontally).
   if (yGridEnabled(model)) {
