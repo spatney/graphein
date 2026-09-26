@@ -12,30 +12,31 @@ render('#app', line);
 renderDashboard('#app', dashboard);
 ```
 
-| File | Type |
-| --- | --- |
-| [line.json](./line.json) | line |
-| [area-stacked.json](./area-stacked.json) | area (stacked) |
-| [bar-grouped.json](./bar-grouped.json) | bar (grouped) |
-| [transform-aggregate.json](./transform-aggregate.json) | bar + in-spec `transform` (filter + aggregate) |
-| [scatter.json](./scatter.json) | scatter (bubble) |
-| [pie-donut.json](./pie-donut.json) | pie (donut) |
-| [donut-callouts.json](./donut-callouts.json) | pie (donut) + outside callout labels |
-| [funnel.json](./funnel.json) | funnel (conversion) |
-| [heatmap.json](./heatmap.json) | heatmap |
-| [kpi.json](./kpi.json) | kpi (scorecard: sparkline + markers + comparisons) |
-| [kpi-card.json](./kpi-card.json) | kpi (single number — degrades to a card, `aggregate:'last'`) |
-| [table.json](./table.json) | table |
-| [rich-table.json](./rich-table.json) | table + conditional formatting + totals |
-| [matrix.json](./matrix.json) | matrix |
-| [pivot-matrix.json](./pivot-matrix.json) | matrix (pivot) + show-as % + heatmap |
-| [box.json](./box.json) | box (distribution) |
-| [sankey.json](./sankey.json) | sankey (flow) |
-| [choropleth.json](./choropleth.json) | choropleth (map) |
-| [bar-sketch.json](./bar-sketch.json) | bar + hand-drawn `sketch` mode |
-| [slicer-dropdown.json](./slicer-dropdown.json) | dropdown slicer |
-| [dashboard.json](./dashboard.json) | dashboard (auto cross-filter + highlight) |
-| [dashboard-sections.json](./dashboard-sections.json) | dashboard (sections + cards + responsive) |
+| File | Type | Expected diagnostics |
+| --- | --- | --- |
+| [line.json](./line.json) | line | — |
+| [area-stacked.json](./area-stacked.json) | area (stacked) | — |
+| [bar-grouped.json](./bar-grouped.json) | bar (grouped) | — |
+| [combo-dual-axis.json](./combo-dual-axis.json) | combo (dual axis) | `combo-dual-axis` info: the example intentionally demonstrates a secondary axis. |
+| [transform-aggregate.json](./transform-aggregate.json) | bar + in-spec `transform` (filter + aggregate) | — |
+| [scatter.json](./scatter.json) | scatter (bubble) | — |
+| [pie-donut.json](./pie-donut.json) | pie (donut) | — |
+| [donut-callouts.json](./donut-callouts.json) | pie (donut) + outside callout labels | `pie-too-many-slices` warning: the example intentionally shows many small callouts. |
+| [funnel.json](./funnel.json) | funnel (conversion) | — |
+| [heatmap.json](./heatmap.json) | heatmap | — |
+| [kpi.json](./kpi.json) | kpi (scorecard: sparkline + markers + comparisons) | — |
+| [kpi-card.json](./kpi-card.json) | kpi (single number — degrades to a card, `aggregate:'last'`) | — |
+| [table.json](./table.json) | table | — |
+| [rich-table.json](./rich-table.json) | table + conditional formatting + totals | — |
+| [matrix.json](./matrix.json) | matrix | — |
+| [pivot-matrix.json](./pivot-matrix.json) | matrix (pivot) + show-as % + heatmap | — |
+| [box.json](./box.json) | box (distribution) | — |
+| [sankey.json](./sankey.json) | sankey (flow) | — |
+| [choropleth.json](./choropleth.json) | choropleth (map) | — |
+| [bar-sketch.json](./bar-sketch.json) | bar + hand-drawn `sketch` mode | — |
+| [slicer-dropdown.json](./slicer-dropdown.json) | dropdown slicer | — |
+| [dashboard.json](./dashboard.json) | dashboard (auto cross-filter + highlight) | — |
+| [dashboard-sections.json](./dashboard-sections.json) | dashboard (sections + cards + responsive) | — |
 
 All examples are validated against [`../chart-spec.schema.json`](../chart-spec.schema.json),
 which is generated from the TypeScript spec types via `npm run gen:schema`.

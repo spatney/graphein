@@ -84,7 +84,7 @@ For MCP clients:
 }
 ```
 
-`graphein-mcp` exposes four tools: `render_chart`, `validate_chart`, `repair_chart`, and `summarize_chart`. It also serves the agent guide, JSON Schema, and spec reference as MCP resources.
+`graphein-mcp` exposes seven tools: `render_chart`, `critique_chart`, `validate_chart`, `recommend_chart`, `repair_chart`, `list_chart_types`, and `summarize_chart`. It also serves the agent guide, JSON Schema, and spec reference as MCP resources.
 
 ## Quick start
 
