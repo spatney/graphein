@@ -1,5 +1,88 @@
 # Upgrading
 
+## Behavior changes in this release
+
+These changes fix bugs or make semantics consistent across the library. Most specs
+render the same; check the items below if your charts or integrations depend on them.
+
+### Validation and repair
+- Every present encoding channel, `FieldDef`, scale and `ValueRef` is shape-checked.
+  Wrong types are errors (they used to crash at render time); unknown properties inside
+  these objects are warnings with did-you-mean suggestions.
+- `calculate` expressions are limited to 10,000 characters and nesting depth 100;
+  unknown functions and wrong arity are validation errors.
+- `ValueRef.aggregate` (kpi/gauge/bullet) is validated, with an enum fix for `repairSpec`.
+- A transform `filter` leaf may contain only one comparison operator (use `range` or `and`).
+- Bin parameters must be sane: integer `maxbins` ≥ 1, finite `step` > 0, finite increasing
+  `extent`.
+- `validateSpec` / `validateDashboard` never throw, whatever the input.
+- `applyPatch` rejects `__proto__` / `constructor` / `prototype` path segments, follows
+  RFC 6901/6902 index rules, and skips (never throws on) unresolvable operations.
+
+### Data typing and time
+- One type classifier is used everywhere (render, validate, lint, repair, profile,
+  recommend, insights). It is numbers-first (`"2019"` is quantitative), needs ≥ 80 % of
+  sampled non-empty values to call a column quantitative or temporal, validates calendar
+  dates strictly (`"2024-02-30"` is not a date) and supports dot-path fields.
+- Date strings without an offset are local time; `'YYYY'` parses as local Jan 1.
+- Date-only range bounds (filters, range selections, the dateRange slicer) cover whole
+  periods: `max: '2024-01-31'` includes all of Jan 31.
+- Selections match temporally: a `Date` and an ISO string for the same instant are equal.
+- `countDistinct` ignores missing values and returns `null` when none remain.
+- Multi-decade time axes use multi-year ticks; `%j` is DST-safe.
+
+### Rendering
+- `Date` values on categorical x axes render (with compact date labels).
+- Log axes inside a single decade get ticks; SI formatting promotes the prefix after
+  rounding (`999950` → `1M`, not `1000k`).
+- `parseColor` returns `null` for invalid colors; `contrastRatio(fg, bg, backdrop?)`
+  alpha-composites translucent colors, so the argument order matters for them.
+- Stacked areas with mixed signs stack positives up from zero and negatives down, like
+  bars. `bullet` with `value: 0` and no max renders on a [0, 1] scale.
+- combo honors explicit per-axis `scale` settings and covers every layer in tooltips and
+  picks; slope and dumbbell honor `palette`; choropleth, sankey and histogram publish
+  selections; heatmap and calendar picks publish raw row values.
+- sankey reports feedback links it cannot draw; treemap draws missing quantitative color
+  values with a neutral "no data" fill.
+- Bar summaries and alt text describe the drawn rows instead of silently summing
+  duplicate categories.
+- Oversized canvases lower their effective DPR to stay within safe backing-store limits
+  and report it (`backing-store-clamped`, `evidence.backingStore`).
+- Every chart type has a specific accessible label; slicers get no hidden data table.
+
+### Interaction, runtime and dashboards
+- Hit-testing is correct in CSS-scaled or zoomed containers.
+- `SelectionStore` isolates listener errors, freezes stored values and gains an optional
+  `batch(fn)`; `clear()` emits once per changed param inside a batch.
+- After `destroy()`, instance methods are no-ops and `report()` returns the last report.
+  `update()` always re-runs transforms, device-pixel-ratio changes redraw, and
+  selection-driven redraws are coalesced per microtask unless `synchronous: true`.
+- The `data-graphein-spec` inspector attribute never contains row data (nested dashboard
+  view data is stripped too).
+- Custom renderers receive `RenderContext.signal`; slicer popovers, timers and drag
+  listeners no longer outlive redraws or `destroy()`.
+- Slicers: the dropdown follows the WAI-ARIA select-only combobox pattern; the range
+  slider supports Home/End/PageUp/PageDown; the dateRange slicer steps by calendar day;
+  long option lists are windowed; search/list filtering ignores case and diacritics.
+- Tables: interactive sort persists across redraws while the spec's own `sort` is
+  unchanged and follows columns by key; totals are cached; conditional formatting matches
+  between DOM and headless output. Matrix rows are windowed (`evidence.data.deferredRows`).
+- Dashboards: headless output uses the browser's layout plan; `interactions: 'auto'`
+  only links views that use the field or share the dataset; multi-series picks publish
+  `[x, series]` tuples; row-pinned placements stay in the grid
+  (`dashboard-placement-adjusted`).
+
+### Packages and tooling
+- `graphein` now ships per-module ES modules, so importing one function no longer pulls
+  in the whole library (for example `formatNumber` costs ~2 KB instead of ~300 KB).
+- `@graphein/react`: changing only `store` no longer drops the next spec update;
+  `useSelection` uses `useSyncExternalStore`; `<Chart>` / `<Dashboard>` forward div props
+  and refs.
+- `@graphein/node` validates render sizes (width/height 1–8192 CSS px, dpr 0.25–4, at most
+  67,108,864 raster pixels) and throws `RangeError`; `graphein-mcp` returns these as tool
+  errors, keeps leading-zero CSV identifiers as strings, and only serves bundled resources.
+- All packages report their real `VERSION`.
+
 ## Public API curation and `graphein/internal`
 
 The root `graphein` entry point is now curated for chart authoring,
