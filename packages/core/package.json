@@ -61,6 +61,7 @@
     "test:watch": "vitest",
     "test:coverage": "vitest run --coverage",
     "stress:budget": "node scripts/stress-budget.mjs",
+    "size": "node scripts/size-budget.mjs",
     "typecheck": "tsc --noEmit",
     "prepack": "npm run sync:version && node scripts/build.mjs"
   }
