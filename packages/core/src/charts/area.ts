@@ -42,6 +42,12 @@ interface BandPoints {
   usableRows: number;
 }
 
+interface AreaGeometry {
+  strokeWidth: number;
+  markerR: number;
+  markerSW: number;
+}
+
 /** Build per-series area bands, stacking cumulatively in value-space when asked. */
 function buildBands(model: CartesianModel, stacked: boolean): BandPoints[] {
   const readX = accessor(model.x.field);
@@ -188,25 +194,22 @@ function drawAreaSketch(
   ctx.globalAlpha = 1;
 }
 
-export function drawArea(surface: Surface, model: CartesianModel): void {
-  surface.evidence?.begin('rows');
-  const ctx = surface.marks.ctx;
-  const spec = model.spec as AreaSpec;
-  const { plot, tokens } = model;
-  const curve = resolveCurve(spec.curve);
-  const areaGen = area({ curve });
-  const lineGen = line({ curve });
-  const stacked = model.stacked;
+function areaGeometry(model: CartesianModel, bands: BandPoints[]): AreaGeometry {
+  const markerR = markerRadius(model.plot, maxBandLength(bands));
+  return {
+    strokeWidth: lineStrokeWidth(model.plot, Math.max(1.5, model.tokens.stroke.base)),
+    markerR,
+    markerSW: markerStroke(markerR),
+  };
+}
 
-  // Painter's order: for stacked charts the topmost band must paint last so its
-  // edge sits above neighbours; bottom-up matches the resolved series order.
-  const bands = buildBands(model, stacked);
-
-  // Adaptive: top-edge weight grows with plot size; markers scale with size and
-  // density so overlapping areas read cleanly at any extent.
-  const strokeWidth = lineStrokeWidth(plot, Math.max(1.5, tokens.stroke.base));
-  const markerR = markerRadius(plot, maxBandLength(bands));
-  const markerSW = markerStroke(markerR);
+function recordAreaEvidence(
+  surface: Surface,
+  model: CartesianModel,
+  bands: BandPoints[],
+  stacked: boolean,
+  geometry: AreaGeometry,
+): void {
   let represented = 0;
   let reduced = 0;
   for (const b of bands) {
@@ -215,8 +218,8 @@ export function drawArea(surface: Surface, model: CartesianModel): void {
       b.points,
       b.series.color,
       (stacked ? 1 : 0.95) * b.alpha,
-      plot,
-      strokeWidth,
+      model.plot,
+      geometry.strokeWidth,
       true,
       undefined,
       b.alpha < 1,
@@ -226,13 +229,13 @@ export function drawArea(surface: Surface, model: CartesianModel): void {
     for (const point of b.markers) {
       surface.evidence?.mark(
         'point',
-        point.x - markerR,
-        point.y1 - markerR,
-        markerR * 2,
-        markerR * 2,
+        point.x - geometry.markerR,
+        point.y1 - geometry.markerR,
+        geometry.markerR * 2,
+        geometry.markerR * 2,
         b.series.color,
         b.alpha,
-        plot,
+        model.plot,
         1,
         undefined,
         b.alpha < 1,
@@ -242,38 +245,36 @@ export function drawArea(surface: Surface, model: CartesianModel): void {
       for (const p of b.matchPoints) {
         surface.evidence?.mark(
           'point',
-          p.x - markerR,
-          p.y - markerR,
-          markerR * 2,
-          markerR * 2,
+          p.x - geometry.markerR,
+          p.y - geometry.markerR,
+          geometry.markerR * 2,
+          geometry.markerR * 2,
           b.series.color,
           1,
-          plot,
+          model.plot,
         );
       }
   }
   surface.evidence?.data(represented, 'rows', reduced);
+}
 
-  ctx.save();
+function clipPlot(ctx: CanvasRenderingContext2D, model: CartesianModel): void {
+  const { plot } = model;
   ctx.beginPath();
   ctx.rect(plot.x, plot.y, plot.width, plot.height);
   ctx.clip();
+}
 
-  if (model.sketch) {
-    drawAreaSketch(
-      ctx,
-      model,
-      bands,
-      new RoughPen(ctx, model.sketch),
-      stacked,
-      strokeWidth,
-      markerR,
-      markerSW,
-    );
-    ctx.restore();
-    return;
-  }
-
+function drawAreaNormal(
+  ctx: CanvasRenderingContext2D,
+  model: CartesianModel,
+  bands: BandPoints[],
+  stacked: boolean,
+  geometry: AreaGeometry,
+  areaGen: ReturnType<typeof area>,
+  lineGen: ReturnType<typeof line>,
+): void {
+  const { plot, tokens } = model;
   // Gradient fills: overlapping bands fade to near-transparent at the baseline;
   // stacked bands stay mostly opaque with a subtle vertical sheen for depth.
   for (const { series, points, alpha } of bands) {
@@ -300,7 +301,7 @@ export function drawArea(surface: Surface, model: CartesianModel): void {
   // Top edge strokes for crisp band separation.
   ctx.lineJoin = 'round';
   ctx.lineCap = 'round';
-  ctx.lineWidth = strokeWidth;
+  ctx.lineWidth = geometry.strokeWidth;
   for (const { series, points, alpha } of bands) {
     ctx.beginPath();
     lineGen(
@@ -316,11 +317,11 @@ export function drawArea(surface: Surface, model: CartesianModel): void {
   for (const { series, markers, alpha } of bands) {
     ctx.fillStyle = series.color;
     ctx.strokeStyle = tokens.color.background;
-    ctx.lineWidth = markerSW;
+    ctx.lineWidth = geometry.markerSW;
     ctx.globalAlpha = alpha;
     for (const point of markers) {
       ctx.beginPath();
-      ctx.arc(point.x, point.y1, markerR, 0, Math.PI * 2);
+      ctx.arc(point.x, point.y1, geometry.markerR, 0, Math.PI * 2);
       ctx.fill();
       ctx.stroke();
     }
@@ -330,16 +331,54 @@ export function drawArea(surface: Surface, model: CartesianModel): void {
     if (mode !== 'partial') continue;
     ctx.fillStyle = series.color;
     ctx.strokeStyle = tokens.color.background;
-    ctx.lineWidth = markerSW;
+    ctx.lineWidth = geometry.markerSW;
     ctx.globalAlpha = 1;
     for (const p of matchPoints) {
       ctx.beginPath();
-      ctx.arc(p.x, p.y, markerR, 0, Math.PI * 2);
+      ctx.arc(p.x, p.y, geometry.markerR, 0, Math.PI * 2);
       ctx.fill();
       ctx.stroke();
     }
   }
   ctx.globalAlpha = 1;
+}
 
+export function drawArea(surface: Surface, model: CartesianModel): void {
+  surface.evidence?.begin('rows');
+  const ctx = surface.marks.ctx;
+  const spec = model.spec as AreaSpec;
+  const curve = resolveCurve(spec.curve);
+  const areaGen = area({ curve });
+  const lineGen = line({ curve });
+  const stacked = model.stacked;
+
+  // Painter's order: for stacked charts the topmost band must paint last so its
+  // edge sits above neighbours; bottom-up matches the resolved series order.
+  const bands = buildBands(model, stacked);
+
+  // Adaptive: top-edge weight grows with plot size; markers scale with size and
+  // density so overlapping areas read cleanly at any extent.
+  const geometry = areaGeometry(model, bands);
+  recordAreaEvidence(surface, model, bands, stacked, geometry);
+
+  ctx.save();
+  clipPlot(ctx, model);
+
+  if (model.sketch) {
+    drawAreaSketch(
+      ctx,
+      model,
+      bands,
+      new RoughPen(ctx, model.sketch),
+      stacked,
+      geometry.strokeWidth,
+      geometry.markerR,
+      geometry.markerSW,
+    );
+    ctx.restore();
+    return;
+  }
+
+  drawAreaNormal(ctx, model, bands, stacked, geometry, areaGen, lineGen);
   ctx.restore();
 }
