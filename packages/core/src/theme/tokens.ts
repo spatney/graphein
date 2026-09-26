@@ -189,7 +189,8 @@ function deepMerge<T>(base: T, override: unknown): T {
   return out as T;
 }
 
-type TokenOverrides<T> = {
+/** Deep-partial token overrides: arrays replace wholesale, nested objects merge key by key. */
+export type TokenOverrides<T> = {
   [K in keyof T]?: T[K] extends readonly unknown[]
     ? T[K]
     : T[K] extends object

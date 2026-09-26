@@ -7786,7 +7786,8 @@
           "description": "Negative / down semantics."
         }
       },
-      "additionalProperties": false
+      "additionalProperties": false,
+      "description": "Deep-partial token overrides: arrays replace wholesale, nested objects merge key by key."
     },
     "ThemeFontOverrides": {
       "type": "object",
@@ -7801,7 +7802,8 @@
           "$ref": "#/$defs/ThemeFontWeightsOverrides"
         }
       },
-      "additionalProperties": false
+      "additionalProperties": false,
+      "description": "Deep-partial token overrides: arrays replace wholesale, nested objects merge key by key."
     },
     "ThemeFontSizesOverrides": {
       "type": "object",
@@ -7822,7 +7824,8 @@
           "type": "number"
         }
       },
-      "additionalProperties": false
+      "additionalProperties": false,
+      "description": "Deep-partial token overrides: arrays replace wholesale, nested objects merge key by key."
     },
     "ThemeFontWeightsOverrides": {
       "type": "object",
@@ -7837,7 +7840,8 @@
           "type": "number"
         }
       },
-      "additionalProperties": false
+      "additionalProperties": false,
+      "description": "Deep-partial token overrides: arrays replace wholesale, nested objects merge key by key."
     },
     "ThemeInput": {
       "anyOf": [
@@ -7890,7 +7894,8 @@
           "type": "number"
         }
       },
-      "additionalProperties": false
+      "additionalProperties": false,
+      "description": "Deep-partial token overrides: arrays replace wholesale, nested objects merge key by key."
     },
     "ThemeSpacingOverrides": {
       "type": "object",
@@ -7911,7 +7916,8 @@
           "type": "number"
         }
       },
-      "additionalProperties": false
+      "additionalProperties": false,
+      "description": "Deep-partial token overrides: arrays replace wholesale, nested objects merge key by key."
     },
     "ThemeStrokesOverrides": {
       "type": "object",
@@ -7926,7 +7932,8 @@
           "type": "number"
         }
       },
-      "additionalProperties": false
+      "additionalProperties": false,
+      "description": "Deep-partial token overrides: arrays replace wholesale, nested objects merge key by key."
     },
     "TimeUnit": {
       "type": "string",

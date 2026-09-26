@@ -302,6 +302,7 @@
   "TimeUnitTransform",
   "TitleConfig",
   "toHex",
+  "TokenOverrides",
   "TooltipConfig",
   "toPointer",
   "Transform",
