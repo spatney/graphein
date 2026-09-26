@@ -38,6 +38,11 @@ to update in place, and it tears down on unmount. `<Chart>` and `<Dashboard>`
 forward ordinary `<div>` props and refs. For headless control over your own
 element, use the `useChart(spec)` hook (returns a ref to attach).
 
+Selection state is safe under React 18 concurrency: `useSelection` subscribes via
+`useSyncExternalStore`, changing only the shared `store` does not drop the next
+spec update, and forwarded refs point at the host `<div>` while `onReady` exposes
+the Graphein chart/dashboard instance.
+
 ## Documentation
 
 - [README](https://github.com/spatney/graphein#readme)

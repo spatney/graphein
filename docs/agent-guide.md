@@ -88,6 +88,28 @@ mark** (cartesian charts plot rows as‑is); reach for `fold` instead of pre‑p
 filter in the spec so the same raw `data` can feed several views. Full field‑by‑field
 reference: [spec-reference → Transforms](./spec-reference.md#transforms).
 
+### Current semantics agents should rely on
+
+- Validation is total for JSON inputs: `validateSpec` / `validateDashboard` return errors
+  instead of throwing, shape-check nested encodings/scales/ValueRefs, flag unknown nested
+  properties with suggestions, and validate `calculate` length/depth/functions/arity,
+  filter leaves, bin params, and KPI/gauge/bullet aggregates before rendering. Repair
+  skips unsafe or unresolvable JSON Patch ops and rejects prototype paths.
+- One data classifier is shared by render, validate, lint, repair, profile, recommend and
+  insights. Numeric strings are numbers first (`"2019"` is quantitative), quantitative or
+  temporal inference needs at least 80% usable sampled values, calendar dates are strict,
+  and dot-path fields work in accessors and aggregate transforms.
+- Bare temporal strings use local time; `YYYY`, `YYYY-MM`, and date-only range bounds use
+  local calendar periods. A max bound like `"2024-01-31"` includes that whole day, and
+  dateRange slicers step by local calendar days across DST.
+- Selections compare temporal values by instant and publish raw row values. Heatmap and
+  calendarHeatmap picks keep `Date` objects; histogram picks publish interval/range
+  selections; multi-series cartesian dashboard picks publish `[x, series]` tuples.
+- Chart instances are lifecycle-safe: after `destroy()` mutations are no-ops and
+  `report()` returns the last report; `update()` re-runs transforms even after in-place
+  data mutation; DPR changes redraw; selection redraws are coalesced and flushed by
+  `report()` / `getSelection()`. `SelectionStore.batch(fn)` coalesces notifications.
+
 ## Picking a chart type
 
 | Goal | Use | Key channels |

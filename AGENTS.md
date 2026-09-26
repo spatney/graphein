@@ -191,12 +191,23 @@ spans, presets (`auto`, `kpi-first`, `sidebar`), and page chrome (`maxWidth`,
   `theme.color.palette` retains the existing sanitizer fallback but warns with
   `empty-theme-palette` / `requiresDecision:true`; choose a palette explicitly.
 - Dates may be `Date` objects **or** ISO strings (`"2024-01"`); both coerce for
-  `temporal` fields.
+  `temporal` fields. Bare strings are local time, `YYYY` means local Jan 1, strict
+  calendars reject impossible dates, and date-only range bounds include the whole
+  local period. Temporal selections match by instant, so a `Date` and equivalent
+  ISO string compare equal.
+- Type inference is numbers-first and shared across validate/render/lint/repair/profile/
+  recommend/insights; `"2019"` is quantitative unless the spec says temporal, and
+  quantitative/temporal inference needs at least 80% usable sampled values. Dot-path
+  fields work in transforms and accessors; `countDistinct` ignores missing values and
+  returns `null` when none remain.
 - Default numeric formatting preserves tiny nonzero values and scientific exponent
   digits. Explicit numeric formats apply to numeric strings; unformatted strings
   (including leading-zero IDs) stay unchanged.
 - Line runs break at unrepresentable log coordinates; isolated drawable area
   observations use point markers rather than disappearing.
+- Categorical band/point axes can render `Date` values; log axes inside a single
+  decade still get ticks; SI formatting promotes after rounding; invalid CSS colors
+  are rejected and translucent contrast is alpha-composited.
 - `ThemeInput` accepts typed nested partial overrides. Shared compact chart chrome
   tightens spacing without shrinking fonts.
 - `sankey` needs `source`/`target`/`value`; `choropleth` needs a top-level `geo`
@@ -209,16 +220,21 @@ spans, presets (`auto`, `kpi-first`, `sidebar`), and page chrome (`maxWidth`,
   their values, defaulting to sum.
 - Table/matrix conditional-format icons are Unicode glyphs; `matrix.values[].showAs`
   computes row/column/total denominators from leaf cells without requiring totals.
+  DOM and headless table formatting match; browser sorting and scroll persist across
+  redraws, totals are cached, and matrix reports `deferredRows` for windowed rows.
 - `pie`/donut `labels` accepts a `PieLabels` object — `placement:'auto'` (default)
   draws an **outside callout with a leader line** for any slice too thin to hold an
   inside label, so many small shares stay readable.
 - Slicers + `dashboard` add cross-filter/cross-highlight; see "Interactivity" above.
+  Slicers use native/ARIA controls with keyboard support, window large option sets,
+  and filter text case/diacritic-insensitively. Dashboard auto interactions link
+  views that actually use/share a field, not coincidental names in separate data.
 - **The chart can explain itself.** `summarize(spec)` returns a deterministic NL one-liner
   (also on `render(...).report().summary` and the chart's `aria-description`) — alt-text
   with no LLM. Add `insights:true` to a `line`/`area`/`bar` to auto-mark the max ▲ and
   min ▼ (or `{ outliers:true }`) as labeled `point` annotations.
 - **The chart publishes itself to the DOM.** `render`/`renderDashboard` set
-  `data-graphein-spec` (the effective config, **minus `data`**) and `data-graphein-type` on
+  `data-graphein-spec` (the effective config, **minus all nested `data`**) and `data-graphein-type` on
   the root, so browser tools can find (`document.querySelectorAll('[data-graphein-spec]')`)
   and **live-edit** a chart: editing the attribute re-renders it, merging the edit with the
   chart's in-memory data (invalid edits are ignored). Opt out with
@@ -242,6 +258,9 @@ spans, presets (`auto`, `kpi-first`, `sidebar`), and page chrome (`maxWidth`,
   inferred column types), validation errors/warnings, the render report, and the summary.
   The `type` is preserved, so clearing the flag restores the chart; `{ sections, rows }`
   narrows it. Browser/DOM only (headless gets a text fallback).
+- Canvas backing stores are clamped by lowering effective DPR when a requested size
+  would exceed safe limits. Reports include `evidence.backingStore` and an info
+  diagnostic when clamped.
 - Full field-by-field docs: [`docs/spec-reference.md`](./docs/spec-reference.md);
   machine-readable [`docs/chart-spec.schema.json`](./docs/chart-spec.schema.json)
   (generated from the TypeScript types — see Contributing); runnable specs in

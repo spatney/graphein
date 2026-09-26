@@ -100,6 +100,10 @@ Convenience wrapper that returns only the PNG bytes.
 must be finite from 0.25 to 4, and the final rasterized canvas
 (`round(width*dpr) × round(height*dpr)`) is capped at 67,108,864 pixels.
 Invalid or unsafe sizes throw a `RangeError` before any canvas is allocated.
+Core still records backing-store evidence on reports; if a composing target has
+to lower the effective DPR for safety, `report.evidence.backingStore` contains the
+requested/effective DPR and raster size and the report includes a
+`backing-store-clamped` info diagnostic.
 
 ### Fonts
 

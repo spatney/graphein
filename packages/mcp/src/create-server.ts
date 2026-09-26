@@ -18,6 +18,7 @@ import {
   summarizeChartHandler,
 } from './handlers.js';
 import { RESOURCES, readResourceFile } from './resources.js';
+import { mcpToolMetadata } from './toolMetadata.js';
 
 /** Package version, surfaced as the MCP server version. */
 export const VERSION = '0.19.0';
@@ -70,6 +71,11 @@ const heightSchema = z.number().min(RENDER_LIMITS.minHeight).max(RENDER_LIMITS.m
 const dprSchema = z.number().min(RENDER_LIMITS.minDpr).max(RENDER_LIMITS.maxDpr).optional()
   .describe(`Device pixel ratio for crisp output (default 2; ${RENDER_LIMITS.minDpr}-${RENDER_LIMITS.maxDpr}; total raster pixels capped at ${RENDER_LIMITS.maxPixels.toLocaleString('en-US')}).`);
 
+const toolOptions = (name: string): { title: string; description: string } => {
+  const { title, description } = mcpToolMetadata(name);
+  return { title, description };
+};
+
 /**
  * Build a fully-configured Graphein MCP server. The caller connects it to a
  * transport (`server.connect(transport)`).
@@ -85,9 +91,7 @@ export function createServer(): McpServer {
   server.registerTool(
     'render_chart',
     {
-      title: 'Render a Graphein chart',
-      description:
-        'The one-call loop: validate a ChartSpec, auto-repair safe mistakes, render it to a PNG, and return the image plus a vision-free critique (render report, lint warnings, repairs applied). If the spec cannot be made valid, returns structured errors with JSON-Patch fixes instead of an image. Every type rasterizes headlessly — kpi, table, matrix, slicers and dashboard render static canvas snapshots.',
+      ...toolOptions('render_chart'),
       inputSchema: {
         spec: specSchema,
         width: widthSchema,
@@ -107,9 +111,7 @@ export function createServer(): McpServer {
   server.registerTool(
     'critique_chart',
     {
-      title: 'Critique a Graphein chart without an image',
-      description:
-        'Validate a ChartSpec, auto-repair safe mistakes, render it headlessly, and return only the RenderReport, deterministic summary, lint warnings, and repairs applied — no base64 PNG. Use this when you need diagnostics but not an image.',
+      ...toolOptions('critique_chart'),
       inputSchema: {
         spec: specSchema,
         width: widthSchema,
@@ -129,9 +131,7 @@ export function createServer(): McpServer {
   server.registerTool(
     'validate_chart',
     {
-      title: 'Validate a Graphein chart spec',
-      description:
-        'Validate a ChartSpec without rendering. Returns structural errors (each with a JSON-Patch `fix` when unambiguous, plus "did you mean" suggestions) and best-practice lint warnings. Fast feedback before rendering.',
+      ...toolOptions('validate_chart'),
       inputSchema: { spec: specSchema },
     },
     async (args) => validateChartHandler(args),
@@ -140,9 +140,7 @@ export function createServer(): McpServer {
   server.registerTool(
     'recommend_chart',
     {
-      title: 'Recommend Graphein chart specs',
-      description:
-        'Profile tidy rows and return ranked ChartSpecs with rationale, profile evidence, alternatives, and explicit needs-decision/no-candidate findings. Use this before guessing a chart type or encoding; no supplied data is changed.',
+      ...toolOptions('recommend_chart'),
       inputSchema: {
         data: dataRowsSchema,
         intent: intentSchema,
@@ -159,9 +157,7 @@ export function createServer(): McpServer {
   server.registerTool(
     'repair_chart',
     {
-      title: 'Repair a Graphein chart spec',
-      description:
-        'Apply Graphein repairs and return the corrected spec, JSON Patch ops, per-patch rationales, and whether it is now valid. The default safe level applies validator-provided fixes; level "data" may infer missing encodings and field-name typo fixes from the spec\'s own data.',
+      ...toolOptions('repair_chart'),
       inputSchema: {
         spec: specSchema,
         level: z
@@ -176,9 +172,7 @@ export function createServer(): McpServer {
   server.registerTool(
     'list_chart_types',
     {
-      title: 'List Graphein chart types',
-      description:
-        'Return every supported chart type with purpose, required channels/properties, field roles, aggregation semantics, cardinality guidance, supported features, and a minimal runnable starter. Use this before reading the full schema.',
+      ...toolOptions('list_chart_types'),
       inputSchema: {},
     },
     async () => listChartTypesHandler(),
@@ -187,9 +181,7 @@ export function createServer(): McpServer {
   server.registerTool(
     'summarize_chart',
     {
-      title: 'Summarize a Graphein chart',
-      description:
-        'Return a deterministic, plain-English description of what the chart\'s data shows (e.g. "Users grew 46% over six months, peaking in June"). Doubles as alt-text; needs no LLM.',
+      ...toolOptions('summarize_chart'),
       inputSchema: { spec: specSchema },
     },
     async (args) => summarizeChartHandler(args),
