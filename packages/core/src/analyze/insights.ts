@@ -15,6 +15,7 @@
  */
 
 import type { ChartSpec, ChartType, Encoding, FieldDef, ValueRef } from '../spec/types';
+import { CHART_DEFINITIONS, chartTypesWhere } from '../spec/chartDefinitions';
 import type { Datum, FieldType } from '../types';
 import { accessor, toNumber, toKey, inferType } from '../util/data';
 import { prettyDate } from '../format';
@@ -218,9 +219,9 @@ function resolveValueRef(ref: ValueRef | undefined, data: readonly Datum[]): num
   return aggregateValues(data.map(accessor(ref.field)), ref.aggregate ?? 'sum');
 }
 
-const SERIES_TYPES = new Set<ChartType>(['line', 'area', 'slope', 'waterfall']);
-const CATEGORY_TYPES = new Set<ChartType>(['pie', 'funnel', 'treemap']);
-const VALUE_TYPES = new Set<ChartType>(['kpi', 'gauge', 'bullet']);
+const SERIES_TYPES = chartTypesWhere((definition) => definition.insightFamily === 'series');
+const CATEGORY_TYPES = chartTypesWhere((definition) => definition.insightFamily === 'category');
+const VALUE_TYPES = chartTypesWhere((definition) => definition.insightFamily === 'value');
 
 /** Read the rows of a spec as a typed array (empty when absent). */
 function rowsOf(spec: ChartSpec): Datum[] {
@@ -412,14 +413,15 @@ export function analyzeChart(spec: ChartSpec): ChartInsights | null {
   }
 
   // --- category family: pie / funnel / treemap, or bar without a series split ---
-  const categoryConfig: Partial<Record<ChartType, { cat?: FieldDef; measure?: FieldDef }>> = {
-    pie: { cat: enc?.color, measure: enc?.theta },
-    funnel: { cat: enc?.stage, measure: enc?.value },
-    treemap: { cat: (enc as { category?: FieldDef })?.category, measure: enc?.value },
-  };
+  const categoryDefinition = CHART_DEFINITIONS[type].categoryInsight;
   const barIsCategory = type === 'bar' && !enc?.series;
   if (CATEGORY_TYPES.has(type) || barIsCategory) {
-    const cfg = categoryConfig[type] ?? { cat: enc?.x, measure: enc?.y };
+    const cfg = categoryDefinition
+      ? {
+          cat: (enc as Record<string, FieldDef | undefined> | undefined)?.[categoryDefinition.category],
+          measure: (enc as Record<string, FieldDef | undefined> | undefined)?.[categoryDefinition.measure],
+        }
+      : { cat: enc?.x, measure: enc?.y };
     if (!cfg.cat || !cfg.measure) return null;
     const category = analyzeCategory(rows, cfg.cat.field, cfg.measure.field);
     if (!category) return null;

@@ -9,6 +9,7 @@
 import type { Surface } from '../render/surface';
 import type { Datum, Size } from '../types';
 import type { ChartSpec, ChartType } from '../spec/types';
+import { chartTypesWhere } from '../spec/chartDefinitions';
 import type { ThemeTokens } from '../theme';
 import type { CartesianModel } from '../runtime/cartesian';
 import type { Emphasis, InteractionModel } from '../interaction/types';
@@ -72,6 +73,17 @@ export interface RenderContext {
    * the border/background.
    */
   framed?: boolean;
+  /**
+   * Aborted when this draw frame is superseded by a redraw
+   * (`signal.reason === 'redraw'`) or when the chart is destroyed
+   * (`signal.reason === 'destroy'`). Renderers that create resources outliving
+   * the frame (portals, document/window listeners, timers, observers) must
+   * release them on abort. On 'redraw' a renderer may flush pending user input
+   * (for example a debounced search) before releasing resources; on 'destroy'
+   * nothing may publish afterwards. Headless rendering has no DOM lifecycle and
+   * may omit this signal.
+   */
+  readonly signal?: AbortSignal;
   /** Ask the runtime to redraw the marks layer (used by DOM slicers). */
   requestRedraw?: () => void;
   /**
@@ -118,52 +130,77 @@ export type CustomRenderer = (
   context?: RenderContext,
 ) => InteractionModel | void;
 
-export const CARTESIAN_TYPES: ReadonlySet<ChartType> = new Set<ChartType>([
-  'line',
-  'area',
-  'bar',
-  'scatter',
-  'box',
-]);
+type RendererRegistration =
+  | { readonly kind: 'cartesian'; readonly draw: CartesianRenderer; readonly interaction?: CartesianInteractionBuilder }
+  | { readonly kind: 'custom'; readonly draw: CustomRenderer };
 
-export const cartesianRenderers: Partial<Record<ChartType, CartesianRenderer>> = {
-  line: drawLine,
-  area: drawArea,
-  bar: drawBar,
-  scatter: drawScatter,
-  box: drawBox,
+const chartRendererDefinitions = Object.freeze({
+  line: { kind: 'cartesian', draw: drawLine },
+  area: { kind: 'cartesian', draw: drawArea },
+  bar: { kind: 'cartesian', draw: drawBar },
+  scatter: { kind: 'cartesian', draw: drawScatter },
+  combo: { kind: 'custom', draw: drawCombo },
+  histogram: { kind: 'custom', draw: drawHistogram },
+  pie: { kind: 'custom', draw: drawPie },
+  heatmap: { kind: 'custom', draw: drawHeatmap },
+  funnel: { kind: 'custom', draw: drawFunnel },
+  kpi: { kind: 'custom', draw: drawKpi },
+  treemap: { kind: 'custom', draw: drawTreemap },
+  gauge: { kind: 'custom', draw: drawGauge },
+  bullet: { kind: 'custom', draw: drawBullet },
+  calendarHeatmap: { kind: 'custom', draw: drawCalendarHeatmap },
+  waterfall: { kind: 'custom', draw: drawWaterfall },
+  slope: { kind: 'custom', draw: drawSlope },
+  dumbbell: { kind: 'custom', draw: drawDumbbell },
+  table: { kind: 'custom', draw: drawTable },
+  matrix: { kind: 'custom', draw: drawMatrix },
+  box: { kind: 'cartesian', draw: drawBox, interaction: buildBoxInteraction },
+  sankey: { kind: 'custom', draw: drawSankey },
+  choropleth: { kind: 'custom', draw: drawChoropleth },
+  dropdown: { kind: 'custom', draw: drawDropdown },
+  search: { kind: 'custom', draw: drawSearch },
+  list: { kind: 'custom', draw: drawList },
+  range: { kind: 'custom', draw: drawRange },
+  dateRange: { kind: 'custom', draw: drawDateRange },
+} satisfies { readonly [K in ChartType]: RendererRegistration });
+
+export const CARTESIAN_TYPES = chartTypesWhere((definition) => definition.family === 'cartesian');
+
+const makeCartesianRenderers = (): Partial<Record<ChartType, CartesianRenderer>> => {
+  const out: Partial<Record<ChartType, CartesianRenderer>> = {};
+  for (const type of Object.keys(chartRendererDefinitions) as ChartType[]) {
+    const definition = chartRendererDefinitions[type];
+    if (definition.kind === 'cartesian') out[type] = definition.draw;
+  }
+  return out;
 };
+
+export const cartesianRenderers: Partial<Record<ChartType, CartesianRenderer>> = makeCartesianRenderers();
 
 /**
  * Cartesian charts whose hover semantics differ from the generic nearest-point
  * model (e.g. box plots surface quartile stats). When present, the runtime uses
  * this builder instead of `buildCartesianInteraction`.
  */
-export const cartesianInteractionBuilders: Partial<Record<ChartType, CartesianInteractionBuilder>> = {
-  box: buildBoxInteraction,
+const makeCartesianInteractionBuilders = (): Partial<Record<ChartType, CartesianInteractionBuilder>> => {
+  const out: Partial<Record<ChartType, CartesianInteractionBuilder>> = {};
+  for (const type of Object.keys(chartRendererDefinitions) as ChartType[]) {
+    const definition = chartRendererDefinitions[type];
+    if (definition.kind === 'cartesian' && 'interaction' in definition && definition.interaction) out[type] = definition.interaction;
+  }
+  return out;
 };
 
-export const customRenderers: Partial<Record<ChartType, CustomRenderer>> = {
-  heatmap: drawHeatmap,
-  pie: drawPie,
-  funnel: drawFunnel,
-  kpi: drawKpi,
-  treemap: drawTreemap,
-  gauge: drawGauge,
-  bullet: drawBullet,
-  calendarHeatmap: drawCalendarHeatmap,
-  waterfall: drawWaterfall,
-  slope: drawSlope,
-  dumbbell: drawDumbbell,
-  combo: drawCombo,
-  histogram: drawHistogram,
-  sankey: drawSankey,
-  choropleth: drawChoropleth,
-  table: drawTable,
-  matrix: drawMatrix,
-  dropdown: drawDropdown,
-  search: drawSearch,
-  list: drawList,
-  range: drawRange,
-  dateRange: drawDateRange,
+export const cartesianInteractionBuilders: Partial<Record<ChartType, CartesianInteractionBuilder>> =
+  makeCartesianInteractionBuilders();
+
+const makeCustomRenderers = (): Partial<Record<ChartType, CustomRenderer>> => {
+  const out: Partial<Record<ChartType, CustomRenderer>> = {};
+  for (const type of Object.keys(chartRendererDefinitions) as ChartType[]) {
+    const definition = chartRendererDefinitions[type];
+    if (definition.kind === 'custom') out[type] = definition.draw;
+  }
+  return out;
 };
+
+export const customRenderers: Partial<Record<ChartType, CustomRenderer>> = makeCustomRenderers();

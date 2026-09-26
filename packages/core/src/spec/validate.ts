@@ -1,5 +1,6 @@
 import type { ChartSpec, ChartType, SlicerType } from './types';
 import { CHART_TYPES, SLICER_TYPES } from './types';
+import { chartDefinition, chartTypesWhere } from './chartDefinitions';
 import { TIME_UNITS, TRANSFORM_KINDS, checkExpression } from './transform';
 import { lintSpec } from './lint';
 import { closest, suggestions } from './suggest';
@@ -71,35 +72,9 @@ export interface ValidationResult {
   warnings: ValidationError[];
 }
 
-const REQUIRED_CHANNELS: Record<ChartType, string[]> = {
-  line: ['x', 'y'],
-  area: ['x', 'y'],
-  bar: ['x', 'y'],
-  scatter: ['x', 'y'],
-  combo: ['x'],
-  histogram: ['x'],
-  pie: ['theta', 'color'],
-  heatmap: ['x', 'y', 'color'],
-  funnel: ['stage', 'value'],
-  box: ['x', 'y'],
-  sankey: ['source', 'target', 'value'],
-  choropleth: ['key', 'color'],
-  treemap: ['category', 'value'],
-  calendarHeatmap: ['date', 'color'],
-  waterfall: ['stage', 'value'],
-  slope: ['x', 'y', 'series'],
-  dumbbell: ['category', 'value', 'group'],
-  gauge: [],
-  bullet: [],
-  kpi: [],
-  table: [],
-  matrix: [],
-  dropdown: [],
-  search: [],
-  list: [],
-  range: [],
-  dateRange: [],
-};
+const REQUIRED_CHANNELS = Object.freeze(Object.fromEntries(
+  CHART_TYPES.map((chartType) => [chartType, chartDefinition(chartType).encodingChannels]),
+) as { readonly [K in ChartType]: readonly string[] });
 
 const AGG_OPS = ['sum', 'mean', 'avg', 'min', 'max', 'count', 'countDistinct', 'median', 'first', 'last'];
 const DENSITIES = ['comfortable', 'standard', 'compact'];
@@ -1010,7 +985,7 @@ const TRENDABLE_TYPES = ['scatter', 'line', 'area'];
 const TRENDLINE_METHODS = ['linear'];
 
 /** Chart types that can be faceted into a trellis grid of small multiples. */
-const FACETABLE_TYPES = ['line', 'area', 'bar', 'scatter'];
+const FACETABLE_TYPES = chartTypesWhere((definition) => definition.facetable);
 
 /** Orderings accepted by `facet.sort`. */
 const FACET_SORTS = ['ascending', 'descending', 'none'];
@@ -1102,7 +1077,7 @@ function validateFacet(facet: unknown, chartType: ChartType, err: Reporter, warn
   if (facet.sort !== undefined && !FACET_SORTS.includes(facet.sort as string)) {
     err('facet.sort', 'Expected "ascending", "descending", or "none".', enumRepair('facet.sort', facet.sort, FACET_SORTS));
   }
-  if (!FACETABLE_TYPES.includes(chartType)) {
+  if (!FACETABLE_TYPES.has(chartType)) {
     warn('facet', `Faceting is only drawn on line/area/bar/scatter charts; ignored for "${chartType}".`);
   }
 }

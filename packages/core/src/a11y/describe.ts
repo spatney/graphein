@@ -7,32 +7,15 @@
  * module owns the pure, DOM-free summarization logic.
  */
 
-import type { ChartSpec } from '../spec/types';
-
-const TYPE_LABELS: Record<string, string> = {
-  line: 'Line chart',
-  area: 'Area chart',
-  bar: 'Bar chart',
-  scatter: 'Scatter plot',
-  combo: 'Combo chart',
-  histogram: 'Histogram',
-  pie: 'Pie chart',
-  heatmap: 'Heatmap',
-  kpi: 'KPI card',
-  treemap: 'Treemap',
-  gauge: 'Gauge',
-  bullet: 'Bullet graph',
-  calendarHeatmap: 'Calendar heatmap',
-  waterfall: 'Waterfall chart',
-  slope: 'Slope chart',
-  dumbbell: 'Dumbbell plot',
-  table: 'Data table',
-  matrix: 'Pivot matrix',
-};
+import type { ChartSpec, ChartType } from '../spec/types';
+import { CHART_TYPES } from '../spec/types';
+import { chartDefinition } from '../spec/chartDefinitions';
 
 /** Human-readable label for a chart type (e.g. `'bar'` → `'Bar chart'`). */
 export function chartTypeLabel(type: string): string {
-  return TYPE_LABELS[type] ?? 'Chart';
+  return (CHART_TYPES as readonly string[]).includes(type)
+    ? chartDefinition(type as ChartType).label
+    : 'Chart';
 }
 
 /** Extract the chart's title text from a `string | TitleConfig` title field. */
@@ -72,7 +55,9 @@ export function summarizeChart(spec: ChartSpec): ChartSummary {
 
   let label = type;
   if (title) label += `: ${title}`;
-  if (rowCount > 0 && spec.type !== 'kpi') {
+  if (chartDefinition(spec.type).family === 'slicer') {
+    label += `. Filters field ${(spec as { field?: string }).field ?? 'unknown'}.`;
+  } else if (rowCount > 0 && spec.type !== 'kpi') {
     label += `. ${rowCount} data point${rowCount === 1 ? '' : 's'}.`;
   }
   return { label, rowCount };

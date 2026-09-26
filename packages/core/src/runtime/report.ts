@@ -14,6 +14,7 @@
 
 import type { Datum, RGBA, Rect, Size } from '../types';
 import type { Annotation, ChartSpec, ChartType } from '../spec/types';
+import { chartTypesWhere } from '../spec/chartDefinitions';
 import { applyPatch, type JsonPatchOp } from '../spec/jsonpatch';
 import type { ThemeTokens } from '../theme';
 import { accessor, extentOf } from '../util/data';
@@ -127,13 +128,9 @@ const SEVERE_TRUNCATION = 0.5;
 const SEVERITY_RANK: Record<ReportSeverity, number> = { error: 0, warning: 1, info: 2 };
 
 /** Charts that show a single value (literal or aggregate) rather than a data series. */
-const VALUE_CHART_TYPES: ReadonlySet<ChartType> = new Set<ChartType>(['kpi', 'gauge', 'bullet']);
+const VALUE_CHART_TYPES = chartTypesWhere((definition) => definition.valueChart);
 /** Charts that color marks through a continuous (sequential) ramp, not discrete series. */
-const CONTINUOUS_COLOR_TYPES: ReadonlySet<ChartType> = new Set<ChartType>([
-  'heatmap',
-  'choropleth',
-  'calendarHeatmap',
-]);
+const CONTINUOUS_COLOR_TYPES = chartTypesWhere((definition) => definition.continuousColor);
 
 function rgba(input: string | undefined): RGBA | null {
   return input ? parseColor(input) : null;

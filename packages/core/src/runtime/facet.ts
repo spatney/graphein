@@ -17,6 +17,7 @@
 
 import type { Datum, Size } from '../types';
 import type { ChartSpec, FacetConfig } from '../spec/types';
+import { chartTypesWhere } from '../spec/chartDefinitions';
 import type { ThemeTokens } from '../theme';
 import type { Surface } from '../render/surface';
 import { accessor } from '../util/data';
@@ -53,12 +54,7 @@ import {
 } from '../charts';
 
 /** Cartesian chart kinds that can be split into a facet grid. */
-export const FACETABLE_TYPES: ReadonlySet<string> = new Set<string>([
-  'line',
-  'area',
-  'bar',
-  'scatter',
-]);
+export const FACETABLE_TYPES = chartTypesWhere((definition) => definition.facetable);
 
 const FACET_GAP = 16;
 const FACET_PADDING = { top: 0, right: 0, bottom: 0, left: 0 };

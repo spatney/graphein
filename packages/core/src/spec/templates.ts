@@ -1,5 +1,6 @@
 import type { ChartSpec, ChartType } from './types';
 import { CHART_TYPES } from './types';
+import { chartDefinition } from './chartDefinitions';
 import type { FieldType } from '../types';
 
 export interface FieldRoleInfo {
@@ -599,7 +600,7 @@ export function listChartTypes(): (ChartTypeInfo & { capabilities: ChartCapabili
   return CHART_TYPES.map((type) => ({
     type,
     purpose: CHART_METADATA[type].purpose,
-    requiredChannels: [...CHART_METADATA[type].requiredChannels],
+    requiredChannels: [...chartDefinition(type).requiredChannels],
     example: starterSpec(type),
     capabilities: JSON.parse(JSON.stringify(CHART_METADATA[type].capabilities)) as ChartCapabilities,
   }));

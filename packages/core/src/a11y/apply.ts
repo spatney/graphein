@@ -6,17 +6,18 @@
  */
 
 import type { Surface } from '../render/surface';
-import type { ChartSpec, ChartType } from '../spec/types';
+import type { ChartSpec } from '../spec/types';
 import { summarizeChart } from './describe';
 import { summarize } from '../analyze/summarize';
 import { buildDataTableFallback } from './table';
+import { chartTypesWhere } from '../spec/chartDefinitions';
 
 /**
  * Chart types whose overlay already exposes their data as real DOM text
  * (table/matrix render a semantic `<table>`; kpi renders its value/label as
- * text), so they don't need a hidden data-table fallback.
+ * text; slicers render native controls), so they don't need a hidden data-table fallback.
  */
-const SELF_DESCRIBING: ReadonlySet<ChartType> = new Set<ChartType>(['table', 'matrix', 'kpi']);
+const SELF_DESCRIBING = chartTypesWhere((definition) => definition.selfDescribing);
 
 export function applyA11y(surface: Surface, spec: ChartSpec): void {
   const { root } = surface;
