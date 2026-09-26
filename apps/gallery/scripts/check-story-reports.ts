@@ -9,7 +9,13 @@ interface AllowedDiagnostic {
   reason: string;
 }
 
-const ALLOWED_DIAGNOSTICS: AllowedDiagnostic[] = [];
+const ALLOWED_DIAGNOSTICS: AllowedDiagnostic[] = [
+  {
+    id: 'matrix-revenue-pivot',
+    code: 'labels-suppressed',
+    reason: 'The static PNG intentionally captures the top of a scrollable pivot matrix; below-fold body values remain accessible in the live table.',
+  },
+];
 
 function allowedReason(id: string, code: string): string | null {
   return ALLOWED_DIAGNOSTICS.find((entry) => entry.id === id && entry.code === code)?.reason ?? null;
