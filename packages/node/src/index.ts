@@ -20,12 +20,17 @@
 
 import { createCanvas, GlobalFonts } from '@napi-rs/canvas';
 import {
-  draft, renderDashboardToContext, renderToContext, setMeasureContext,
-  computeBackingSize,
+  draft,
   type AnySpec, type ChartSpec, type DashboardSpec, type DraftResult,
   type AnyRenderReport, type DashboardRenderReport, type QualityOptions, type QualityResult, type RenderReport,
   type ValidationError,
 } from 'graphein';
+import {
+  computeBackingSize,
+  renderDashboardToContext,
+  renderToContext,
+  setMeasureContext,
+} from 'graphein/internal';
 
 /** A font file to register before rendering, improving text fidelity. */
 export interface FontFace {

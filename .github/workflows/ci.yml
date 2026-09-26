@@ -46,6 +46,10 @@ jobs:
       - name: Build
         run: npm run build
 
+      - name: Size budgets
+        if: matrix.node-version == 22
+        run: npm run size --workspace graphein
+
       - name: Test
         run: npm test
 

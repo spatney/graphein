@@ -1,17 +1,20 @@
 import { describe, expect, it, vi } from 'vitest';
 import { createCanvas, loadImage } from '@napi-rs/canvas';
 import * as core from 'graphein';
+import * as internal from 'graphein/internal';
 import { renderChart } from './index';
 
 // Keep real rendering/evidence and the production controller. A test-only finding
 // drives acceptance independently of how good the renderer's automatic axes are.
 vi.mock('graphein', async () =>
   vi.importActual<typeof import('graphein')>('../../core/src/index'));
+vi.mock('graphein/internal', async () =>
+  vi.importActual<typeof import('graphein/internal')>('../../core/src/internal'));
 vi.mock('../../core/src/runtime/report', async (importOriginal) => {
-  const actual = await importOriginal<Pick<typeof import('graphein'), 'buildRenderReport'>>();
+  const actual = await importOriginal<Pick<typeof import('graphein/internal'), 'buildRenderReport'>>();
   return {
     ...actual,
-    buildRenderReport(input: core.ReportInput): core.RenderReport {
+    buildRenderReport(input: internal.ReportInput): core.RenderReport {
       const report = actual.buildRenderReport(input);
       if (input.spec.title !== 'Controlled presentation replay' || input.spec.legend !== undefined) return report;
       const diagnostic: core.RenderDiagnostic = {
@@ -172,7 +175,7 @@ describe('quality replay preserves final pixels', () => {
       fill(x, y, w, h);
     };
     const measure = createCanvas(1, 1).getContext('2d');
-    core.setMeasureContext(measure as unknown as CanvasRenderingContext2D);
+    internal.setMeasureContext(measure as unknown as CanvasRenderingContext2D);
     try {
       const result = core.draft(spec, {
         repair: false, quality: true,
@@ -194,7 +197,7 @@ describe('quality replay preserves final pixels', () => {
       }
       expect(result.valid).toBe(true);
       const selected = result.spec as core.AnySpec;
-      const freshReport = core.renderToContext({
+      const freshReport = internal.renderToContext({
         marks: fresh.ctx as unknown as CanvasRenderingContext2D,
         width, height, clip: fresh.clip,
       }, selected);
@@ -217,7 +220,7 @@ describe('quality replay preserves final pixels', () => {
       const restored = actual.ctx.getTransform();
       expect([restored.a, restored.b, restored.c, restored.d, restored.e, restored.f]).toEqual([1, 0, 0, 1, 0, 0]);
     } finally {
-      core.setMeasureContext(null);
+      internal.setMeasureContext(null);
     }
   });
 
@@ -242,7 +245,7 @@ describe('quality replay preserves final pixels', () => {
         throw new Error('Candidate paint failed');
       }
     };
-    core.setMeasureContext(createCanvas(1, 1).getContext('2d') as unknown as CanvasRenderingContext2D);
+    internal.setMeasureContext(createCanvas(1, 1).getContext('2d') as unknown as CanvasRenderingContext2D);
     try {
       const result = core.draft(input, {
         repair: false, quality: true,
@@ -252,7 +255,7 @@ describe('quality replay preserves final pixels', () => {
       expect(result.quality?.renderPasses).toBe(3);
       expect(renders).toBe(3);
       expect(result.spec).toBe(input);
-      const freshReport = core.renderToContext({
+      const freshReport = internal.renderToContext({
         marks: fresh.ctx as unknown as CanvasRenderingContext2D, width, height, clip: fresh.clip,
       }, input);
       expect(differentPixels(canvasPixels(actual), canvasPixels(fresh))).toBe(0);
@@ -261,7 +264,7 @@ describe('quality replay preserves final pixels', () => {
       const restored = actual.ctx.getTransform();
       expect([restored.a, restored.b, restored.c, restored.d, restored.e, restored.f]).toEqual([1, 0, 0, 1, 0, 0]);
     } finally {
-      core.setMeasureContext(null);
+      internal.setMeasureContext(null);
     }
   });
 
@@ -308,7 +311,7 @@ describe('quality replay preserves final pixels', () => {
       expect(result.rendered).toBe(true);
       expect(result.quality).toBeUndefined();
       expect(read).not.toHaveBeenCalled();
-      core.renderToContext({
+      internal.renderToContext({
         marks: fresh.ctx as unknown as CanvasRenderingContext2D, width, height, clip: fresh.clip,
       }, input);
       expect(differentPixels(canvasPixels(actual), canvasPixels(fresh))).toBe(0);
@@ -325,7 +328,7 @@ describe('quality replay preserves final pixels', () => {
     const read = vi.spyOn(actual.ctx, 'getImageData').mockImplementation(() => {
       throw new Error('Pixel reads unavailable');
     });
-    core.setMeasureContext(createCanvas(1, 1).getContext('2d') as unknown as CanvasRenderingContext2D);
+    internal.setMeasureContext(createCanvas(1, 1).getContext('2d') as unknown as CanvasRenderingContext2D);
     try {
       const result = core.draft(input, {
         repair: false, quality: true,
@@ -341,7 +344,7 @@ describe('quality replay preserves final pixels', () => {
       }));
     } finally {
       read.mockRestore();
-      core.setMeasureContext(null);
+      internal.setMeasureContext(null);
     }
   });
 });

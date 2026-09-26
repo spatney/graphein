@@ -1,5 +1,6 @@
 import { afterEach, describe, expect, expectTypeOf, it, vi } from 'vitest';
 import * as core from 'graphein';
+import * as internal from 'graphein/internal';
 import { createCanvas, GlobalFonts } from '@napi-rs/canvas';
 import { NodeRenderError, renderChart, type NodeRenderResult } from './index';
 
@@ -8,6 +9,13 @@ vi.mock('graphein', async (importOriginal) => {
   return {
     ...actual,
     draft: vi.fn(actual.draft),
+  };
+});
+
+vi.mock('graphein/internal', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('graphein/internal')>();
+  return {
+    ...actual,
     renderToContext: vi.fn(actual.renderToContext),
     setMeasureContext: vi.fn(actual.setMeasureContext),
   };
@@ -53,8 +61,8 @@ describe('Node presentation-quality adapter', () => {
       expectTypeOf(rendered.report).toEqualTypeOf<core.RenderReport>();
     }
     expect(core.draft).not.toHaveBeenCalled();
-    expect(core.renderToContext).toHaveBeenCalledTimes(2);
-    expect(vi.mocked(core.setMeasureContext).mock.results.every((r) => typeof r.value === 'function')).toBe(true);
+    expect(internal.renderToContext).toHaveBeenCalledTimes(2);
+    expect(vi.mocked(internal.setMeasureContext).mock.results.every((r) => typeof r.value === 'function')).toBe(true);
   });
 
   it('uses core draft exactly once and only encodes the selected final frame', () => {
@@ -78,7 +86,7 @@ describe('Node presentation-quality adapter', () => {
     const direct = renderChart(result.spec, { width: 380, height: 260, dpr: 1 });
     expect(result.png.equals(direct.png)).toBe(true);
     expect(result.report).toEqual(direct.report);
-    expect(vi.mocked(core.setMeasureContext).mock.results.every((r) => typeof r.value === 'function')).toBe(true);
+    expect(vi.mocked(internal.setMeasureContext).mock.results.every((r) => typeof r.value === 'function')).toBe(true);
   });
 
   it('preserves explicit palette and domain decisions in opt-in mode', () => {
@@ -177,14 +185,14 @@ describe('Node presentation-quality adapter', () => {
     if (!(caught instanceof NodeRenderError)) throw new Error('Expected a structured rendering error.');
     expect(caught.result.quality).toMatchObject({ evaluated: false, renderPasses: 0, stopReason: 'invalid-spec' });
     expect(vi.mocked(createCanvas).mock.results[0].value.toBuffer).not.toHaveBeenCalled();
-    expect(vi.mocked(core.setMeasureContext).mock.results.every((r) => typeof r.value === 'function')).toBe(true);
+    expect(vi.mocked(internal.setMeasureContext).mock.results.every((r) => typeof r.value === 'function')).toBe(true);
   });
 
   it('does not encode a partial frame when the shared controller throws', () => {
     vi.mocked(core.draft).mockImplementationOnce(() => { throw new Error('Render target failed'); });
     expect(() => renderChart(bar, { quality: true })).toThrow('Render target failed');
     expect(vi.mocked(createCanvas).mock.results[0].value.toBuffer).not.toHaveBeenCalled();
-    expect(vi.mocked(core.setMeasureContext).mock.results.every((r) => typeof r.value === 'function')).toBe(true);
+    expect(vi.mocked(internal.setMeasureContext).mock.results.every((r) => typeof r.value === 'function')).toBe(true);
   });
 
   it('makes font registration failures visible in both report and iteration history', () => {
