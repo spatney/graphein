@@ -243,6 +243,24 @@ describe('renderDashboard', () => {
     d.destroy();
   });
 
+  it('toggles every publisher cell for the same param', () => {
+    const c = mount();
+    const d = renderDashboard(c, dashboard({
+      layout: { sections: [{ views: ['a', 'b'], cols: 6, rowHeight: 70 }] },
+      views: [
+        { id: 'a', spec: { type: 'dropdown', field: 'region' } },
+        { id: 'b', spec: { type: 'list', field: 'region' } },
+      ],
+    }));
+    const cells = [...c.querySelectorAll('[data-view-id]')];
+    expect(cells).toHaveLength(2);
+    d.setSelection('region', { kind: 'set', field: 'region', values: ['West'] });
+    expect(cells.every((cell) => cell.classList.contains('is-source'))).toBe(true);
+    d.clearSelection('region');
+    expect(cells.every((cell) => !cell.classList.contains('is-source'))).toBe(true);
+    d.destroy();
+  });
+
   it('cross-filters peer views from an interactive legend param under auto wiring', () => {
     const d = renderDashboard(mount(), dashboard({
       layout: { sections: [{ views: ['trend', 'peer'], cols: 6, rowHeight: 70 }] },
