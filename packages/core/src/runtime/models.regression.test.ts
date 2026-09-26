@@ -16,6 +16,26 @@ const tokens = resolveTheme();
 const size = { width: 640, height: 360 };
 
 describe('chart model regressions', () => {
+  it('nices a linear x axis on a fine grid instead of stretching to the next tick', () => {
+    const spec: CartesianChartSpec = {
+      type: 'scatter',
+      data: [
+        { x: -25.26, y: 1 },
+        { x: 104.44, y: 2 },
+      ],
+      encoding: { x: { field: 'x' }, y: { field: 'y' } },
+    };
+    const model = buildCartesianModel(spec, tokens, size);
+    expect(model.x.continuous?.domain).toEqual([-30, 110]);
+    expect(model.xTicks.map((tick) => tick.value)).toEqual([-20, 0, 20, 40, 60, 80, 100]);
+    const unniced = buildCartesianModel(
+      { ...spec, encoding: { ...spec.encoding, x: { field: 'x', scale: { nice: false } } } } as CartesianChartSpec,
+      tokens,
+      size,
+    );
+    expect(unniced.x.continuous?.domain).toEqual([-25.26, 104.44]);
+  });
+
   it('draws Date values on categorical band scales with date labels', () => {
     const spec: BarSpec = {
       type: 'bar',

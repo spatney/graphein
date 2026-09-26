@@ -31,7 +31,7 @@ import {
   toNumber,
   type Series,
 } from '../util/data';
-import { ticks as numericTicks } from '../ticks';
+import { niceDomain, ticks as numericTicks } from '../ticks';
 import { timeTicks } from '../ticks';
 import {
   bandScale,
@@ -488,12 +488,20 @@ export function buildCartesianModel(
   } else if (opts.shared?.xDomain) {
     xDomainNum = opts.shared.xDomain;
   } else {
-    xDomainNum = resolveContinuousDomain({
+    // A linear x axis is niced on a finer grid (10 steps) than its tick count, so
+    // the data fills the plot instead of stretching the domain to the next
+    // labelled tick — e.g. [-25, 104] → [-30, 110] rather than [-40, 120].
+    const resolved = resolveContinuousDomain({
       data,
       field: xField,
       scale: enc.x.scale,
       tickCount: xAxisCfg.ticks ?? 8,
-    }).domain;
+      niceDefault: false,
+    });
+    xDomainNum = resolved.domain;
+    if (!resolved.explicit && !resolved.log && enc.x.scale?.nice !== false) {
+      xDomainNum = niceDomain(xDomainNum[0], xDomainNum[1], 10);
+    }
   }
 
   const yScaleCfg = enc.y.scale;
