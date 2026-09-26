@@ -90,6 +90,11 @@ function summarizeCategory(ins: ChartInsights): string {
   if (c.count > 1 && c.bottom.label !== c.top.label) {
     out += `, ${c.bottom.label} the smallest at ${fmt(c.bottom.value)}`;
   }
+  if (c.duplicateCategories?.length) {
+    const sample = c.duplicateCategories.slice(0, 3).join(', ');
+    const more = c.duplicateCategories.length > 3 ? ` and ${c.duplicateCategories.length - 3} more` : '';
+    out += `; repeated categories include ${sample}${more}`;
+  }
   return `${out}.`;
 }
 

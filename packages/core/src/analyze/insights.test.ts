@@ -94,6 +94,24 @@ describe('analyzeChart — families', () => {
     expect(ins.category!.topShare).toBeCloseTo(420 / 820, 6);
   });
 
+  it('keeps duplicate bar categories row-preserving instead of summing them', () => {
+    const spec: ChartSpec = {
+      type: 'bar',
+      data: [
+        { region: 'A', sales: 1 },
+        { region: 'A', sales: 100 },
+        { region: 'B', sales: 50 },
+      ],
+      encoding: { x: { field: 'region' }, y: { field: 'sales' } },
+    } as ChartSpec;
+    const ins = analyzeChart(spec)!;
+    expect(ins.family).toBe('category');
+    expect(ins.category!.top).toMatchObject({ label: 'A', value: 100, index: 1 });
+    expect(ins.category!.bottom).toMatchObject({ label: 'A', value: 1, index: 0 });
+    expect(ins.category!.total).toBe(151);
+    expect(ins.category!.duplicateCategories).toEqual(['A']);
+  });
+
   it('sums the measure per slice for pie (category family)', () => {
     const spec: ChartSpec = {
       type: 'pie',
