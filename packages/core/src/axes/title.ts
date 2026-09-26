@@ -5,112 +5,143 @@ import type { CartesianModel } from '../runtime/cartesian';
 import type { ThemeTokens } from '../theme';
 import { addText } from './text';
 
-export function drawAxisTitles(surface: Surface, model: CartesianModel): void {
-  const { plot, tokens, frame } = model;
-  const f = tokens.font;
-  const baseFont = fontString(f.size.base, f.family, f.weight.medium);
-  const titleHeight = Math.round(f.size.base * 1.35);
-  const chromeGap = frame.density === 'compact' ? 8 : f.size.base;
-  const bottomTitleTop =
-    frame.legendRect && frame.legendPosition === 'bottom'
-      ? frame.legendRect.y - chromeGap - titleHeight
-      : frame.originY + frame.height - titleHeight;
-  const leftTitleAnchor =
-    frame.legendRect && frame.legendPosition === 'left'
-      ? frame.legendRect.x + frame.legendRect.width + chromeGap
-      : frame.originX;
+/**
+ * Precomputed axis-title placement facts. Both orientations use the same title
+ * strings and anchors; only which title goes bottom vs. left changes.
+ */
+interface AxisTitleState {
+  xTitle?: string;
+  yTitle?: string;
+  baseFont: string;
+  titleHeight: number;
+  bottomTitleTop: number;
+  leftTitleAnchor: number;
+}
 
-  const xTitle =
-    model.spec.axes?.x?.show === false
-      ? undefined
-      : (model.spec.axes?.x?.title ?? model.spec.encoding.x.title);
-  const yTitle =
-    model.spec.axes?.y?.show === false
-      ? undefined
-      : (model.spec.axes?.y?.title ?? model.spec.encoding.y.title);
-  if (frame.dropped?.includes('axis-titles')) {
-    if (xTitle)
-      surface.labels?.omit({
-        role: 'axis-title',
-        reason: 'frame',
-        required: true,
-        example: xTitle,
-        axis: 'x',
-        path: model.spec.axes?.x?.title != null ? '/axes/x/title' : '/encoding/x/title',
-      });
-    if (yTitle)
-      surface.labels?.omit({
-        role: 'axis-title',
-        reason: 'frame',
-        required: true,
-        example: yTitle,
-        axis: 'y',
-        path: model.spec.axes?.y?.title != null ? '/axes/y/title' : '/encoding/y/title',
-      });
+export function drawAxisTitles(surface: Surface, model: CartesianModel): void {
+  const state = axisTitleState(model);
+  if (model.frame.dropped?.includes('axis-titles')) {
+    omitDroppedAxisTitles(surface, model, state);
     return;
   }
 
   if (model.orientation === 'horizontal') {
-    // Value title along the bottom; category title down the left, rotated.
-    if (yTitle) {
-      addText(surface, baseFont, {
-        left: plot.x + plot.width / 2,
-        top: bottomTitleTop,
-        text: yTitle,
-        color: tokens.color.text,
-        size: f.size.base,
-        weight: f.weight.medium,
-        transform: 'translateX(-50%)',
-        maxWidth: plot.width,
-        role: 'axis-title',
-        axis: 'y',
-      });
-    }
-    if (xTitle) {
-      addText(surface, baseFont, {
-        left: leftTitleAnchor + Math.round(f.size.base * 0.4),
-        top: plot.y + plot.height / 2,
-        text: xTitle,
-        color: tokens.color.text,
-        size: f.size.base,
-        weight: f.weight.medium,
-        transform: 'translate(-50%, -50%) rotate(-90deg)',
-        maxWidth: plot.height,
-        role: 'axis-title',
-        axis: 'x',
-      });
-    }
+    drawHorizontalAxisTitles(surface, model, state);
     return;
   }
+  drawVerticalAxisTitles(surface, model, state);
+}
 
-  if (xTitle) {
-    addText(surface, baseFont, {
-      left: plot.x + plot.width / 2,
-      top: bottomTitleTop,
-      text: xTitle,
-      color: tokens.color.text,
-      size: f.size.base,
-      weight: f.weight.medium,
-      transform: 'translateX(-50%)',
-      maxWidth: plot.width,
+/** Resolve title text and chrome-aware anchors once for both orientations. */
+function axisTitleState(model: CartesianModel): AxisTitleState {
+  const { tokens, frame } = model;
+  const f = tokens.font;
+  const titleHeight = Math.round(f.size.base * 1.35);
+  const chromeGap = frame.density === 'compact' ? 8 : f.size.base;
+  return {
+    xTitle: model.spec.axes?.x?.show === false
+      ? undefined
+      : (model.spec.axes?.x?.title ?? model.spec.encoding.x.title),
+    yTitle: model.spec.axes?.y?.show === false
+      ? undefined
+      : (model.spec.axes?.y?.title ?? model.spec.encoding.y.title),
+    baseFont: fontString(f.size.base, f.family, f.weight.medium),
+    titleHeight,
+    bottomTitleTop: frame.legendRect && frame.legendPosition === 'bottom'
+      ? frame.legendRect.y - chromeGap - titleHeight
+      : frame.originY + frame.height - titleHeight,
+    leftTitleAnchor: frame.legendRect && frame.legendPosition === 'left'
+      ? frame.legendRect.x + frame.legendRect.width + chromeGap
+      : frame.originX,
+  };
+}
+
+/**
+ * Frame compaction can drop axis-title chrome before drawing. Suppressed-title
+ * records keep reports honest about identifying text that did not fit.
+ */
+function omitDroppedAxisTitles(surface: Surface, model: CartesianModel, state: AxisTitleState): void {
+  if (state.xTitle) {
+    surface.labels?.omit({
       role: 'axis-title',
+      reason: 'frame',
+      required: true,
+      example: state.xTitle,
       axis: 'x',
+      path: model.spec.axes?.x?.title != null ? '/axes/x/title' : '/encoding/x/title',
     });
   }
-  if (yTitle) {
-    addText(surface, baseFont, {
-      left: leftTitleAnchor + Math.round(f.size.base * 0.4),
-      top: plot.y + plot.height / 2,
-      text: yTitle,
-      color: tokens.color.text,
-      size: f.size.base,
-      weight: f.weight.medium,
-      transform: 'translate(-50%, -50%) rotate(-90deg)',
-      maxWidth: plot.height,
+  if (state.yTitle) {
+    surface.labels?.omit({
       role: 'axis-title',
+      reason: 'frame',
+      required: true,
+      example: state.yTitle,
       axis: 'y',
+      path: model.spec.axes?.y?.title != null ? '/axes/y/title' : '/encoding/y/title',
     });
   }
+}
+
+/** In horizontal mode, y is the bottom value axis and x is the left category axis. */
+function drawHorizontalAxisTitles(surface: Surface, model: CartesianModel, state: AxisTitleState): void {
+  // Value title along the bottom; category title down the left, rotated.
+  if (state.yTitle) drawBottomAxisTitle(surface, model, state, state.yTitle, 'y');
+  if (state.xTitle) drawLeftAxisTitle(surface, model, state, state.xTitle, 'x');
+}
+
+/** In standard vertical mode, x is bottom and y is the rotated left title. */
+function drawVerticalAxisTitles(surface: Surface, model: CartesianModel, state: AxisTitleState): void {
+  if (state.xTitle) drawBottomAxisTitle(surface, model, state, state.xTitle, 'x');
+  if (state.yTitle) drawLeftAxisTitle(surface, model, state, state.yTitle, 'y');
+}
+
+/** Draw a centered title below the plot, optionally above a bottom legend. */
+function drawBottomAxisTitle(
+  surface: Surface,
+  model: CartesianModel,
+  state: AxisTitleState,
+  text: string,
+  axis: 'x' | 'y',
+): void {
+  const { plot, tokens } = model;
+  const f = tokens.font;
+  addText(surface, state.baseFont, {
+    left: plot.x + plot.width / 2,
+    top: state.bottomTitleTop,
+    text,
+    color: tokens.color.text,
+    size: f.size.base,
+    weight: f.weight.medium,
+    transform: 'translateX(-50%)',
+    maxWidth: plot.width,
+    role: 'axis-title',
+    axis,
+  });
+}
+
+/** Draw a rotated title in the left gutter beside the plot. */
+function drawLeftAxisTitle(
+  surface: Surface,
+  model: CartesianModel,
+  state: AxisTitleState,
+  text: string,
+  axis: 'x' | 'y',
+): void {
+  const { plot, tokens } = model;
+  const f = tokens.font;
+  addText(surface, state.baseFont, {
+    left: state.leftTitleAnchor + Math.round(f.size.base * 0.4),
+    top: plot.y + plot.height / 2,
+    text,
+    color: tokens.color.text,
+    size: f.size.base,
+    weight: f.weight.medium,
+    transform: 'translate(-50%, -50%) rotate(-90deg)',
+    maxWidth: plot.height,
+    role: 'axis-title',
+    axis,
+  });
 }
 
 export function drawTitle(
@@ -174,4 +205,3 @@ export function drawTitle(
     });
   }
 }
-

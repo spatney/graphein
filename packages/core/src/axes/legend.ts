@@ -5,164 +5,247 @@ import { fitLabel, recordLabel } from '../render/labelLedger';
 import type { PositionedLegendItem } from '../layout';
 import type { CartesianModel } from '../runtime/cartesian';
 
+/**
+ * Small bundle of legend drawing facts shared by the canvas and DOM paths.
+ * Keeping the same font, swatch size and text budget in one object prevents
+ * the two paths from drifting and preserves identical label-ledger geometry.
+ */
+interface LegendDrawContext {
+  /** Pixel font size used for legend labels and ledger boxes. */
+  fontSize: number;
+  /** CSS/canvas font string used for measurement and painting. */
+  legendFont: string;
+  /** Swatch side length; line swatches intentionally extend a few pixels. */
+  swatch: number;
+  /** Maximum label width before ellipsis, supplied by frame layout. */
+  budget: number;
+  textColor: string;
+  mutedColor: string;
+}
+
 export function drawLegend(
   surface: Surface,
   items: PositionedLegendItem[],
   model: CartesianModel,
 ): void {
-  const f = model.tokens.font;
-  const frame = model.frame;
-  const legendFont = fontString(f.size.small, f.family, f.weight.normal);
-  const swatch = 11;
-  const budget = frame.legendLabelMaxWidth;
-  const record = (
-    text: string,
-    full: string,
-    truncated: boolean,
-    x: number,
-    midY: number,
-    color = model.tokens.color.text,
-  ): void => {
-    recordLabel(surface.labels, {
-      role: 'legend',
-      text,
-      fullText: full,
-      truncated,
-      box: {
-        x,
-        y: midY - f.size.small * 0.6,
-        width: measureText(text, legendFont).width,
-        height: f.size.small * 1.2,
-      },
-      angle: 0,
-      size: f.size.small,
-      budget,
-      color,
-      opacity: 1,
-      background: surface.evidence?.background,
-      path: '/legend',
-    });
-  };
-  const overflowText = frame.legendOverflow > 0 ? `+${frame.legendOverflow} more` : null;
+  const ctx = legendContext(model);
+  const overflowText = model.frame.legendOverflow > 0 ? `+${model.frame.legendOverflow} more` : null;
   surface.labels?.omit({
     role: 'legend',
     reason: 'space',
     required: true,
-    count: frame.legendOverflow ?? 0,
+    count: model.frame.legendOverflow ?? 0,
     path: '/legend',
   });
 
   if (surface.headless) {
-    const ctx = surface.marks.ctx;
-    for (const item of items) {
-      const midY = item.y + swatch / 2;
-      const textX = item.x + legendSwatchWidth(item.symbol, swatch) + 6;
-      const fitted = fitLabel(item.label, budget, legendFont);
-      paintLegendSwatch(ctx, item.x, midY, item.symbol, item.color, swatch);
-      paintCanvasText(ctx, {
-        x: textX,
-        y: midY,
-        text: fitted.text,
-        font: legendFont,
-        color: model.tokens.color.text,
-        size: f.size.small,
-        baseline: 'middle',
-      });
-      record(fitted.text, item.label, fitted.truncated, textX, midY);
-    }
-    if (overflowText && frame.legendOverflowRect) {
-      const r = frame.legendOverflowRect;
-      paintCanvasText(ctx, {
-        x: r.x,
-        y: r.y + r.height / 2,
-        text: overflowText,
-        font: legendFont,
-        color: model.tokens.color.textMuted,
-        size: f.size.small,
-        baseline: 'middle',
-      });
-      record(
-        overflowText,
-        overflowText,
-        false,
-        r.x,
-        r.y + r.height / 2,
-        model.tokens.color.textMuted,
-      );
-    }
+    drawHeadlessLegend(surface, items, model, ctx, overflowText);
     return;
   }
 
-  const overlay = surface.overlay;
+  drawDomLegend(surface, items, model, ctx, overflowText);
+}
+
+function legendContext(model: CartesianModel): LegendDrawContext {
+  const f = model.tokens.font;
+  return {
+    fontSize: f.size.small,
+    legendFont: fontString(f.size.small, f.family, f.weight.normal),
+    swatch: 11,
+    budget: model.frame.legendLabelMaxWidth,
+    textColor: model.tokens.color.text,
+    mutedColor: model.tokens.color.textMuted,
+  };
+}
+
+/**
+ * Record exactly the same legend text bounds the monolithic renderer used.
+ * The report relies on these records for clipping, collision and contrast
+ * diagnostics, so this helper is shared by headless and DOM rendering.
+ */
+function recordLegendLabel(
+  surface: Surface,
+  ctx: LegendDrawContext,
+  text: string,
+  full: string,
+  truncated: boolean,
+  x: number,
+  midY: number,
+  color = ctx.textColor,
+): void {
+  recordLabel(surface.labels, {
+    role: 'legend',
+    text,
+    fullText: full,
+    truncated,
+    box: {
+      x,
+      y: midY - ctx.fontSize * 0.6,
+      width: measureText(text, ctx.legendFont).width,
+      height: ctx.fontSize * 1.2,
+    },
+    angle: 0,
+    size: ctx.fontSize,
+    budget: ctx.budget,
+    color,
+    opacity: 1,
+    background: surface.evidence?.background,
+    path: '/legend',
+  });
+}
+
+/** Paint legend rows directly onto the marks canvas for headless rendering. */
+function drawHeadlessLegend(
+  surface: Surface,
+  items: PositionedLegendItem[],
+  model: CartesianModel,
+  ctx: LegendDrawContext,
+  overflowText: string | null,
+): void {
+  const canvas = surface.marks.ctx;
+  for (const item of items) drawHeadlessLegendItem(surface, canvas, item, ctx);
+  if (overflowText && model.frame.legendOverflowRect) {
+    drawHeadlessOverflow(surface, model.frame.legendOverflowRect, overflowText, ctx);
+  }
+}
+
+/** Paint one headless legend item: swatch, fitted text and matching ledger row. */
+function drawHeadlessLegendItem(
+  surface: Surface,
+  canvas: CanvasRenderingContext2D,
+  item: PositionedLegendItem,
+  ctx: LegendDrawContext,
+): void {
+  const midY = item.y + ctx.swatch / 2;
+  const textX = item.x + legendSwatchWidth(item.symbol, ctx.swatch) + 6;
+  const fitted = fitLabel(item.label, ctx.budget, ctx.legendFont);
+  paintLegendSwatch(canvas, item.x, midY, item.symbol, item.color, ctx.swatch);
+  paintCanvasText(canvas, {
+    x: textX,
+    y: midY,
+    text: fitted.text,
+    font: ctx.legendFont,
+    color: ctx.textColor,
+    size: ctx.fontSize,
+    baseline: 'middle',
+  });
+  recordLegendLabel(surface, ctx, fitted.text, item.label, fitted.truncated, textX, midY);
+}
+
+/** Paint the "+N more" overflow chip in the headless legend path. */
+function drawHeadlessOverflow(
+  surface: Surface,
+  rect: NonNullable<CartesianModel['frame']['legendOverflowRect']>,
+  text: string,
+  ctx: LegendDrawContext,
+): void {
+  paintCanvasText(surface.marks.ctx, {
+    x: rect.x,
+    y: rect.y + rect.height / 2,
+    text,
+    font: ctx.legendFont,
+    color: ctx.mutedColor,
+    size: ctx.fontSize,
+    baseline: 'middle',
+  });
+  recordLegendLabel(surface, ctx, text, text, false, rect.x, rect.y + rect.height / 2, ctx.mutedColor);
+}
+
+/** Build DOM legend rows with the same positioning used by the canvas path. */
+function drawDomLegend(
+  surface: Surface,
+  items: PositionedLegendItem[],
+  model: CartesianModel,
+  ctx: LegendDrawContext,
+  overflowText: string | null,
+): void {
   for (const item of items) {
-    const row = document.createElement('div');
-    row.style.position = 'absolute';
-    row.style.left = `${item.x}px`;
-    row.style.top = `${item.y}px`;
-    row.style.display = 'flex';
-    row.style.alignItems = 'center';
-    row.style.gap = '6px';
-    row.style.pointerEvents = 'none';
-
-    const swatchEl = document.createElement('span');
-    const size = swatch;
-    swatchEl.style.flex = '0 0 auto';
-    swatchEl.style.background = item.color;
-    if (item.symbol === 'circle') {
-      swatchEl.style.width = `${size}px`;
-      swatchEl.style.height = `${size}px`;
-      swatchEl.style.borderRadius = '50%';
-    } else if (item.symbol === 'line') {
-      swatchEl.style.width = `${size + 3}px`;
-      swatchEl.style.height = '3px';
-      swatchEl.style.borderRadius = '2px';
-    } else {
-      swatchEl.style.width = `${size}px`;
-      swatchEl.style.height = `${size}px`;
-      swatchEl.style.borderRadius = '2px';
-    }
-
-    const label = document.createElement('span');
-    const fitted = fitLabel(item.label, budget, legendFont);
-    label.textContent = fitted.text;
-    if (fitted.truncated) label.title = item.label;
-    label.style.font = legendFont;
-    label.style.fontSize = `${f.size.small}px`;
-    label.style.color = model.tokens.color.text;
-    label.style.whiteSpace = 'nowrap';
-
-    row.appendChild(swatchEl);
-    row.appendChild(label);
-    overlay.appendChild(row);
-    record(
+    surface.overlay.appendChild(createLegendRow(item, ctx));
+    const fitted = fitLabel(item.label, ctx.budget, ctx.legendFont);
+    recordLegendLabel(
+      surface,
+      ctx,
       fitted.text,
       item.label,
       fitted.truncated,
-      item.x + legendSwatchWidth(item.symbol, swatch) + 6,
-      item.y + swatch / 2,
+      item.x + legendSwatchWidth(item.symbol, ctx.swatch) + 6,
+      item.y + ctx.swatch / 2,
     );
   }
+  if (overflowText && model.frame.legendOverflowRect) {
+    drawDomOverflow(surface, model.frame.legendOverflowRect, overflowText, ctx);
+  }
+}
 
-  if (overflowText && frame.legendOverflowRect) {
-    const r = frame.legendOverflowRect;
-    const chip = document.createElement('div');
-    chip.textContent = overflowText;
-    chip.style.position = 'absolute';
-    chip.style.left = `${r.x}px`;
-    chip.style.top = `${r.y}px`;
-    chip.style.font = legendFont;
-    chip.style.fontSize = `${f.size.small}px`;
-    chip.style.color = model.tokens.color.textMuted;
-    chip.style.whiteSpace = 'nowrap';
-    chip.style.pointerEvents = 'none';
-    overlay.appendChild(chip);
-    record(
-      overflowText,
-      overflowText,
-      false,
-      r.x,
-      r.y + r.height / 2,
-      model.tokens.color.textMuted,
-    );
+/** Create the absolutely-positioned flex row that hosts a swatch and label. */
+function createLegendRow(item: PositionedLegendItem, ctx: LegendDrawContext): HTMLDivElement {
+  const row = document.createElement('div');
+  row.style.position = 'absolute';
+  row.style.left = `${item.x}px`;
+  row.style.top = `${item.y}px`;
+  row.style.display = 'flex';
+  row.style.alignItems = 'center';
+  row.style.gap = '6px';
+  row.style.pointerEvents = 'none';
+  row.appendChild(createSwatchElement(item, ctx.swatch));
+  row.appendChild(createLegendLabelElement(item, ctx));
+  return row;
+}
+
+/**
+ * Match the original swatch CSS exactly: circles, short lines and square
+ * rounded rectangles each have slightly different dimensions.
+ */
+function createSwatchElement(item: PositionedLegendItem, swatch: number): HTMLSpanElement {
+  const swatchEl = document.createElement('span');
+  swatchEl.style.flex = '0 0 auto';
+  swatchEl.style.background = item.color;
+  if (item.symbol === 'circle') {
+    swatchEl.style.width = `${swatch}px`;
+    swatchEl.style.height = `${swatch}px`;
+    swatchEl.style.borderRadius = '50%';
+  } else if (item.symbol === 'line') {
+    swatchEl.style.width = `${swatch + 3}px`;
+    swatchEl.style.height = '3px';
+    swatchEl.style.borderRadius = '2px';
+  } else {
+    swatchEl.style.width = `${swatch}px`;
+    swatchEl.style.height = `${swatch}px`;
+    swatchEl.style.borderRadius = '2px';
   }
+  return swatchEl;
+}
+
+/** Fit and style the DOM label while preserving the full text in title. */
+function createLegendLabelElement(item: PositionedLegendItem, ctx: LegendDrawContext): HTMLSpanElement {
+  const label = document.createElement('span');
+  const fitted = fitLabel(item.label, ctx.budget, ctx.legendFont);
+  label.textContent = fitted.text;
+  if (fitted.truncated) label.title = item.label;
+  label.style.font = ctx.legendFont;
+  label.style.fontSize = `${ctx.fontSize}px`;
+  label.style.color = ctx.textColor;
+  label.style.whiteSpace = 'nowrap';
+  return label;
+}
+
+/** Append the DOM overflow chip and record its text in the ledger. */
+function drawDomOverflow(
+  surface: Surface,
+  rect: NonNullable<CartesianModel['frame']['legendOverflowRect']>,
+  text: string,
+  ctx: LegendDrawContext,
+): void {
+  const chip = document.createElement('div');
+  chip.textContent = text;
+  chip.style.position = 'absolute';
+  chip.style.left = `${rect.x}px`;
+  chip.style.top = `${rect.y}px`;
+  chip.style.font = ctx.legendFont;
+  chip.style.fontSize = `${ctx.fontSize}px`;
+  chip.style.color = ctx.mutedColor;
+  chip.style.whiteSpace = 'nowrap';
+  chip.style.pointerEvents = 'none';
+  surface.overlay.appendChild(chip);
+  recordLegendLabel(surface, ctx, text, text, false, rect.x, rect.y + rect.height / 2, ctx.mutedColor);
 }
