@@ -22,6 +22,12 @@
 import { ExpressionError } from './error';
 import { tokenize, type Token } from './tokenize';
 
+/** Maximum calculate expression source length accepted by the parser. */
+export const MAX_EXPRESSION_LENGTH = 10_000;
+
+/** Maximum AST / parenthesis nesting depth accepted by the parser and evaluator. */
+export const MAX_EXPRESSION_DEPTH = 100;
+
 export type Node =
   | { type: 'num'; value: number }
   | { type: 'str'; value: string }
@@ -43,6 +49,7 @@ const MULTIPLICATIVE = new Set(['*', '/', '%']);
 class Parser {
   private readonly tokens: Token[];
   private pos = 0;
+  private depth = 0;
 
   constructor(tokens: Token[]) {
     this.tokens = tokens;
@@ -69,14 +76,38 @@ class Parser {
     this.pos++;
   }
 
+  private enter(t: Token = this.peek()): void {
+    this.depth++;
+    if (this.depth > MAX_EXPRESSION_DEPTH * 12) {
+      throw new ExpressionError(`Expression nesting exceeds ${MAX_EXPRESSION_DEPTH} levels.`, t.pos);
+    }
+  }
+
+  private leave(): void {
+    this.depth--;
+  }
+
   parse(): Node {
-    const node = this.parseTernary();
+    const node = this.guarded(() => this.parseTernary());
     const t = this.peek();
     if (t.type !== 'eof') throw new ExpressionError(`Unexpected ${describe(t)}.`, t.pos);
     return node;
   }
 
+  private guarded<T>(fn: () => T): T {
+    this.enter();
+    try {
+      return fn();
+    } finally {
+      this.leave();
+    }
+  }
+
   private parseTernary(): Node {
+    return this.guarded(() => this.parseTernaryInner());
+  }
+
+  private parseTernaryInner(): Node {
     const test = this.parseBinary(0);
     if (this.isOp('?')) {
       this.eat('?');
@@ -90,6 +121,10 @@ class Parser {
 
   /** Precedence-climbing for the binary/logical operator levels. */
   private parseBinary(minLevel: number): Node {
+    return this.guarded(() => this.parseBinaryInner(minLevel));
+  }
+
+  private parseBinaryInner(minLevel: number): Node {
     let left = this.parseUnary();
     for (;;) {
       const t = this.peek();
@@ -108,6 +143,10 @@ class Parser {
   }
 
   private parseUnary(): Node {
+    return this.guarded(() => this.parseUnaryInner());
+  }
+
+  private parseUnaryInner(): Node {
     const t = this.peek();
     if (t.type === 'op' && (t.value === '!' || t.value === '-' || t.value === '+')) {
       this.next();
@@ -117,6 +156,10 @@ class Parser {
   }
 
   private parsePostfix(): Node {
+    return this.guarded(() => this.parsePostfixInner());
+  }
+
+  private parsePostfixInner(): Node {
     let node = this.parsePrimary();
     for (;;) {
       if (this.isOp('.')) {
@@ -137,6 +180,10 @@ class Parser {
   }
 
   private parsePrimary(): Node {
+    return this.guarded(() => this.parsePrimaryInner());
+  }
+
+  private parsePrimaryInner(): Node {
     const t = this.next();
     if (t.type === 'num') return { type: 'num', value: t.value as number };
     if (t.type === 'str') return { type: 'str', value: t.value as string };
@@ -193,5 +240,18 @@ export function parse(src: string): Node {
   if (typeof src !== 'string' || src.trim() === '') {
     throw new ExpressionError('Expression must be a non-empty string.', 0);
   }
-  return new Parser(tokenize(src)).parse();
+  if (src.length > MAX_EXPRESSION_LENGTH) {
+    throw new ExpressionError(`Expression length exceeds ${MAX_EXPRESSION_LENGTH} characters.`, MAX_EXPRESSION_LENGTH);
+  }
+  const tokens = tokenize(src);
+  let nesting = 0;
+  for (const token of tokens) {
+    if (token.type !== 'op') continue;
+    if (token.value === '(' || token.value === '[') nesting++;
+    if (nesting > MAX_EXPRESSION_DEPTH) {
+      throw new ExpressionError(`Expression nesting exceeds ${MAX_EXPRESSION_DEPTH} levels.`, token.pos);
+    }
+    if (token.value === ')' || token.value === ']') nesting = Math.max(0, nesting - 1);
+  }
+  return new Parser(tokens).parse();
 }

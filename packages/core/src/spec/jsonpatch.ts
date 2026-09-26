@@ -24,6 +24,7 @@ function clone<T>(value: T): T {
 
 /** Decode a single JSON Pointer reference token (~1 → /, ~0 → ~). */
 function decode(token: string): string {
+  if (/~(?:[^01]|$)/.test(token)) throw new Error(`Invalid JSON Pointer token: ${token}`);
   return token.replace(/~1/g, '/').replace(/~0/g, '~');
 }
 
@@ -54,8 +55,29 @@ function isObject(v: unknown): v is Record<string, unknown> {
   return v !== null && typeof v === 'object' && !Array.isArray(v) && !(v instanceof Date);
 }
 
+function isBlockedSegment(seg: string): boolean {
+  return seg === '__proto__' || seg === 'constructor' || seg === 'prototype';
+}
+
+function hasOwn(obj: Record<string, unknown>, key: string): boolean {
+  return Object.prototype.hasOwnProperty.call(obj, key);
+}
+
+function arrayIndex(seg: string, allowAppend: boolean): number | 'append' | null {
+  if (seg === '-') return allowAppend ? 'append' : null;
+  if (!/^(0|[1-9]\d*)$/.test(seg)) return null;
+  const index = Number(seg);
+  return Number.isSafeInteger(index) ? index : null;
+}
+
 function applyOne(doc: unknown, op: JsonPatchOp): unknown {
-  const segments = parsePointer(op.path);
+  let segments: string[];
+  try {
+    segments = parsePointer(op.path);
+  } catch {
+    return doc;
+  }
+  if (segments.some(isBlockedSegment)) return doc;
   if (segments.length === 0) {
     // Whole-document replace/add; remove of root is a no-op we ignore.
     return op.op === 'remove' ? doc : (op as { value: unknown }).value;
@@ -66,8 +88,11 @@ function applyOne(doc: unknown, op: JsonPatchOp): unknown {
   for (let i = 0; i < segments.length - 1; i++) {
     const seg = segments[i];
     if (Array.isArray(parent)) {
-      parent = parent[Number(seg)];
+      const idx = arrayIndex(seg, false);
+      if (idx === null || idx === 'append' || idx < 0 || idx >= parent.length) return doc;
+      parent = parent[idx];
     } else if (isObject(parent)) {
+      if (!hasOwn(parent, seg)) return doc;
       parent = parent[seg];
     } else {
       // Path does not resolve; skip this op rather than throw — repair is best-effort.
@@ -79,18 +104,19 @@ function applyOne(doc: unknown, op: JsonPatchOp): unknown {
   const key = segments[segments.length - 1];
 
   if (Array.isArray(parent)) {
-    const idx = key === '-' ? parent.length : Number(key);
-    if (Number.isNaN(idx)) return doc;
+    const parsed = arrayIndex(key, op.op === 'add');
+    if (parsed === null) return doc;
+    const idx = parsed === 'append' ? parent.length : parsed;
     if (op.op === 'remove') {
       if (idx >= 0 && idx < parent.length) parent.splice(idx, 1);
     } else if (op.op === 'add') {
-      parent.splice(Math.min(idx, parent.length), 0, op.value);
+      if (idx >= 0 && idx <= parent.length) parent.splice(idx, 0, op.value);
     } else {
       if (idx >= 0 && idx < parent.length) parent[idx] = op.value;
     }
   } else if (isObject(parent)) {
     if (op.op === 'remove') {
-      delete parent[key];
+      if (hasOwn(parent, key)) delete parent[key];
     } else {
       parent[key] = (op as { value: unknown }).value;
     }
