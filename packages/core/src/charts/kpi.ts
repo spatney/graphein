@@ -648,12 +648,46 @@ export function drawKpi(
     return;
   }
 
+  renderKpiDom(surface, kpi, tokens, size, {
+    ...{
+      align,
+      valueSize,
+      displayText,
+      numberBudget,
+      unitBudget,
+      delta,
+      comparisons,
+      sparkValues: displaySparkValues,
+      markers,
+      geom,
+    },
+    dataLength: data.length,
+    rect,
+    sketch,
+    recordPrimaryValue,
+  });
+}
+
+interface KpiDomPaint extends KpiPaint {
+  dataLength: number;
+  rect: Rect;
+  sketch: ResolvedSketch | null;
+  recordPrimaryValue(box?: Rect): void;
+}
+
+function renderKpiDom(
+  surface: Surface,
+  kpi: KpiSpec,
+  tokens: ThemeTokens,
+  size: Size,
+  p: KpiDomPaint,
+): void {
   const card = document.createElement('div');
   card.style.position = 'absolute';
-  card.style.left = `${rect.x}px`;
-  card.style.top = `${rect.y}px`;
-  card.style.width = `${rect.width}px`;
-  card.style.height = `${rect.height}px`;
+  card.style.left = `${p.rect.x}px`;
+  card.style.top = `${p.rect.y}px`;
+  card.style.width = `${p.rect.width}px`;
+  card.style.height = `${p.rect.height}px`;
   card.style.boxSizing = 'border-box';
   // No self-drawn background/border: the KPI renders transparently onto the
   // surface like every other visual, so the container (or dashboard cell) owns
@@ -661,8 +695,8 @@ export function drawKpi(
   card.style.overflow = 'hidden';
   card.style.pointerEvents = 'none';
 
-  const ox = rect.x;
-  const oy = rect.y;
+  const ox = p.rect.x;
+  const oy = p.rect.y;
   const addAt = (el: HTMLElement, left: number, top: number, width: number): void => {
     el.style.position = 'absolute';
     el.style.left = `${left - ox}px`;
@@ -671,151 +705,26 @@ export function drawKpi(
     card.appendChild(el);
   };
 
-  if (kpi.label && geom.labelY >= 0) {
-    const el = document.createElement('div');
-    el.textContent = kpi.label;
-    el.title = kpi.label;
-    Object.assign(el.style, {
-      color: tokens.color.textMuted,
-      fontFamily: tokens.font.family,
-      fontSize: `${geom.labelSize}px`,
-      fontWeight: String(tokens.font.weight.medium),
-      lineHeight: '1.25',
-      textAlign: align === 'start' ? 'left' : align === 'end' ? 'right' : 'center',
-      overflow: 'hidden',
-      textOverflow: 'ellipsis',
-      whiteSpace: 'nowrap',
-    } as Partial<CSSStyleDeclaration>);
-    addAt(el, geom.left, geom.labelY, geom.contentWidth);
-  }
-
-  const valueWrap = document.createElement('div');
-  valueWrap.style.display = 'flex';
-  valueWrap.style.alignItems = 'baseline';
-  valueWrap.style.justifyContent = flexAlign(align);
-  valueWrap.style.gap = '0.12em';
-  valueWrap.style.height = `${geom.valueH}px`;
-  valueWrap.style.overflow = 'hidden';
-  const num = document.createElement('div');
-  num.textContent = displayText;
-  num.title = displayText;
-  Object.assign(num.style, {
-    color: kpi.color ?? tokens.color.text,
-    fontFamily: tokens.font.family,
-    fontSize: `${valueSize}px`,
-    fontWeight: String(tokens.font.weight.bold),
-    letterSpacing: '-0.03em',
-    lineHeight: '1.02',
-    overflow: 'hidden',
-    textOverflow: 'ellipsis',
-    whiteSpace: 'nowrap',
-    maxWidth: `${numberBudget}px`,
-    minWidth: '0',
-  } as Partial<CSSStyleDeclaration>);
-  valueWrap.appendChild(num);
-  if (kpi.unit) {
-    const unit = document.createElement('div');
-    unit.textContent = kpi.unit;
-    unit.title = kpi.unit;
-    Object.assign(unit.style, {
-      color: tokens.color.textMuted,
-      fontFamily: tokens.font.family,
-      fontSize: `${unitFontSize(valueSize)}px`,
-      fontWeight: String(tokens.font.weight.medium),
-      whiteSpace: 'nowrap',
-      flex: '0 0 auto',
-      maxWidth: `${unitBudget}px`,
-      overflow: 'hidden',
-      textOverflow: 'ellipsis',
-    } as Partial<CSSStyleDeclaration>);
-    valueWrap.appendChild(unit);
-  }
-  addAt(valueWrap, geom.left, geom.valueY, geom.contentWidth);
-
-  if (hasDelta && geom.deltaY >= 0 && delta != null) {
-    const positive = delta >= 0;
-    const el = document.createElement('div');
-    el.textContent = `${positive ? '▲' : '▼'} ${formatDelta(delta, kpi.format)}`;
-    Object.assign(el.style, {
-      color: statusTextColor(positive, tokens),
-      fontFamily: tokens.font.family,
-      fontSize: `${geom.deltaSize}px`,
-      fontWeight: String(tokens.font.weight.medium),
-      lineHeight: '1.2',
-      textAlign: align === 'start' ? 'left' : align === 'end' ? 'right' : 'center',
-      whiteSpace: 'nowrap',
-    } as Partial<CSSStyleDeclaration>);
-    addAt(el, geom.left, geom.deltaY, geom.contentWidth);
-  }
-
-  if (geom.spark) {
-    const node = sketch
-      ? buildSparklineCanvas(tokens, geom.spark.width, geom.spark.height, displaySparkValues, markers, sketch)
-      : buildSparkline(tokens, geom.spark.width, geom.spark.height, displaySparkValues, markers, surface);
-    if (node) addAt(node as unknown as HTMLElement, geom.spark.x, geom.spark.y, geom.spark.width);
-  }
-
-  if (comparisons.length > 0 && geom.dividerY >= 0) {
-    const divider = document.createElement('div');
-    divider.style.height = '1px';
-    divider.style.background = tokens.color.border;
-    addAt(divider, geom.left, geom.dividerY, geom.contentWidth);
-
-    comparisons.forEach((c, i) => {
-      const row = document.createElement('div');
-      row.style.display = 'flex';
-      row.style.alignItems = 'baseline';
-      row.style.gap = '0.5em';
-      row.style.height = `${geom.compRowH}px`;
-      row.style.overflow = 'hidden';
-      const label = document.createElement('span');
-      label.textContent = c.label;
-      label.title = c.label;
-      Object.assign(label.style, {
-        color: tokens.color.text,
-        fontFamily: tokens.font.family,
-        fontSize: `${geom.compSize}px`,
-        fontWeight: String(tokens.font.weight.medium),
-        whiteSpace: 'nowrap',
-        flex: '0 1 auto',
-        maxWidth: '40%',
-        minWidth: '0',
-        overflow: 'hidden',
-        textOverflow: 'ellipsis',
-      } as Partial<CSSStyleDeclaration>);
-      const val = document.createElement('span');
-      val.textContent = c.text;
-      val.title = c.text;
-      Object.assign(val.style, {
-        color: statusTextColor(c.positive, tokens),
-        fontFamily: tokens.font.family,
-        fontSize: `${geom.compSize}px`,
-        fontWeight: String(tokens.font.weight.medium),
-        whiteSpace: 'nowrap',
-        minWidth: '0',
-        overflow: 'hidden',
-        textOverflow: 'ellipsis',
-      } as Partial<CSSStyleDeclaration>);
-      row.appendChild(label);
-      row.appendChild(val);
-      addAt(row, geom.left, geom.compStartY + i * geom.compRowH, geom.contentWidth);
-    });
-  }
+  addKpiLabel(kpi, tokens, p, addAt);
+  const num = addKpiValue(kpi, tokens, p, addAt);
+  addKpiDelta(kpi, tokens, p, addAt);
+  addKpiSparkline(surface, tokens, p, addAt);
+  addKpiComparisons(tokens, p, addAt);
 
   surface.overlay.appendChild(card);
   const titleLabels = surface.labels?.records.filter((label) => label.role === 'title' || label.role === 'subtitle') ?? [];
   surface.collectEvidence = () => {
     const background = kpi.background ?? tokens.color.background;
-    surface.evidence?.reset(size, data.length, background);
+    surface.evidence?.reset(size, p.dataLength, background);
     surface.evidence?.begin(typeof kpi.value === 'number' ? 'literal' : 'aggregate');
     if (typeof kpi.value === 'number') surface.evidence?.data(0, 'literal');
     const rootRect = surface.root?.getBoundingClientRect();
     if (rootRect && rootRect.width > 0) {
       const numberRect = num.getBoundingClientRect();
-      recordPrimaryValue({ x: numberRect.left - rootRect.left, y: numberRect.top - rootRect.top,
+      p.recordPrimaryValue({ x: numberRect.left - rootRect.left, y: numberRect.top - rootRect.top,
         width: numberRect.width, height: numberRect.height });
     } else {
-      recordPrimaryValue();
+      p.recordPrimaryValue();
       surface.evidence?.partial('geometry');
     }
     surface.labels?.clear();
@@ -825,6 +734,184 @@ export function drawKpi(
     }
   };
   surface.collectEvidence();
+}
+
+function addKpiLabel(
+  kpi: KpiSpec,
+  tokens: ThemeTokens,
+  p: KpiDomPaint,
+  addAt: (el: HTMLElement, left: number, top: number, width: number) => void,
+): void {
+  const { geom, align } = p;
+  if (!kpi.label || geom.labelY < 0) return;
+  const el = document.createElement('div');
+  el.textContent = kpi.label;
+  el.title = kpi.label;
+  Object.assign(el.style, {
+    color: tokens.color.textMuted,
+    fontFamily: tokens.font.family,
+    fontSize: `${geom.labelSize}px`,
+    fontWeight: String(tokens.font.weight.medium),
+    lineHeight: '1.25',
+    textAlign: align === 'start' ? 'left' : align === 'end' ? 'right' : 'center',
+    overflow: 'hidden',
+    textOverflow: 'ellipsis',
+    whiteSpace: 'nowrap',
+  } as Partial<CSSStyleDeclaration>);
+  addAt(el, geom.left, geom.labelY, geom.contentWidth);
+}
+
+function addKpiValue(
+  kpi: KpiSpec,
+  tokens: ThemeTokens,
+  p: KpiDomPaint,
+  addAt: (el: HTMLElement, left: number, top: number, width: number) => void,
+): HTMLElement {
+  const { geom } = p;
+  const valueWrap = document.createElement('div');
+  valueWrap.style.display = 'flex';
+  valueWrap.style.alignItems = 'baseline';
+  valueWrap.style.justifyContent = flexAlign(p.align);
+  valueWrap.style.gap = '0.12em';
+  valueWrap.style.height = `${geom.valueH}px`;
+  valueWrap.style.overflow = 'hidden';
+  const num = document.createElement('div');
+  num.textContent = p.displayText;
+  num.title = p.displayText;
+  Object.assign(num.style, {
+    color: kpi.color ?? tokens.color.text,
+    fontFamily: tokens.font.family,
+    fontSize: `${p.valueSize}px`,
+    fontWeight: String(tokens.font.weight.bold),
+    letterSpacing: '-0.03em',
+    lineHeight: '1.02',
+    overflow: 'hidden',
+    textOverflow: 'ellipsis',
+    whiteSpace: 'nowrap',
+    maxWidth: `${p.numberBudget}px`,
+    minWidth: '0',
+  } as Partial<CSSStyleDeclaration>);
+  valueWrap.appendChild(num);
+  addKpiUnit(kpi, tokens, p, valueWrap);
+  addAt(valueWrap, geom.left, geom.valueY, geom.contentWidth);
+  return num;
+}
+
+function addKpiUnit(kpi: KpiSpec, tokens: ThemeTokens, p: KpiDomPaint, valueWrap: HTMLElement): void {
+  if (!kpi.unit) return;
+  const unit = document.createElement('div');
+  unit.textContent = kpi.unit;
+  unit.title = kpi.unit;
+  Object.assign(unit.style, {
+    color: tokens.color.textMuted,
+    fontFamily: tokens.font.family,
+    fontSize: `${unitFontSize(p.valueSize)}px`,
+    fontWeight: String(tokens.font.weight.medium),
+    whiteSpace: 'nowrap',
+    flex: '0 0 auto',
+    maxWidth: `${p.unitBudget}px`,
+    overflow: 'hidden',
+    textOverflow: 'ellipsis',
+  } as Partial<CSSStyleDeclaration>);
+  valueWrap.appendChild(unit);
+}
+
+function addKpiDelta(
+  kpi: KpiSpec,
+  tokens: ThemeTokens,
+  p: KpiDomPaint,
+  addAt: (el: HTMLElement, left: number, top: number, width: number) => void,
+): void {
+  const { geom, delta, align } = p;
+  if (delta == null || geom.deltaY < 0) return;
+  const positive = delta >= 0;
+  const el = document.createElement('div');
+  el.textContent = `${positive ? '▲' : '▼'} ${formatDelta(delta, kpi.format)}`;
+  Object.assign(el.style, {
+    color: statusTextColor(positive, tokens),
+    fontFamily: tokens.font.family,
+    fontSize: `${geom.deltaSize}px`,
+    fontWeight: String(tokens.font.weight.medium),
+    lineHeight: '1.2',
+    textAlign: align === 'start' ? 'left' : align === 'end' ? 'right' : 'center',
+    whiteSpace: 'nowrap',
+  } as Partial<CSSStyleDeclaration>);
+  addAt(el, geom.left, geom.deltaY, geom.contentWidth);
+}
+
+function addKpiSparkline(
+  surface: Surface,
+  tokens: ThemeTokens,
+  p: KpiDomPaint,
+  addAt: (el: HTMLElement, left: number, top: number, width: number) => void,
+): void {
+  const box = p.geom.spark;
+  if (!box) return;
+  const node = p.sketch
+    ? buildSparklineCanvas(tokens, box.width, box.height, p.sparkValues, p.markers, p.sketch)
+    : buildSparkline(tokens, box.width, box.height, p.sparkValues, p.markers, surface);
+  if (node) addAt(node as unknown as HTMLElement, box.x, box.y, box.width);
+}
+
+function addKpiComparisons(
+  tokens: ThemeTokens,
+  p: KpiDomPaint,
+  addAt: (el: HTMLElement, left: number, top: number, width: number) => void,
+): void {
+  const { geom } = p;
+  if (p.comparisons.length === 0 || geom.dividerY < 0) return;
+  const divider = document.createElement('div');
+  divider.style.height = '1px';
+  divider.style.background = tokens.color.border;
+  addAt(divider, geom.left, geom.dividerY, geom.contentWidth);
+  p.comparisons.forEach((c, i) => {
+    addAt(comparisonRow(tokens, geom, c), geom.left, geom.compStartY + i * geom.compRowH, geom.contentWidth);
+  });
+}
+
+function comparisonRow(tokens: ThemeTokens, geom: KpiGeometry, c: ResolvedComparison): HTMLDivElement {
+  const row = document.createElement('div');
+  row.style.display = 'flex';
+  row.style.alignItems = 'baseline';
+  row.style.gap = '0.5em';
+  row.style.height = `${geom.compRowH}px`;
+  row.style.overflow = 'hidden';
+  row.appendChild(comparisonSpan(tokens, geom, c.label, tokens.color.text, true));
+  row.appendChild(comparisonSpan(tokens, geom, c.text, statusTextColor(c.positive, tokens), false));
+  return row;
+}
+
+function comparisonSpan(
+  tokens: ThemeTokens,
+  geom: KpiGeometry,
+  text: string,
+  color: string,
+  label: boolean,
+): HTMLSpanElement {
+  const span = document.createElement('span');
+  span.textContent = text;
+  span.title = text;
+  const base = {
+    color,
+    fontFamily: tokens.font.family,
+    fontSize: `${geom.compSize}px`,
+    fontWeight: String(tokens.font.weight.medium),
+    whiteSpace: 'nowrap',
+  } as Partial<CSSStyleDeclaration>;
+  Object.assign(span.style, label ? {
+    ...base,
+    flex: '0 1 auto',
+    maxWidth: '40%',
+    minWidth: '0',
+    overflow: 'hidden',
+    textOverflow: 'ellipsis',
+  } : {
+    ...base,
+    minWidth: '0',
+    overflow: 'hidden',
+    textOverflow: 'ellipsis',
+  });
+  return span;
 }
 
 interface KpiPaint {
@@ -873,6 +960,37 @@ function drawKpiCanvas(surface: Surface, kpi: KpiSpec, tokens: ThemeTokens, p: K
   }
 
   // Value (+ unit sharing a baseline).
+  paintKpiCanvasValue(ctx, kpi, tokens, p, paint);
+
+  if (p.delta != null && geom.deltaY >= 0) {
+    const positive = p.delta >= 0;
+    paint({
+      x: alignX(),
+      y: geom.deltaY,
+      text: `${positive ? '▲' : '▼'} ${formatDelta(p.delta, kpi.format)}`,
+      font: fontString(geom.deltaSize, tokens.font.family, tokens.font.weight.medium),
+      color: statusTextColor(positive, tokens),
+      size: geom.deltaSize,
+      align: alignCanvas,
+      baseline: 'top',
+    });
+  }
+
+  if (geom.spark && p.sparkValues.length > 0) {
+    paintSparklineCanvas(ctx, tokens, geom.spark, p.sparkValues, p.markers);
+  }
+
+  paintKpiCanvasComparisons(ctx, tokens, p, paint);
+}
+
+function paintKpiCanvasValue(
+  ctx: CanvasRenderingContext2D,
+  kpi: KpiSpec,
+  tokens: ThemeTokens,
+  p: KpiPaint,
+  paint: (command: CanvasTextCmd, budget?: number, fullText?: string) => void,
+): void {
+  const { geom } = p;
   const unitSize = kpi.unit ? unitFontSize(p.valueSize) : 0;
   const numberFont = fontString(p.valueSize, tokens.font.family, tokens.font.weight.bold);
   const unitFont = kpi.unit ? fontString(unitSize, tokens.font.family, tokens.font.weight.medium) : '';
@@ -918,59 +1036,48 @@ function drawKpiCanvas(surface: Surface, kpi: KpiSpec, tokens: ThemeTokens, p: K
       baseline: 'top',
     }, p.unitBudget, kpi.unit);
   }
+}
 
-  if (p.delta != null && geom.deltaY >= 0) {
-    const positive = p.delta >= 0;
-    paint({
-      x: alignX(),
-      y: geom.deltaY,
-      text: `${positive ? '▲' : '▼'} ${formatDelta(p.delta, kpi.format)}`,
-      font: fontString(geom.deltaSize, tokens.font.family, tokens.font.weight.medium),
-      color: statusTextColor(positive, tokens),
-      size: geom.deltaSize,
-      align: alignCanvas,
-      baseline: 'top',
-    });
-  }
-
-  if (geom.spark && p.sparkValues.length > 0) {
-    paintSparklineCanvas(ctx, tokens, geom.spark, p.sparkValues, p.markers);
-  }
-
-  if (p.comparisons.length > 0 && geom.dividerY >= 0) {
+function paintKpiCanvasComparisons(
+  ctx: CanvasRenderingContext2D,
+  tokens: ThemeTokens,
+  p: KpiPaint,
+  paint: (command: CanvasTextCmd, budget?: number, fullText?: string) => void,
+): void {
+  const { geom } = p;
+  if (p.comparisons.length === 0 || geom.dividerY < 0) return;
+  ctx.save();
+  ctx.fillStyle = tokens.color.border;
+  ctx.fillRect(geom.left, geom.dividerY, geom.contentWidth, 1);
+  ctx.restore();
+  const compFont = fontString(geom.compSize, tokens.font.family, tokens.font.weight.medium);
+  const gap = geom.compSize * 0.5;
+  p.comparisons.forEach((c, i) => {
+    const rowY = geom.compStartY + i * geom.compRowH + geom.compRowH / 2;
     ctx.save();
-    ctx.fillStyle = tokens.color.border;
-    ctx.fillRect(geom.left, geom.dividerY, geom.contentWidth, 1);
+    ctx.font = compFont;
+    const labelBudget = geom.contentWidth * 0.4;
+    const labelW = measureText(ellipsize(c.label, labelBudget, compFont), compFont).width;
     ctx.restore();
-    const compFont = fontString(geom.compSize, tokens.font.family, tokens.font.weight.medium);
-    const gap = geom.compSize * 0.5;
-    p.comparisons.forEach((c, i) => {
-      const rowY = geom.compStartY + i * geom.compRowH + geom.compRowH / 2;
-      ctx.save();
-      ctx.font = compFont;
-      const labelBudget = geom.contentWidth * 0.4;
-      const labelW = measureText(ellipsize(c.label, labelBudget, compFont), compFont).width;
-      ctx.restore();
-      paint({
-        x: geom.left,
-        y: rowY,
-        text: c.label,
-        font: compFont,
-        color: tokens.color.text,
-        size: geom.compSize,
-        align: 'left',
-        baseline: 'middle',
-      }, labelBudget);
-      paint({
-        x: geom.left + labelW + gap,
-        y: rowY,
-        text: c.text,
-        font: compFont,
-        color: statusTextColor(c.positive, tokens),
-        size: geom.compSize,
-        align: 'left',
-        baseline: 'middle',
-      }, Math.max(0, geom.contentWidth - labelW - gap));
-    });
-  }
+    paint({
+      x: geom.left,
+      y: rowY,
+      text: c.label,
+      font: compFont,
+      color: tokens.color.text,
+      size: geom.compSize,
+      align: 'left',
+      baseline: 'middle',
+    }, labelBudget);
+    paint({
+      x: geom.left + labelW + gap,
+      y: rowY,
+      text: c.text,
+      font: compFont,
+      color: statusTextColor(c.positive, tokens),
+      size: geom.compSize,
+      align: 'left',
+      baseline: 'middle',
+    }, Math.max(0, geom.contentWidth - labelW - gap));
+  });
 }
