@@ -24,6 +24,9 @@ function fontFaceSet(): FontFaceSet | undefined {
   }
 }
 
+const readyCallbacks = new Set<() => void>();
+let readyArmed = false;
+
 /** True when at least one web font is still loading. */
 export function fontsLoading(): boolean {
   const fonts = fontFaceSet();
@@ -37,5 +40,16 @@ export function fontsLoading(): boolean {
 export function onFontsReady(cb: () => void): void {
   const fonts = fontFaceSet();
   if (!fonts) return;
-  fonts.ready.then(() => cb()).catch(() => {});
+  readyCallbacks.add(cb);
+  if (readyArmed) return;
+  readyArmed = true;
+  fonts.ready.then(() => {
+    const callbacks = [...readyCallbacks];
+    readyCallbacks.clear();
+    readyArmed = false;
+    for (const callback of callbacks) callback();
+  }).catch(() => {
+    readyCallbacks.clear();
+    readyArmed = false;
+  });
 }

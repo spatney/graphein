@@ -32,6 +32,15 @@ export interface PaintEvidence {
   boundary?: MarkBoundary;
 }
 
+/** Backing-store facts for diagnostics when DPR had to be lowered for safety. */
+export interface BackingStoreEvidence {
+  requestedDpr: number;
+  effectiveDpr: number;
+  pixelWidth: number;
+  pixelHeight: number;
+  clamped: boolean;
+}
+
 /**
  * Lightweight facts from a draw pass. Logical marks are not canvas paint calls:
  * a box/whisker is one box, a pie category one slice, and a line one finite run.
@@ -71,6 +80,7 @@ export interface RenderEvidence {
     clipped: number;
   };
   colors: { samples: PaintEvidence[]; truncated: boolean };
+  backingStore?: BackingStoreEvidence;
   coverage: {
     marks: EvidenceCoverage;
     data: EvidenceCoverage;
@@ -108,14 +118,17 @@ export class EvidenceLedger {
   private boundsOverflow = false;
   private viewport: Rect = { x: 0, y: 0, width: 0, height: 0 };
   background?: string;
+  private backingStoreEvidence?: BackingStoreEvidence;
 
-  reset(size: Size, inputRows = 0, background?: string, clip?: Rect): void {
+  reset(size: Size, inputRows = 0, background?: string, clip?: Rect, backingStore = this.backingStoreEvidence): void {
     this.value = emptyEvidence(inputRows);
     this.paints.clear();
     this.alphas.clear();
     this.boundsOverflow = false;
     this.viewport = clip ?? { x: 0, y: 0, ...size };
     this.background = background;
+    this.backingStoreEvidence = backingStore;
+    if (backingStore) this.value.backingStore = { ...backingStore };
   }
 
   visibleViewport(): Rect {
@@ -241,6 +254,7 @@ export class EvidenceLedger {
       data: { ...v.data },
       geometry: { ...v.geometry, ...(v.geometry.bounds ? { bounds: { ...v.geometry.bounds } } : {}) },
       colors: { samples: v.colors.samples.map((p) => ({ ...p, ...(p.boundary ? { boundary: { ...p.boundary } } : {}) })), truncated: v.colors.truncated },
+      ...(v.backingStore ? { backingStore: { ...v.backingStore } } : {}),
       coverage: { ...v.coverage },
     };
   }

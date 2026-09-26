@@ -53,8 +53,12 @@ function graphemeEnds(text: string): number[] {
  * DOM canvas / heuristic. The context's `font` is overwritten on each measure,
  * so use a dedicated measurement context rather than your drawing context.
  */
-export function setMeasureContext(ctx: CanvasRenderingContext2D | null): void {
+export function setMeasureContext(ctx: CanvasRenderingContext2D | null): () => void {
+  const previous = injectedCtx;
   injectedCtx = ctx;
+  return () => {
+    injectedCtx = previous;
+  };
 }
 
 function getMeasureCtx(): CanvasRenderingContext2D | null {

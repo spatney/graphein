@@ -21,6 +21,7 @@
 import { createCanvas, GlobalFonts } from '@napi-rs/canvas';
 import {
   draft, renderDashboardToContext, renderToContext, setMeasureContext,
+  computeBackingSize,
   type AnySpec, type ChartSpec, type DashboardSpec, type DraftResult,
   type AnyRenderReport, type DashboardRenderReport, type QualityOptions, type QualityResult, type RenderReport,
   type ValidationError,
@@ -146,12 +147,13 @@ export function renderChart(spec: AnySpec, options: RenderImageOptions = {}): No
 
   const fontRegistrations = registerFonts(options.fonts);
 
-  const pxW = Math.max(1, Math.round(width * dpr));
-  const pxH = Math.max(1, Math.round(height * dpr));
+  const backing = computeBackingSize(width, height, dpr);
+  const pxW = backing.pixelWidth;
+  const pxH = backing.pixelHeight;
 
   const canvas = createCanvas(pxW, pxH);
   const ctx = canvas.getContext('2d');
-  ctx.scale(dpr, dpr);
+  ctx.scale(backing.dpr, backing.dpr);
 
   // A dedicated 1×1 context for text measurement so layout uses real font
   // metrics (not the SSR heuristic) without mutating the drawing context.
@@ -160,9 +162,9 @@ export function renderChart(spec: AnySpec, options: RenderImageOptions = {}): No
   // The interaction layer is unused on the static path; give it its own canvas
   // so a stray hover-layer paint can never land on the marks canvas.
   const interactionCtx = createCanvas(pxW, pxH).getContext('2d');
-  interactionCtx.scale(dpr, dpr);
+  interactionCtx.scale(backing.dpr, backing.dpr);
 
-  setMeasureContext(measureCtx as unknown as CanvasRenderingContext2D);
+  const restoreMeasureContext = setMeasureContext(measureCtx as unknown as CanvasRenderingContext2D);
   let report: AnyRenderReport;
   let effectiveSpec = spec;
   let quality: QualityResult | undefined;
@@ -173,6 +175,13 @@ export function renderChart(spec: AnySpec, options: RenderImageOptions = {}): No
       interaction: interactionCtx as unknown as CanvasRenderingContext2D,
       width,
       height,
+      backingStore: {
+        requestedDpr: backing.requestedDpr,
+        effectiveDpr: backing.dpr,
+        pixelWidth: backing.pixelWidth,
+        pixelHeight: backing.pixelHeight,
+        clamped: backing.clamped,
+      },
     };
     if (options.quality) {
       const selected = draft(spec, { target, repair: false, quality: options.quality });
@@ -187,7 +196,7 @@ export function renderChart(spec: AnySpec, options: RenderImageOptions = {}): No
         : renderToContext(target, spec);
     }
   } finally {
-    setMeasureContext(null);
+    restoreMeasureContext();
   }
 
   if (quality) {

@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest';
-import { computeBackingSize } from './sizing';
+import { computeBackingSize, MAX_BACKING_STORE_AREA, MAX_BACKING_STORE_SIDE } from './sizing';
 
 describe('computeBackingSize', () => {
   it('scales backing store by dpr', () => {
@@ -26,5 +26,15 @@ describe('computeBackingSize', () => {
     const b = computeBackingSize(0, 0, 2);
     expect(b.pixelWidth).toBeGreaterThanOrEqual(1);
     expect(b.pixelHeight).toBeGreaterThanOrEqual(1);
+  });
+
+  it('lowers effective DPR to keep huge backing stores within safe limits', () => {
+    const b = computeBackingSize(50000, 40000, 2);
+    expect(b.clamped).toBe(true);
+    expect(b.requestedDpr).toBe(2);
+    expect(b.dpr).toBeLessThan(1);
+    expect(b.pixelWidth).toBeLessThanOrEqual(MAX_BACKING_STORE_SIDE);
+    expect(b.pixelHeight).toBeLessThanOrEqual(MAX_BACKING_STORE_SIDE);
+    expect(b.pixelWidth * b.pixelHeight).toBeLessThanOrEqual(MAX_BACKING_STORE_AREA);
   });
 });

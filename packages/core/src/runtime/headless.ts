@@ -21,6 +21,7 @@ import { resolveTheme, withSketchFont } from '../theme';
 import type { Surface } from '../render/surface';
 import { LabelLedger } from '../render/labelLedger';
 import { EvidenceLedger } from '../render/evidence';
+import type { BackingStoreEvidence } from '../render/evidence';
 import { buildCartesianModel, seriesColorDomain, type CartesianChartSpec } from './cartesian';
 import { buildRenderReport, type RenderReport, type DashboardRenderReport, type AnyRenderReport } from './report';
 import { drawDebugCanvas } from './debug';
@@ -56,6 +57,8 @@ export interface HeadlessTarget {
   clip?: Rect;
   /** Shared selection state for composed static views; absent means a private store. */
   store?: SelectionStore;
+  /** Optional backing-store evidence supplied by a headless canvas host. */
+  backingStore?: BackingStoreEvidence;
   /** The composing host already provides card chrome (same convention as render options). */
   frame?: boolean;
 }
@@ -123,7 +126,7 @@ export function renderToContext(target: HeadlessTarget, spec: ChartSpec | Dashbo
   const filters = resolveFilterValues(spec.filter, store);
   const data = filters.length ? filterRows(baseData, filters) : baseData;
   const effectiveSpec = data === src ? spec : ({ ...spec, data } as ChartSpec);
-  surface.evidence.reset(size, data.length, bg, target.clip);
+  surface.evidence.reset(size, data.length, bg, target.clip, target.backingStore);
 
   // Debug view: no DOM headless, so paint a plain-text dump (type + validation
   // summary + spec JSON). The report still describes the underlying chart.
