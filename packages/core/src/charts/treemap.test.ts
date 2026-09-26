@@ -5,6 +5,7 @@ import type { ChartSpec, TreemapSpec } from '../spec/types';
 import { resolveTheme } from '../theme';
 import type { Surface } from '../render/surface';
 import type { RenderContext } from './index';
+import { renderToContext } from '../runtime/headless';
 import { drawTreemap, layoutTreemap } from './treemap';
 import { createCanvasStub, installCanvasStub, restoreCanvasStub } from '../test/canvasStub';
 
@@ -146,6 +147,30 @@ describe('drawTreemap — smoke', () => {
 
     expect(alphas()).toContain(0.25);
     expect(alphas().filter((a) => a === 1).length).toBeGreaterThan(0);
+  });
+
+
+  it('records a contrasting boundary for pale quantitative tiles', () => {
+    const report = renderToContext(
+      { marks: fakeContext().ctx, width: 820, height: 460 },
+      treemapSpec({
+        data: [
+          { group: 'Core', category: 'Workflow automation', value: 420, growth: 18 },
+          { group: 'Core', category: 'Data sync', value: 310, growth: 11 },
+          { group: 'AI', category: 'Assistant seats', value: 360, growth: 34 },
+          { group: 'Services', category: 'Enablement', value: 90, growth: 6 },
+        ],
+        encoding: {
+          group: { field: 'group' },
+          category: { field: 'category' },
+          value: { field: 'value' },
+          color: { field: 'growth', type: 'quantitative' },
+        },
+        scheme: 'teal',
+      }),
+    );
+
+    expect(report.diagnostics.map((diagnostic) => diagnostic.code)).not.toContain('low-contrast-mark');
   });
 
   it('marks missing quantitative color values as no data in tooltips', () => {

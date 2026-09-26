@@ -382,14 +382,14 @@ function drawTreemapTiles(
   const pen = sketch ? new RoughPen(ctx, sketch) : null;
   const tiles: Tile[] = [];
   const groupRects: GroupRect[] = [];
-  const stroke = tokens.color.background;
+  const stroke = tokens.color.textMuted;
   let represented = 0;
   const drawTile = (tile: Tile) => {
     const alpha = emphasis ? (emphasis.match(tileProbe(treemap, tile)) ? 1 : emphasis.dim) : 1;
     if (alpha !== 1) ctx.globalAlpha = alpha;
     drawRect(ctx, pen, tile.rect, tile.fill, tile.fillCss, stroke);
     if (tile.rect.width > 0 && tile.rect.height > 0) {
-      surface.evidence?.mark('tile', tile.rect.x, tile.rect.y, tile.rect.width, tile.rect.height, tile.fillCss, alpha, undefined, 1, undefined, alpha < 1);
+      surface.evidence?.mark('tile', tile.rect.x, tile.rect.y, tile.rect.width, tile.rect.height, tile.fillCss, alpha, undefined, 1, undefined, alpha < 1, { color: stroke, opacity: 0.65, width: 1 });
       represented += tile.sourceRows;
     }
     if (alpha !== 1) ctx.globalAlpha = 1;
