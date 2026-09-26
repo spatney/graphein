@@ -175,4 +175,19 @@ describe('render — matrix DOM', () => {
     const host = container.querySelector('.graphein-layer-overlay > div') as HTMLElement;
     expect(host.style.overflow).toBe('auto');
   });
+
+  it('windows high-row-count browser matrices and reports deferred rows', () => {
+    const data = Array.from({ length: 1000 }, (_, i) => ({ region: `Region ${i}`, sales: i + 1 }));
+    const { container, inst } = mount(matrixSpec({
+      data,
+      rows: ['region'],
+      columns: [],
+      values: [{ field: 'sales', op: 'sum', label: 'Sales' }],
+      dimensions: { width: 360, height: 180 },
+    }));
+
+    expect(container.querySelectorAll('tbody tr').length).toBeLessThan(1000);
+    expect(container.querySelectorAll('tbody tr[aria-hidden="true"]').length).toBeGreaterThan(0);
+    expect(inst.report().evidence.data.deferredRows).toBeGreaterThan(0);
+  });
 });

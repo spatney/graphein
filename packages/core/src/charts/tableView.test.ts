@@ -4,6 +4,8 @@ import { render } from '../runtime/render';
 import { validateSpec } from '../spec/validate';
 import type { TableSpec } from '../spec/types';
 import { formatDisplayValue, resolveConditionalDomain } from './tableView';
+import { drawTable } from './table';
+import { resolveTheme } from '../theme';
 
 beforeAll(() => {
   HTMLCanvasElement.prototype.getContext = (() =>
@@ -117,6 +119,24 @@ describe('render — tableView branches through table specs', () => {
     expect(toggledGroupHeader?.closest('th')?.getAttribute('aria-sort')).toBe('descending');
   });
 
+  it('preserves interactive sort state across runtime updates', () => {
+    const { container, inst } = mount(spec());
+    const groupHeader = [...container.querySelectorAll('th button')].find((button) =>
+      button.textContent?.includes('group'),
+    )!;
+    groupHeader.dispatchEvent(new MouseEvent('click', { bubbles: true }));
+    const sorted = [...container.querySelectorAll('th button')].find((button) =>
+      button.textContent?.includes('group'),
+    )!;
+    expect(sorted.closest('th')?.getAttribute('aria-sort')).toBe('ascending');
+
+    inst.update(spec({ dimensions: { width: 540, height: 180 } }));
+    const updated = [...container.querySelectorAll('th button')].find((button) =>
+      button.textContent?.includes('group'),
+    )!;
+    expect(updated.closest('th')?.getAttribute('aria-sort')).toBe('ascending');
+  });
+
   it('renders sketch chrome, divergent color scales, right-side icons, and compact density', () => {
     const { container } = mount(
       spec({
@@ -158,5 +178,40 @@ describe('render — tableView branches through table specs', () => {
     expect(container.querySelector('.graphein-layer-overlay > canvas')).not.toBeNull();
     // Data bars render as embedded hand-drawn canvases behind the value text.
     expect(container.querySelectorAll('tbody td canvas').length).toBeGreaterThan(0);
+  });
+
+  it('applies string equality rule formatting in both DOM and headless canvas paths', () => {
+    const tableSpec = spec({
+      data: [{ status: 'bad' }, { status: 'ok' }],
+      columns: [
+        {
+          field: 'status',
+          conditionalFormat: { type: 'rules', rules: [{ when: 'eq', value: 'bad', background: '#fee2e2' }] },
+        },
+      ],
+    });
+    const { container } = mount(tableSpec);
+    expect((container.querySelector('tbody td') as HTMLElement).style.background).toBe('rgb(254, 226, 226)');
+
+    const fills: string[] = [];
+    let fillStyle = '';
+    const ctx = new Proxy({ ...fakeContext(), canvas: { width: 640, height: 400 } } as Record<string, unknown>, {
+      get(t, prop: string) {
+        if (prop === 'fillRect') return () => fills.push(fillStyle);
+        if (prop in t) return t[prop];
+        return () => undefined;
+      },
+      set(_t, prop: string, value) {
+        if (prop === 'fillStyle') fillStyle = String(value);
+        return true;
+      },
+    }) as unknown as CanvasRenderingContext2D;
+    drawTable(
+      { headless: true, marks: { ctx }, overlay: document.createElement('div') } as any,
+      tableSpec,
+      resolveTheme('light'),
+      { width: 520, height: 170 },
+    );
+    expect(fills).toContain('#fee2e2');
   });
 });

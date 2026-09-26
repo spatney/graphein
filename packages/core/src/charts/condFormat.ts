@@ -16,6 +16,7 @@ export interface SemanticIcon {
 }
 
 export function evalRules(raw: number | null, rules: readonly ValueRule[]): RuleStyle;
+export function evalRules(raw: number | string | null, rules: readonly ValueRule[]): RuleStyle;
 export function evalRules(raw: number | string | null, rules: readonly ValueRule[]): RuleStyle {
   for (const rule of rules) {
     if (matchesRule(raw, rule)) {

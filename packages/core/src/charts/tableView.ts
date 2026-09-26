@@ -65,7 +65,7 @@ export interface BuildTableOptions {
   rect: Rect;
   columns: ViewColumn[];
   rowCount: number;
-  getCell(rowIndex: number, colIndex: number): { value: unknown; raw: number | null };
+  getCell(rowIndex: number, colIndex: number): { value: unknown; raw: number | string | null };
   rowClass?(rowIndex: number): 'normal' | 'subtotal' | 'grandtotal';
   cellIndent?(rowIndex: number, colIndex: number): number;
   rowHeaderSpan?: number;
@@ -75,7 +75,7 @@ export interface BuildTableOptions {
   sortState?: { col: number; dir: 'asc' | 'desc' };
   conditionalDomains?: Array<[number, number] | null>;
   headerRows?: HeaderCell[][];
-  footerRow?: { cells: Array<{ value: unknown; raw: number | null; label?: boolean }> };
+  footerRow?: { cells: Array<{ value: unknown; raw: number | string | null; label?: boolean }> };
   density?: 'comfortable' | 'standard' | 'compact';
   visibleRange?: VisibleRange;
   /** Render hand-drawn chrome (wobbly frame, grid, and data bars) for sketch
@@ -216,6 +216,10 @@ function recordTableDom(opts: BuildTableOptions, table: HTMLTableElement): void 
   }
   if (opts.dataRepresentation === 'rows') opts.evidence.data(opts.columns.length ? last - first : 0, 'rows', 0,
     opts.columns.length ? opts.rowCount - (last - first) : 0);
+  else if (opts.visibleRange && opts.dataRepresentation === 'aggregate') {
+    const deferred = opts.columns.length ? Math.max(0, opts.rowCount - (last - first)) : 0;
+    opts.evidence.data(Math.max(0, opts.evidence.snapshot().data.inputRows - deferred), 'aggregate', 0, deferred);
+  }
   for (const th of Array.from(table.querySelectorAll('th'))) {
     if (!recordDomLabels(opts.labels, th, origin, opts.tokens.color.surface, 'axis-label', '/columns', opts.rect)) opts.evidence.partial('text');
   }
@@ -552,7 +556,7 @@ function applyConditionalFormatting(
   opts: BuildTableOptions,
   column: ViewColumn,
   colIndex: number,
-  cell: { value: unknown; raw: number | null },
+  cell: { value: unknown; raw: number | string | null },
   rowBg: string,
   rowIndex = 0,
 ): void {
@@ -583,7 +587,7 @@ function applyConditionalFormatting(
   }
 
   if (cf.type === 'rules') {
-    const style = evalRules((raw ?? String(cell.value ?? '')) as number | null, cf.rules);
+    const style = evalRules(raw ?? String(cell.value ?? ''), cf.rules);
     if (style.background) td.style.background = style.background;
     if (style.color) td.style.color = style.color;
     if (style.weight) td.style.fontWeight = style.weight === 'bold' ? String(opts.tokens.font.weight.bold) : String(opts.tokens.font.weight.normal);
@@ -1109,7 +1113,7 @@ function resolveCanvasConditional(
   opts: CanvasTableOptions,
   column: ViewColumn,
   colIndex: number,
-  cell: { value: unknown; raw: number | null },
+  cell: { value: unknown; raw: number | string | null },
   rowBg: string,
 ): CanvasConditional {
   const cf = column.conditionalFormat;
@@ -1134,7 +1138,7 @@ function resolveCanvasConditional(
   }
 
   if (cf.type === 'rules') {
-    const style = evalRules(raw, cf.rules);
+    const style = evalRules(raw ?? String(cell.value ?? ''), cf.rules);
     return {
       background: style.background,
       color: style.color,

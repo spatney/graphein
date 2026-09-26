@@ -19,6 +19,14 @@ import { aggregateValues } from '../pivot';
 const ROW_HEIGHT = 30;
 const BUFFER_ROWS = 8;
 
+interface TableDomState {
+  sortState: { col: number; dir: 'asc' | 'desc' } | null;
+  scrollTop: number;
+  scrollLeft: number;
+}
+
+const tableStates = new WeakMap<Surface, TableDomState>();
+
 export function drawTable(surface: Surface, spec: ChartSpec, tokens: ThemeTokens, size: Size): void {
   if (spec.type !== 'table') return;
   surface.evidence?.begin('rows');
@@ -55,7 +63,7 @@ function drawTableCanvas(surface: Surface, spec: TableSpec, tokens: ThemeTokens,
     rowCount: sortedRows.length,
     getCell(rowIndex, colIndex) {
       const value = read[colIndex](sortedRows[rowIndex]);
-      return { value, raw: numericRaw(value) };
+      return { value, raw: conditionalRaw(value) };
     },
     striped: spec.striped === true,
     conditionalDomains: domains,
@@ -72,8 +80,15 @@ function renderTable(surface: Surface, spec: TableSpec, tokens: ThemeTokens, siz
   const columns = resolveColumns(data, spec);
   const read = columns.map((column) => accessor(column.key));
   const sketch = resolveSketch(spec);
-  let sortState = initialSortState(spec, columns);
+  const state = tableStates.get(surface) ?? { sortState: initialSortState(spec, columns), scrollTop: 0, scrollLeft: 0 };
+  tableStates.set(surface, state);
+  let sortState = state.sortState;
+  if (sortState && !columns[sortState.col]) {
+    sortState = initialSortState(spec, columns);
+    state.sortState = sortState;
+  }
   let sortedRows = sortRows(data, columns, read, sortState);
+  let footerRow = buildTotalsRow(sortedRows, columns, read, spec);
   const domains = columns.map((column, colIndex) =>
     resolveConditionalDomain(
       column.conditionalFormat,
@@ -100,7 +115,6 @@ function renderTable(surface: Surface, spec: TableSpec, tokens: ThemeTokens, siz
     const start = Math.max(0, Math.floor(scrollTop / rowHeight) - BUFFER_ROWS);
     const visible = Math.ceil(Math.max(rect.height, host.clientHeight || rect.height) / rowHeight) + BUFFER_ROWS * 2;
     const end = Math.min(sortedRows.length, start + visible);
-    const footerRow = buildTotalsRow(sortedRows, columns, read, spec);
     const buildOpts: BuildTableOptions = {
       container: host,
       evidence: surface.evidence,
@@ -112,7 +126,7 @@ function renderTable(surface: Surface, spec: TableSpec, tokens: ThemeTokens, siz
       rowCount: sortedRows.length,
       getCell(rowIndex, colIndex) {
         const value = read[colIndex](sortedRows[rowIndex]);
-        return { value, raw: numericRaw(value) };
+        return { value, raw: conditionalRaw(value) };
       },
       striped: spec.striped === true,
       stickyHeader: spec.stickyHeader !== false,
@@ -121,8 +135,11 @@ function renderTable(surface: Surface, spec: TableSpec, tokens: ThemeTokens, siz
           sortState?.col === colIndex
             ? { col: colIndex, dir: sortState.dir === 'asc' ? 'desc' : 'asc' }
             : { col: colIndex, dir: 'asc' };
+        state.sortState = sortState;
         sortedRows = sortRows(data, columns, read, sortState);
+        footerRow = buildTotalsRow(sortedRows, columns, read, spec);
         host.scrollTop = 0;
+        state.scrollTop = 0;
         renderWindow();
       },
       sortState: sortState ?? undefined,
@@ -134,6 +151,7 @@ function renderTable(surface: Surface, spec: TableSpec, tokens: ThemeTokens, siz
       sketch,
     };
     buildTable(buildOpts);
+    if (state.scrollLeft && host.scrollLeft !== state.scrollLeft) host.scrollLeft = state.scrollLeft;
     surface.collectEvidence = () => {
       surface.evidence?.reset(size, data.length, spec.background ?? tokens.color.background);
       surface.evidence?.begin('rows');
@@ -160,6 +178,8 @@ function renderTable(surface: Surface, spec: TableSpec, tokens: ThemeTokens, siz
   };
 
   host.addEventListener('scroll', () => {
+    state.scrollTop = host.scrollTop || 0;
+    state.scrollLeft = host.scrollLeft || 0;
     if (frame !== 0) return;
     frame = requestFrame(() => {
       frame = 0;
@@ -168,6 +188,8 @@ function renderTable(surface: Surface, spec: TableSpec, tokens: ThemeTokens, siz
   });
 
   renderWindow();
+  if (state.scrollTop) host.scrollTop = state.scrollTop;
+  if (state.scrollLeft) host.scrollLeft = state.scrollLeft;
 }
 
 function resolveColumns(data: readonly Datum[], spec: TableSpec): ViewColumn[] {
@@ -287,6 +309,13 @@ function compareValues(left: unknown, right: unknown, type?: FieldType): number 
 function numericRaw(value: unknown): number | null {
   const n = toNumber(value);
   return Number.isFinite(n) ? n : null;
+}
+
+function conditionalRaw(value: unknown): number | string | null {
+  const n = numericRaw(value);
+  if (n != null) return n;
+  if (value == null) return null;
+  return String(value);
 }
 
 function densityRowHeight(density: TableSpec['density']): number {
