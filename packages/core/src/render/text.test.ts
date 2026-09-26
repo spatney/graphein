@@ -6,6 +6,19 @@ const FONT = '12px sans-serif';
 afterEach(() => setMeasureContext(null));
 
 describe('text fitting', () => {
+  it('restores the previous injected measurement context after a scoped render', () => {
+    const outer = { font: '', measureText: (text: string) => ({ width: String(text).length * 2 }) } as unknown as CanvasRenderingContext2D;
+    const inner = { font: '', measureText: (text: string) => ({ width: String(text).length * 7 }) } as unknown as CanvasRenderingContext2D;
+    const restoreOuter = setMeasureContext(outer);
+    expect(measureText('abcd', FONT).width).toBe(8);
+
+    const restoreInner = setMeasureContext(inner);
+    expect(measureText('abcd', FONT).width).toBe(28);
+    restoreInner();
+    expect(measureText('abcd', FONT).width).toBe(8);
+    restoreOuter();
+  });
+
   it('leaves fitting labels unchanged and respects the available width', () => {
     expect(ellipsize('Short', 200, FONT)).toBe('Short');
     expect(ellipsize('Label', 0, FONT)).toBe('');

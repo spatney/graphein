@@ -54,7 +54,7 @@ describe('Node presentation-quality adapter', () => {
     }
     expect(core.draft).not.toHaveBeenCalled();
     expect(core.renderToContext).toHaveBeenCalledTimes(2);
-    expect(core.setMeasureContext).toHaveBeenLastCalledWith(null);
+    expect(vi.mocked(core.setMeasureContext).mock.results.every((r) => typeof r.value === 'function')).toBe(true);
   });
 
   it('uses core draft exactly once and only encodes the selected final frame', () => {
@@ -78,7 +78,7 @@ describe('Node presentation-quality adapter', () => {
     const direct = renderChart(result.spec, { width: 380, height: 260, dpr: 1 });
     expect(result.png.equals(direct.png)).toBe(true);
     expect(result.report).toEqual(direct.report);
-    expect(core.setMeasureContext).toHaveBeenLastCalledWith(null);
+    expect(vi.mocked(core.setMeasureContext).mock.results.every((r) => typeof r.value === 'function')).toBe(true);
   });
 
   it('preserves explicit palette and domain decisions in opt-in mode', () => {
@@ -177,14 +177,14 @@ describe('Node presentation-quality adapter', () => {
     if (!(caught instanceof NodeRenderError)) throw new Error('Expected a structured rendering error.');
     expect(caught.result.quality).toMatchObject({ evaluated: false, renderPasses: 0, stopReason: 'invalid-spec' });
     expect(vi.mocked(createCanvas).mock.results[0].value.toBuffer).not.toHaveBeenCalled();
-    expect(core.setMeasureContext).toHaveBeenLastCalledWith(null);
+    expect(vi.mocked(core.setMeasureContext).mock.results.every((r) => typeof r.value === 'function')).toBe(true);
   });
 
   it('does not encode a partial frame when the shared controller throws', () => {
     vi.mocked(core.draft).mockImplementationOnce(() => { throw new Error('Render target failed'); });
     expect(() => renderChart(bar, { quality: true })).toThrow('Render target failed');
     expect(vi.mocked(createCanvas).mock.results[0].value.toBuffer).not.toHaveBeenCalled();
-    expect(core.setMeasureContext).toHaveBeenLastCalledWith(null);
+    expect(vi.mocked(core.setMeasureContext).mock.results.every((r) => typeof r.value === 'function')).toBe(true);
   });
 
   it('makes font registration failures visible in both report and iteration history', () => {

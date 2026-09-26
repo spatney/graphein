@@ -46,6 +46,7 @@ describe('InteractionController', () => {
       raf = cb;
       return 1;
     });
+
     const { surface, root, ctx } = makeSurface();
     const draw = vi.fn();
     const model: InteractionModel = {
@@ -72,6 +73,39 @@ describe('InteractionController', () => {
     root.dispatchEvent(pointer('pointermove', 62, 66));
     raf?.(2);
     expect(draw).toHaveBeenCalledTimes(1);
+    ctl.destroy();
+  });
+
+  it('converts CSS-scaled pointer coordinates to surface coordinates for hover and clicks', () => {
+    vi.stubGlobal('requestAnimationFrame', (cb: FrameRequestCallback) => {
+      cb(1);
+      return 1;
+    });
+    const { surface, root } = makeSurface();
+    surface.width = 100;
+    surface.height = 60;
+    Object.defineProperty(root, 'getBoundingClientRect', {
+      configurable: true,
+      value: () => ({ left: 0, top: 0, width: 200, height: 120, right: 200, bottom: 120, x: 0, y: 0, toJSON: () => ({}) }),
+    });
+    const onPick = vi.fn();
+    const hitTest = vi.fn(() => ({
+      key: 'scaled',
+      anchorX: 50,
+      anchorY: 25,
+      content: { rows: [{ label: 'Scaled', value: '1' }] },
+    }));
+    const pick = vi.fn(() => ({ kind: 'point' as const, fields: ['x'], tuples: [[1]] }));
+    const ctl = new InteractionController(surface, resolveTheme());
+    ctl.setModel({ region: { x: 0, y: 0, width: 100, height: 60 }, hitTest, pick }, resolveTheme());
+    ctl.setSelect({ onPick });
+
+    root.dispatchEvent(pointer('pointermove', 100, 50));
+    expect(hitTest).toHaveBeenCalledWith(50, 25);
+
+    root.dispatchEvent(pointer('click', 100, 50));
+    expect(pick).toHaveBeenCalledWith(50, 25);
+    expect(onPick).toHaveBeenCalledWith({ kind: 'point', fields: ['x'], tuples: [[1]] });
     ctl.destroy();
   });
 

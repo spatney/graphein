@@ -99,6 +99,7 @@ export class Surface {
     this.marks.resize(width, height, dpr);
     this.interaction.resize(width, height, dpr);
     setStyle(this.overlay, { width: `${width}px`, height: `${height}px` });
+    this.evidence.reset({ width: this.width, height: this.height }, 0, undefined, undefined, this.marks.backingStoreEvidence());
   }
 
   /** Clear both canvas layers, empty the HTML overlay, and reset the ledger. */
@@ -107,7 +108,7 @@ export class Surface {
     this.interaction.clear();
     this.overlay.replaceChildren();
     this.labels.clear();
-    this.evidence.reset({ width: this.width, height: this.height });
+    this.evidence.reset({ width: this.width, height: this.height }, 0, undefined, undefined, this.marks.backingStoreEvidence());
     this.collectEvidence = undefined;
   }
 

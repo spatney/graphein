@@ -86,4 +86,35 @@ describe('resolveTheme', () => {
       },
     ]);
   });
+
+  it('ignores dangerous keys during deep merge without polluting prototypes', () => {
+    const polluted = JSON.parse('{"color":{"__proto__":{"polluted":"yes"},"constructor":{"polluted":"yes"},"accent":"#ff0000"}}');
+    const result = resolveThemeChecked(polluted);
+    expect(result.tokens.color.accent).toBe('#ff0000');
+    expect((result.tokens.color as unknown as { polluted?: string }).polluted).toBeUndefined();
+    expect(({} as { polluted?: string }).polluted).toBeUndefined();
+  });
+
+  it('warns and falls back for invalid non-color token override types', () => {
+    const result = resolveThemeChecked({
+      font: { family: '', size: { title: Number.NaN, base: 18 } },
+      spacing: { sm: 'wide' as unknown as number },
+      stroke: { thick: Infinity },
+      dark: 'yes' as unknown as boolean,
+    });
+
+    expect(result.tokens.font.family).toBe(lightTheme.font.family);
+    expect(result.tokens.font.size.title).toBe(lightTheme.font.size.title);
+    expect(result.tokens.font.size.base).toBe(18);
+    expect(result.tokens.spacing.sm).toBe(lightTheme.spacing.sm);
+    expect(result.tokens.stroke.thick).toBe(lightTheme.stroke.thick);
+    expect(result.tokens.dark).toBe(lightTheme.dark);
+    expect(result.warnings.map((w) => w.path)).toEqual([
+      'font.family',
+      'font.size.title',
+      'spacing.sm',
+      'stroke.thick',
+      'dark',
+    ]);
+  });
 });

@@ -86,4 +86,25 @@ describe('logical mark evidence', () => {
     expect(e.snapshot().data.deferredRows).toBeUndefined();
     expect(e.snapshot().coverage.data).toBe('none');
   });
+
+  it('records backing-store clamping evidence across resets', () => {
+    const e = new EvidenceLedger();
+    e.reset(
+      { width: 50000, height: 40000 },
+      0,
+      '#fff',
+      undefined,
+      { requestedDpr: 2, effectiveDpr: 0.32768, pixelWidth: 16384, pixelHeight: 13107, clamped: true },
+    );
+    expect(e.snapshot().backingStore).toEqual({
+      requestedDpr: 2,
+      effectiveDpr: 0.32768,
+      pixelWidth: 16384,
+      pixelHeight: 13107,
+      clamped: true,
+    });
+
+    e.reset({ width: 50000, height: 40000 }, 2, '#fff');
+    expect(e.snapshot().backingStore?.clamped).toBe(true);
+  });
 });
