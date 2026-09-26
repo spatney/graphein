@@ -5,11 +5,11 @@
  * store) so it unit-tests in node and the runtime stays a thin shell.
  *
  * Rules (interactions: 'auto'):
- * - A **slicer** publishes a value on its field/param; every other non-slicer
- *   view gets a `filter` clause for it (page-level cross-filter).
+ * - A **slicer** publishes a value on its field/param; compatible non-slicer
+ *   views get a `filter` clause for it (page-level cross-filter).
  * - A **chart** click publishes a point selection on its key field(s). The
  *   source emphasizes itself (`highlight` on its own param, so it dims the
- *   unpicked marks rather than hiding them), and **every other view** gets a
+ *   unpicked marks rather than hiding them), and compatible peer views get a
  *   `filter` clause for that param (Power BI–style cross-filter of the page).
  */
 
@@ -50,7 +50,7 @@ function legendSource(spec: ChartSpec): { param: string; field: string } | null 
   return { param: legend.param ?? field, field };
 }
 
-/** Every data field a chart's encoding references (used to test "uses field"). */
+/** Every data field a visual references (used to test "uses field"). */
 export function specFields(spec: ChartSpec): Set<string> {
   const out = new Set<string>();
   if (isSlicerType(spec.type)) {
@@ -65,19 +65,30 @@ export function specFields(spec: ChartSpec): Set<string> {
       if (f) out.add(f);
     }
   }
+  const visit = (value: unknown, parentKey = ''): void => {
+    if (value == null || typeof value !== 'object') return;
+    for (const [key, child] of Object.entries(value as Record<string, unknown>)) {
+      if (key === 'data' || key === 'filter' || key === 'highlight' || key === 'params' || key === 'theme') continue;
+      if (key === 'field' && typeof child === 'string') out.add(child);
+      else if ((parentKey === 'rows' || parentKey === 'columns') && typeof child === 'string') out.add(child);
+      else visit(child, key);
+    }
+  };
+  visit(spec);
   return out;
 }
 
 /** The field(s) a click on this chart selects (mirror of each model's `pick`). */
 export function keyFields(spec: ChartSpec): string[] {
   const enc = (spec as { encoding?: Encoding }).encoding ?? {};
+  const split = fieldOf(enc.series) ?? fieldOf(enc.color);
   switch (spec.type) {
     case 'bar':
     case 'area':
     case 'line':
     case 'box': {
       const x = fieldOf(enc.x);
-      return x ? [x] : [];
+      return x ? (split ? [x, split] : [x]) : [];
     }
     case 'scatter': {
       const series = fieldOf(enc.series) ?? fieldOf(enc.color);
@@ -156,6 +167,16 @@ function roleOf(view: DashboardView): 'auto' | 'none' | 'source' | 'target' {
   return view.interact ?? 'auto';
 }
 
+function sharesDataset(source: DashboardView, target: DashboardView): boolean {
+  return source.spec.data === target.spec.data;
+}
+
+function canAutoTarget(source: DashboardView, target: DashboardView, fields: readonly string[]): boolean {
+  if (sharesDataset(source, target)) return true;
+  const used = specFields(target.spec);
+  return fields.every((field) => used.has(field));
+}
+
 /**
  * Rewrite a dashboard's views, injecting the params/highlight/filter that
  * implement the requested cross-interaction. Returns new view objects with new
@@ -223,6 +244,7 @@ export function wireViews(
         if (j === src.view) return; // a source filters the rest of the page, not itself
         const trole = roleOf(v);
         if (trole === 'none' || trole === 'source') return; // 'none'/'source' are never filtered
+        if (!canAutoTarget(out[src.view], v, src.fields)) return;
         out[j].spec = addFilterParam(out[j].spec, src.param);
       });
     }

@@ -146,9 +146,11 @@ export interface DashboardSpec {
   views: DashboardView[];
   /**
    * Cross-interaction policy:
-   * - 'auto' (default): every source cross-filters the page — slicers and chart
-   *   clicks both subset rows in the other views; the clicked chart dims its own
-   *   unpicked marks instead of hiding them.
+   * - 'auto' (default): compatible sources cross-filter the page — slicers and
+   *   chart clicks subset peer views that share their dataset, or peer views on
+   *   separate data only when those views explicitly reference the selected field
+   *   (encodings, value refs, table/matrix fields, facets, etc.). The clicked
+   *   chart dims its own unpicked marks instead of hiding them.
    * - 'none': views are laid out but not linked.
    * - an array of {@link InteractionLink}: explicit wiring (replaces auto).
    */
