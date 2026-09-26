@@ -165,21 +165,12 @@ export const themes: Record<string, ThemeTokens> = {
 };
 
 function isPlainObject(v: unknown): v is Record<string, unknown> {
-  return typeof v === 'object' && v !== null && !Array.isArray(v);
+  if (typeof v !== 'object' || v === null || Array.isArray(v)) return false;
+  const proto = Object.getPrototypeOf(v);
+  return proto === Object.prototype || proto === null;
 }
 
-const COLOR_FIELDS: (keyof Omit<ThemeColors, 'palette'>)[] = [
-  'background',
-  'surface',
-  'text',
-  'textMuted',
-  'axis',
-  'grid',
-  'border',
-  'accent',
-  'positive',
-  'negative',
-];
+const DANGEROUS_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
 
 /** Deep-merge a partial override onto a base token set (arrays replace). */
 function deepMerge<T>(base: T, override: unknown): T {
@@ -187,6 +178,7 @@ function deepMerge<T>(base: T, override: unknown): T {
   if (!isPlainObject(base)) return override as T;
   const out: Record<string, unknown> = { ...(base as Record<string, unknown>) };
   for (const [key, value] of Object.entries(override)) {
+    if (DANGEROUS_KEYS.has(key)) continue;
     const baseValue = out[key];
     if (isPlainObject(baseValue) && isPlainObject(value)) {
       out[key] = deepMerge(baseValue, value);
@@ -212,9 +204,13 @@ function addInvalidColorWarning(warnings: ThemeWarning[], path: string): void {
   warnings.push({ path, message: `Invalid color token at ${path}; using the base theme value.` });
 }
 
-function fallbackPaletteColor(base: ThemeTokens, index: number): string {
+function addInvalidTokenWarning(warnings: ThemeWarning[], path: string): void {
+  warnings.push({ path, message: `Invalid theme token at ${path}; using the base theme value.` });
+}
+
+function fallbackPaletteColor(base: readonly string[], index: number): string {
   return (
-    base.color.palette[index] ?? base.color.palette[index % base.color.palette.length] ?? '#000000'
+    base[index] ?? base[index % base.length] ?? '#000000'
   );
 }
 
@@ -223,37 +219,83 @@ function sanitizeThemeOverride(
   override: Record<string, unknown>,
   warnings: ThemeWarning[],
 ): Record<string, unknown> {
-  const sanitized: Record<string, unknown> = { ...override };
-  if (!('color' in override)) return sanitized;
-  const color = override.color;
-  if (!isPlainObject(color)) {
-    addInvalidColorWarning(warnings, 'color');
-    sanitized.color = base.color;
-    return sanitized;
-  }
-  const colorOut: Record<string, unknown> = { ...color };
-  for (const key of COLOR_FIELDS) {
-    if (!(key in color)) continue;
-    const value = color[key];
-    if (typeof value === 'string' && parseColor(value)) continue;
-    addInvalidColorWarning(warnings, `color.${key}`);
-    colorOut[key] = base.color[key];
-  }
-  if ('palette' in color) {
-    const palette = color.palette;
-    if (Array.isArray(palette) && palette.length > 0) {
-      colorOut.palette = palette.map((value, index) => {
-        if (typeof value === 'string' && parseColor(value)) return value;
-        addInvalidColorWarning(warnings, `color.palette.${index}`);
-        return fallbackPaletteColor(base, index);
-      });
-    } else {
-      addInvalidColorWarning(warnings, 'color.palette');
-      colorOut.palette = base.color.palette;
-    }
-  }
-  sanitized.color = colorOut;
+  const sanitized = sanitizeObject(base as unknown as Record<string, unknown>, override, warnings, '');
+  if (!isPlainObject(sanitized)) return {};
   return sanitized;
+}
+
+function sanitizeObject(
+  base: Record<string, unknown>,
+  override: Record<string, unknown>,
+  warnings: ThemeWarning[],
+  prefix: string,
+): Record<string, unknown> {
+  const sanitized: Record<string, unknown> = {};
+  for (const [key, value] of Object.entries(override)) {
+    if (DANGEROUS_KEYS.has(key)) continue;
+    if (!(key in base)) {
+      sanitized[key] = value;
+      continue;
+    }
+    const path = prefix ? `${prefix}.${key}` : key;
+    const baseValue = base[key];
+    const checked = sanitizeToken(baseValue, value, warnings, path);
+    if (checked !== undefined) sanitized[key] = checked;
+  }
+  return sanitized;
+}
+
+function sanitizeToken(
+  baseValue: unknown,
+  value: unknown,
+  warnings: ThemeWarning[],
+  path: string,
+): unknown {
+  if (path === 'color.palette') {
+    if (Array.isArray(value) && value.length > 0) {
+      return value.map((entry, index) => {
+        if (typeof entry === 'string' && parseColor(entry)) return entry;
+        addInvalidColorWarning(warnings, `${path}.${index}`);
+        return fallbackPaletteColor(baseValue as string[], index);
+      });
+    }
+    addInvalidColorWarning(warnings, path);
+    return baseValue;
+  }
+  if (path.startsWith('color.')) {
+    if (typeof value === 'string' && parseColor(value)) return value;
+    addInvalidColorWarning(warnings, path);
+    return baseValue;
+  }
+  if (typeof baseValue === 'number') {
+    if (typeof value === 'number' && Number.isFinite(value)) return value;
+    addInvalidTokenWarning(warnings, path);
+    return baseValue;
+  }
+  if (typeof baseValue === 'boolean') {
+    if (typeof value === 'boolean') return value;
+    addInvalidTokenWarning(warnings, path);
+    return baseValue;
+  }
+  if (typeof baseValue === 'string') {
+    if (typeof value === 'string' && value.trim()) return value;
+    addInvalidTokenWarning(warnings, path);
+    return baseValue;
+  }
+  if (Array.isArray(baseValue)) {
+    if (Array.isArray(value)) return value;
+    addInvalidTokenWarning(warnings, path);
+    return baseValue;
+  }
+  if (isPlainObject(baseValue)) {
+    if (!isPlainObject(value)) {
+      if (path === 'color') addInvalidColorWarning(warnings, path);
+      else addInvalidTokenWarning(warnings, path);
+      return baseValue;
+    }
+    return sanitizeObject(baseValue, value, warnings, path);
+  }
+  return value;
 }
 
 /**
@@ -272,9 +314,12 @@ export function resolveTheme(theme?: ThemeInput): ThemeTokens {
 export function resolveThemeChecked(theme?: ThemeInput): ResolvedTheme {
   if (theme == null) return { tokens: lightTheme, warnings: [] };
   if (typeof theme === 'string') return { tokens: themes[theme] ?? lightTheme, warnings: [] };
-  const baseName = theme.base ?? (theme.dark ? 'dark' : 'light');
+  const baseName = typeof theme.base === 'string' ? theme.base : theme.dark === true ? 'dark' : 'light';
   const base = themes[baseName] ?? lightTheme;
-  const { base: _ignored, ...override } = theme;
+  const override: Record<string, unknown> = {};
+  for (const [key, value] of Object.entries(theme)) {
+    if (key !== 'base' && !DANGEROUS_KEYS.has(key)) override[key] = value;
+  }
   const warnings: ThemeWarning[] = [];
   const sanitized = sanitizeThemeOverride(base, override, warnings);
   return { tokens: deepMerge(base, sanitized), warnings };

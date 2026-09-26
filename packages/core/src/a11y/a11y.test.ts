@@ -132,6 +132,21 @@ describe('buildDataTableFallback', () => {
     const table = buildDataTableFallback(spec)!;
     expect(table.querySelector('tbody td')?.textContent).toBe('2024-05-03T00:00:00.000Z');
   });
+
+  it('builds useful fallbacks for non-cartesian canvas charts', () => {
+    for (const spec of [
+      { type: 'sankey', data: [{ source: 'A', target: 'B', value: 3 }] },
+      { type: 'choropleth', data: [{ id: 'US-CA', value: 10 }] },
+      { type: 'box', data: [{ group: 'A', value: 2 }] },
+      { type: 'funnel', data: [{ stage: 'Visit', value: 100 }] },
+    ] as unknown as ChartSpec[]) {
+      const table = buildDataTableFallback(spec);
+      expect(table).not.toBeNull();
+      expect(table!.querySelectorAll('thead th').length).toBeGreaterThan(0);
+      expect(table!.querySelectorAll('tbody tr').length).toBeGreaterThan(0);
+      expect(table!.textContent).toContain('1 data point');
+    }
+  });
 });
 
 function fakeSurface(): Surface {
@@ -165,6 +180,15 @@ describe('applyA11y', () => {
       applyA11y(surface, { type, data: [{ r: 'N', v: 1 }] } as unknown as ChartSpec);
       expect(surface.a11y.querySelector('table')).toBeNull();
     }
+  });
+
+  it('labels slicers as self-describing filters without hidden fallback tables', () => {
+    const surface = fakeSurface();
+    applyA11y(surface, { type: 'dropdown', field: 'region', data: [{ region: 'North' }] } as unknown as ChartSpec);
+    expect(surface.root.getAttribute('role')).toBe('figure');
+    expect(surface.root.getAttribute('aria-label')).toBe('Dropdown filter. Filters field region.');
+    expect(surface.root.hasAttribute('aria-live')).toBe(false);
+    expect(surface.a11y.querySelector('table')).toBeNull();
   });
 
   it('is idempotent across re-draws (no duplicate fallback)', () => {
