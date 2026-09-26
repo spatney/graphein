@@ -20,12 +20,19 @@ const ROW_HEIGHT = 30;
 const BUFFER_ROWS = 8;
 
 interface TableDomState {
-  sortState: { col: number; dir: 'asc' | 'desc' } | null;
+  sortState: TableSortState | null;
+  specSortSignature: string;
+  columnSignature: string;
   scrollTop: number;
   scrollLeft: number;
 }
 
 const tableStates = new WeakMap<Surface, TableDomState>();
+
+interface TableSortState {
+  key: string;
+  dir: 'asc' | 'desc';
+}
 
 export function drawTable(surface: Surface, spec: ChartSpec, tokens: ThemeTokens, size: Size): void {
   if (spec.type !== 'table') return;
@@ -80,12 +87,32 @@ function renderTable(surface: Surface, spec: TableSpec, tokens: ThemeTokens, siz
   const columns = resolveColumns(data, spec);
   const read = columns.map((column) => accessor(column.key));
   const sketch = resolveSketch(spec);
-  const state = tableStates.get(surface) ?? { sortState: initialSortState(spec, columns), scrollTop: 0, scrollLeft: 0 };
+  const specSortSignature = sortSignature(spec);
+  const columnSignature = columnsSignature(columns);
+  const state = tableStates.get(surface) ?? {
+    sortState: initialSortState(spec, columns),
+    specSortSignature,
+    columnSignature,
+    scrollTop: 0,
+    scrollLeft: 0,
+  };
   tableStates.set(surface, state);
+  if (state.specSortSignature !== specSortSignature) {
+    state.sortState = initialSortState(spec, columns);
+    state.specSortSignature = specSortSignature;
+  }
+  if (state.columnSignature !== columnSignature) {
+    state.columnSignature = columnSignature;
+    state.scrollTop = 0;
+    state.scrollLeft = 0;
+  }
   let sortState = state.sortState;
-  if (sortState && !columns[sortState.col]) {
-    sortState = initialSortState(spec, columns);
-    state.sortState = sortState;
+  if (sortState) {
+    const sortedKey = sortState.key;
+    if (!columns.some((column) => column.key === sortedKey)) {
+      sortState = initialSortState(spec, columns);
+      state.sortState = sortState;
+    }
   }
   let sortedRows = sortRows(data, columns, read, sortState);
   let footerRow = buildTotalsRow(sortedRows, columns, read, spec);
@@ -131,10 +158,13 @@ function renderTable(surface: Surface, spec: TableSpec, tokens: ThemeTokens, siz
       striped: spec.striped === true,
       stickyHeader: spec.stickyHeader !== false,
       onSort(colIndex) {
+        const key = columns[colIndex]?.key;
+        if (!key) return;
+        const previous = sortState;
         sortState =
-          sortState?.col === colIndex
-            ? { col: colIndex, dir: sortState.dir === 'asc' ? 'desc' : 'asc' }
-            : { col: colIndex, dir: 'asc' };
+          previous?.key === key
+            ? { key, dir: previous.dir === 'asc' ? 'desc' : 'asc' }
+            : { key, dir: 'asc' };
         state.sortState = sortState;
         sortedRows = sortRows(data, columns, read, sortState);
         footerRow = buildTotalsRow(sortedRows, columns, read, spec);
@@ -142,7 +172,7 @@ function renderTable(surface: Surface, spec: TableSpec, tokens: ThemeTokens, siz
         state.scrollTop = 0;
         renderWindow();
       },
-      sortState: sortState ?? undefined,
+      sortState: sortStateForView(sortState, columns),
       conditionalDomains: domains,
       headerRows: buildTableHeaderRows(columns),
       footerRow,
@@ -266,22 +296,25 @@ function inferColumnType(data: readonly Datum[], field: string): FieldType {
   return data.length === 0 ? 'nominal' : inferType(data, field);
 }
 
-function initialSortState(spec: TableSpec, columns: readonly ViewColumn[]): { col: number; dir: 'asc' | 'desc' } | null {
+function initialSortState(spec: TableSpec, columns: readonly ViewColumn[]): TableSortState | null {
   if (!spec.sort) return null;
-  const col = columns.findIndex((column) => column.key === spec.sort?.field);
-  return col === -1 ? null : { col, dir: spec.sort.order ?? 'asc' };
+  return columns.some((column) => column.key === spec.sort?.field)
+    ? { key: spec.sort.field, dir: spec.sort.order ?? 'asc' }
+    : null;
 }
 
 function sortRows(
   data: readonly Datum[],
   columns: readonly ViewColumn[],
   read: readonly ((row: Datum) => unknown)[],
-  sortState: { col: number; dir: 'asc' | 'desc' } | null,
+  sortState: TableSortState | null,
 ): Datum[] {
   if (!sortState) return [...data];
+  const col = columns.findIndex((column) => column.key === sortState.key);
+  if (col === -1) return [...data];
   const dir = sortState.dir === 'asc' ? 1 : -1;
-  const column = columns[sortState.col];
-  const get = read[sortState.col];
+  const column = columns[col];
+  const get = read[col];
   return data
     .map((row, index) => ({ row, index }))
     .sort((left, right) => {
@@ -289,6 +322,20 @@ function sortRows(
       return cmp === 0 ? left.index - right.index : cmp * dir;
     })
     .map((entry) => entry.row);
+}
+
+function sortStateForView(sortState: TableSortState | null, columns: readonly ViewColumn[]): { col: number; dir: 'asc' | 'desc' } | undefined {
+  if (!sortState) return undefined;
+  const col = columns.findIndex((column) => column.key === sortState.key);
+  return col === -1 ? undefined : { col, dir: sortState.dir };
+}
+
+function sortSignature(spec: TableSpec): string {
+  return spec.sort ? `${spec.sort.field}\u001f${spec.sort.order ?? 'asc'}` : '';
+}
+
+function columnsSignature(columns: readonly ViewColumn[]): string {
+  return columns.map((column) => column.key).join('\u001f');
 }
 
 function compareValues(left: unknown, right: unknown, type?: FieldType): number {

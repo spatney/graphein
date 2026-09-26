@@ -10,12 +10,13 @@ import {
   type ViewColumn,
   densityMetrics,
 } from './tableView';
-import { pivot, type PivotFlatRow, type PivotHeaderNode } from '../pivot';
+import { aggregateValues, pivot, type PivotFlatRow, type PivotHeaderNode } from '../pivot';
 import { resolveSketch } from '../spec/sketch';
 import type { Surface } from '../render/surface';
 import type { ChartSpec, MatrixSpec } from '../spec/types';
 import type { ThemeTokens } from '../theme';
-import type { Size } from '../types';
+import type { Datum, Size } from '../types';
+import { accessor } from '../util/data';
 
 const PATH_SEPARATOR = '\u0000';
 const BUFFER_ROWS = 8;
@@ -38,6 +39,7 @@ function drawMatrixCanvas(surface: Surface, spec: MatrixSpec, tokens: ThemeToken
     evidence: surface.evidence,
     labels: surface.labels,
     dataRepresentation: 'aggregate',
+    sourceRepresentedRows: prepared.sourceRepresentedRows,
     tokens,
     rect,
     columns: prepared.columns,
@@ -89,6 +91,7 @@ function renderMatrix(surface: Surface, spec: MatrixSpec, tokens: ThemeTokens, s
       evidence: surface.evidence,
       labels: surface.labels,
       dataRepresentation: 'aggregate',
+      sourceRepresentedRows: prepared.sourceRepresentedRows,
       tokens,
       rect,
       columns: prepared.columns,
@@ -191,6 +194,7 @@ function prepareMatrix(spec: MatrixSpec): {
   denominators: ShowAsDenominators;
   bodyDomains: Array<[number, number] | null>;
   headerRows: HeaderCell[][];
+  sourceRepresentedRows: number;
 } {
   const data = spec.data ?? [];
   const result = pivot(data, {
@@ -254,7 +258,17 @@ function prepareMatrix(spec: MatrixSpec): {
     denominators,
     bodyDomains,
     headerRows: buildMatrixHeaderRows(result.columnTree, sortedLeaves, spec, sortedLeaves !== result.columnLeaves),
+    sourceRepresentedRows: countRepresentedSourceRows(data, spec),
   };
+}
+
+function countRepresentedSourceRows(data: readonly Datum[], spec: MatrixSpec): number {
+  const reads = spec.values.map((value) => ({ value, read: accessor(value.field) }));
+  let count = 0;
+  for (const row of data ?? []) {
+    if (reads.some(({ value, read }) => aggregateValues([read(row)], value.op) !== null)) count += 1;
+  }
+  return count;
 }
 
 function rowLabel(row: PivotFlatRow): string {
