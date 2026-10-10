@@ -21,7 +21,7 @@ reference. The three legacy commands now invoke these same tests (and accept fla
 animation-free for stable PNGs.
 
 `.gitignore` deliberately tracks **only** `*__light.png` and `*__dark.png` under `__shots__/`.
-Those 104 files are the CI contract and must be committed; everything else in that directory
+Those 140 files are the CI contract and must be committed; everything else in that directory
 (marketing montages, animation frames) is regenerable scratch and stays ignored.
 Keep manual comparison/evidence bundles in `__shots__\_quality-artifacts\` (also ignored):
 Playwright clears `test-results` before each run, so it is not durable storage for a reviewed
@@ -45,7 +45,11 @@ docker run --rm `
 ```
 
 Then review the changed PNGs and verify them with a clean run (no `/out` mount, no
-`test:update`):
+`test:update`). When the change **adds** canonical stories, the first update run reports one
+expected failure — `gallery.spec.ts` sees the new ids before their PNGs are committed — and
+`set -euo pipefail` then skips the copy. For that run, write the update step as
+`(npm run test:update --workspace @graphein/visual || true)` so the new PNGs are still copied
+out; the clean run below must then pass in full.
 
 ```powershell
 docker run --rm `
