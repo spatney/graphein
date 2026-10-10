@@ -21,7 +21,7 @@ import { RESOURCES, readResourceFile } from './resources.js';
 import { mcpToolMetadata } from './toolMetadata.js';
 
 /** Package version, surfaced as the MCP server version. */
-export const VERSION = '0.20.0';
+export const VERSION = '0.21.0';
 
 const SERVER_INSTRUCTIONS = `Graphein is an agent-first data-visualization library: you describe a chart as one JSON ChartSpec ({ type, data, encoding, ... }) and it renders. This server lets you build correct charts without prior knowledge of the API.
 
