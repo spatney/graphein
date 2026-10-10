@@ -1,0 +1,39 @@
+{
+  "type": "candlestick",
+  "title": { "text": "ACME Corp. — daily price", "subtitle": "April 2024 · one candle per trading session" },
+  "data": [
+    { "date": "2024-04-01", "open": 182.67, "high": 183.58, "low": 182.11, "close": 182.74 },
+    { "date": "2024-04-02", "open": 182.62, "high": 184.16, "low": 182.28, "close": 183.06 },
+    { "date": "2024-04-03", "open": 183.26, "high": 185.62, "low": 182.34, "close": 183.93 },
+    { "date": "2024-04-04", "open": 182.45, "high": 182.52, "low": 180.82, "close": 181.06 },
+    { "date": "2024-04-05", "open": 180.91, "high": 184.41, "low": 179.56, "close": 183.14 },
+    { "date": "2024-04-08", "open": 183.65, "high": 185.16, "low": 183.41, "close": 184.98 },
+    { "date": "2024-04-09", "open": 184.68, "high": 185.41, "low": 184.5, "close": 185.14 },
+    { "date": "2024-04-10", "open": 185.17, "high": 186.4, "low": 183.98, "close": 186.07 },
+    { "date": "2024-04-11", "open": 185.41, "high": 186.43, "low": 185.3, "close": 185.8 },
+    { "date": "2024-04-12", "open": 185.62, "high": 186.45, "low": 184.23, "close": 184.39 },
+    { "date": "2024-04-15", "open": 183.95, "high": 184, "low": 177.93, "close": 179.51 },
+    { "date": "2024-04-16", "open": 179.89, "high": 180.81, "low": 178.03, "close": 178.44 },
+    { "date": "2024-04-17", "open": 177.87, "high": 179.4, "low": 175.12, "close": 175.62 },
+    { "date": "2024-04-18", "open": 175.15, "high": 175.68, "low": 172.27, "close": 173.15 },
+    { "date": "2024-04-19", "open": 172.88, "high": 173.53, "low": 171.35, "close": 171.93 },
+    { "date": "2024-04-22", "open": 171.55, "high": 173.29, "low": 171.09, "close": 172.68 },
+    { "date": "2024-04-23", "open": 171.75, "high": 173.44, "low": 170.01, "close": 173.1 },
+    { "date": "2024-04-24", "open": 173.25, "high": 173.64, "low": 172.54, "close": 173.52 },
+    { "date": "2024-04-25", "open": 173.52, "high": 177.18, "low": 171.35, "close": 175.95 },
+    { "date": "2024-04-26", "open": 174.92, "high": 175.78, "low": 174.57, "close": 174.68 }
+  ],
+  "encoding": {
+    "x": { "field": "date", "type": "temporal" },
+    "open": { "field": "open" },
+    "high": { "field": "high" },
+    "low": { "field": "low" },
+    "close": { "field": "close" }
+  },
+  "format": "$,.2f",
+  "axes": { "y": { "format": "$,.0f" } },
+  "annotations": [
+    { "type": "line", "axis": "y", "value": 186.5, "label": "Resistance" },
+    { "type": "band", "axis": "y", "from": 170, "to": 172, "label": "Support", "labelPosition": "start" }
+  ]
+}

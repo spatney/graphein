@@ -1,17 +1,22 @@
-import { ordinalColorScale, sequentialColorScale, sequential, rgbaToCss, parseColor } from '../color';
+import { ordinalColorScale, sequentialColorScale, sequential, rgbaToCss, parseColor, contrastRatio } from '../color';
 import { formatValue } from '../format';
 import { fontString, measureText, ellipsize } from '../render/text';
+import type { MarkBoundary } from '../render/evidence';
+import { roundedRect } from '../shape';
 import { accessor, toNumber, toKey } from '../util/data';
 import { RoughPen } from '../rough';
 import { resolveSketch } from '../spec/sketch';
 import { addOverlayText, drawTitleBlock } from './chrome';
+import { compositeOver, contrastTarget, inkOn, knownBackdrop, toneForContrast } from './legibility';
 import type { ChartSpec, TreemapSpec } from '../spec/types';
 import type { Surface } from '../render/surface';
 import type { ThemeTokens } from '../theme';
-import type { InteractionModel } from '../interaction/types';
+import type { HoverPaintState, InteractionModel } from '../interaction/types';
+import { FOCUS_VEIL, hoverFocusEnabled, paintCutoutVeil } from '../interaction/veil';
 import type { RenderContext } from './index';
 import type { Datum, Rect, RGBA, Size } from '../types';
 import { addCenteredEmptyMessage } from './emptyOverlay';
+import { lerp, lerpRect, lerpValue, mixFill, morphInput, morphKeyed, rampAt, stashMorphFrame, switchAt, type MorphPlan, type RampStop } from './morphFrame';
 
 export interface TreemapLayoutInput {
   value: number;
@@ -35,6 +40,8 @@ interface Leaf extends TreemapLayoutInput {
   colorNoData?: boolean;
   fill: RGBA;
   fillCss: string;
+  /** Where a quantitative color sits on the scheme's ramp, so a morph can travel along it. */
+  ramp?: RampStop;
   sourceRows: number;
 }
 
@@ -46,11 +53,34 @@ interface GroupItem extends TreemapLayoutInput {
 }
 
 interface Tile extends Leaf {
+  /** Layout cell: the hit target, including this tile's share of the gutter. */
   rect: Rect;
+  /** Painted tile: the cell inset by half the gutter on each side. */
+  paint: Rect;
+  /** Corner radius of the painted tile. */
+  radius: number;
+  /** Emphasis opacity the tile was painted with. */
+  alpha: number;
 }
 
 const MIN_LABEL_WIDTH = 38;
 const MIN_LABEL_HEIGHT = 24;
+/** Background shows through this gap between neighbouring tiles. */
+const TILE_GUTTER = 2;
+const TILE_RADIUS = 3;
+/** Tiles fainter than this against the backdrop get a tone-on-tone hairline (the report's mark floor is 1.5). */
+const PALE_TILE_CONTRAST = 1.6;
+const TEXT_CONTRAST_MIN = 4.5;
+
+/** The painted tile inside a layout cell; tiny cells keep a sliver rather than vanishing. */
+function tilePaintRect(cell: Rect, gutter: number): Rect {
+  const inset = Math.min(gutter / 2, cell.width / 4, cell.height / 4);
+  return insetRect(cell, inset);
+}
+
+function tileRadius(paint: Rect): number {
+  return Math.max(0, Math.min(TILE_RADIUS, paint.width / 4, paint.height / 4));
+}
 
 function cleanRect(rect: Rect): Rect {
   return {
@@ -233,6 +263,7 @@ function colorLeaves(leaves: Leaf[], treemap: TreemapSpec, tokens: ThemeTokens):
           leaf.colorNoData = true;
         } else {
           fill = continuous.map(leaf.colorNumber);
+          leaf.ramp = { scheme: treemap.scheme ?? 'teal', at: rampAt(domain, leaf.colorNumber) };
         }
       }
       else fill = ordinal.map(toKey(leaf.colorValue));
@@ -263,23 +294,37 @@ function buildGroups(leaves: readonly Leaf[]): GroupItem[] {
   return order.map((key) => groups.get(key)!);
 }
 
-function tileProbe(treemap: TreemapSpec, tile: Tile): Datum {
+function tileProbe(treemap: TreemapSpec, tile: Leaf): Datum {
   const probe: Datum = { [treemap.encoding.category.field]: tile.category };
   const groupField = treemap.encoding.group?.field;
   if (groupField) probe[groupField] = tile.group;
   return probe;
 }
 
-function drawRect(ctx: CanvasRenderingContext2D, pen: RoughPen | null, rect: Rect, fill: RGBA, fillCss: string, stroke: string): void {
+/** A pale tile's identifying hairline: its own hue, deepened just enough to read. */
+function paleTileBoundary(tile: Leaf, backdrop: RGBA | null, tokens: ThemeTokens, opacity: number): MarkBoundary | undefined {
+  if (!backdrop || contrastRatio(compositeOver(tile.fill, 1, backdrop), backdrop) >= PALE_TILE_CONTRAST) return undefined;
+  const color = toneForContrast(tile.fillCss, contrastTarget(backdrop, tokens), backdrop, PALE_TILE_CONTRAST);
+  return { color, opacity, width: 1 };
+}
+
+function drawTileShape(
+  ctx: CanvasRenderingContext2D,
+  pen: RoughPen | null,
+  tile: Tile,
+  stroke: string,
+  boundary: MarkBoundary | undefined,
+): void {
+  const rect = tile.paint;
   if (rect.width <= 0 || rect.height <= 0) return;
   if (pen) {
     // A solid base keeps the value-encoding colour crisp (light tiles stay
     // legible on a dark page), while a same-family hachure overlay adds
     // hand-drawn "marker shading" so the tile doesn't read as a flat digital
     // block trapped inside a wobbly outline. The overlay carries the outline.
-    pen.rect(rect.x, rect.y, rect.width, rect.height, { fill: fillCss, fillStyle: 'solid' });
+    pen.rect(rect.x, rect.y, rect.width, rect.height, { fill: tile.fillCss, fillStyle: 'solid' });
     pen.rect(rect.x, rect.y, rect.width, rect.height, {
-      fill: textureShade(fill),
+      fill: textureShade(tile.fill),
       fillStyle: 'hachure',
       fillAlpha: 0.4,
       hachureGap: 7,
@@ -287,67 +332,85 @@ function drawRect(ctx: CanvasRenderingContext2D, pen: RoughPen | null, rect: Rec
     });
     return;
   }
-  ctx.fillStyle = fillCss;
-  ctx.fillRect(rect.x, rect.y, rect.width, rect.height);
-  ctx.strokeStyle = stroke;
-  ctx.lineWidth = 1;
-  ctx.strokeRect(rect.x + 0.5, rect.y + 0.5, Math.max(0, rect.width - 1), Math.max(0, rect.height - 1));
+  ctx.fillStyle = tile.fillCss;
+  ctx.beginPath();
+  roundedRect(ctx, rect.x, rect.y, rect.width, rect.height, tile.radius);
+  ctx.fill();
+  if (boundary && rect.width > 1 && rect.height > 1) {
+    ctx.strokeStyle = boundary.color;
+    ctx.lineWidth = boundary.width;
+    ctx.beginPath();
+    roundedRect(ctx, rect.x + 0.5, rect.y + 0.5, rect.width - 1, rect.height - 1, Math.max(0, tile.radius - 0.5));
+    ctx.stroke();
+  }
 }
 
-function addTileLabels(surface: Surface, tokens: ThemeTokens, tile: Tile, valueFormat?: string): void {
-  const compact = tile.rect.width < MIN_LABEL_WIDTH || tile.rect.height < MIN_LABEL_HEIGHT;
-  const pad = compact ? 2 : 5;
-  const padX = compact ? 3 : 6;
-  const padY = compact ? 1 : 2;
+/**
+ * Name (bold) and value painted straight onto the tile in whichever neutral ink
+ * contrasts more with the tile's own (possibly dimmed) colour — no badges.
+ */
+function addTileLabels(
+  surface: Surface,
+  tokens: ThemeTokens,
+  tile: Tile,
+  backdrop: RGBA | null,
+  valueFormat?: string,
+): void {
+  const rect = tile.paint;
+  const compact = rect.width < MIN_LABEL_WIDTH || rect.height < MIN_LABEL_HEIGHT;
+  const padX = compact ? 3 : 7;
+  const padY = compact ? 2 : 6;
   const labelSize = tokens.font.size.small;
-  if (tile.rect.width <= pad * 2 + padX * 2 + 2 ||
-    tile.rect.height < labelSize + padY * 2 + pad * 2 + 2) {
+  const nameH = labelSize * 1.2;
+  if (rect.width <= padX * 2 + 4 || rect.height < nameH + padY * 2) {
     surface.labels?.omit({ role: 'data-label', reason: 'space', required: true, example: tile.categoryLabel, path: '/labels' });
     return;
   }
   const valueSize = tokens.font.size.tiny;
   const labelFont = fontString(labelSize, tokens.font.family, tokens.font.weight.bold);
   const valueFont = fontString(valueSize, tokens.font.family);
-  // Text budget inside the tile padding and the pill's own padding + 1px border
-  // on each side, so the rounded badge never spills past the tile edge.
-  const maxTextWidth = tile.rect.width - pad * 2 - padX * 2 - 2;
+  const maxTextWidth = rect.width - padX * 2;
   const labelText = ellipsize(tile.categoryLabel, maxTextWidth, labelFont);
   if (labelText === '' || labelText === '…' || (compact && labelText.length / Math.max(1, tile.categoryLabel.length) < 0.5)) {
     surface.labels?.omit({ role: 'data-label', reason: 'unreadable', required: true, example: tile.categoryLabel, path: '/labels' });
     return;
   }
 
-  // A themed pill (solid fill + hairline border) keeps every label legible on
-  // any tile colour, so labels read identically across fills — like the funnel.
-  const pill = { background: tokens.color.surface, border: tokens.color.border, padX, padY } as const;
+  // The colour actually behind the text: the fill, composited when dimmed.
+  const under = backdrop && (tile.alpha < 1 || tile.fill.a < 1)
+    ? compositeOver(tile.fill, tile.alpha, backdrop)
+    : { ...tile.fill, a: 1 };
+  const ink = inkOn(under, tokens, TEXT_CONTRAST_MIN);
+  const background = rgbaToCss(under);
+  const inkRgba = parseColor(ink);
+  const valueOpacity = inkRgba && contrastRatio(compositeOver(inkRgba, 0.82, under), under) >= TEXT_CONTRAST_MIN + 0.25 ? 0.82 : 1;
 
   addOverlayText(surface, tokens, {
-    left: tile.rect.x + pad + 2,
-    top: tile.rect.y + pad,
+    left: rect.x + padX,
+    top: rect.y + padY,
     text: tile.categoryLabel,
     maxWidth: maxTextWidth,
-    color: tokens.color.text,
+    color: ink,
     size: labelSize,
     weight: tokens.font.weight.bold,
-    pill,
+    background,
   });
 
-  const labelPillH = labelSize + padY * 2 + 2;
-  const valuePillH = valueSize + padY * 2 + 2;
   const valueText = formatValue(tile.value, valueFormat);
-  // Stack the value in its own pill only when the whole number fits (a truncated
-  // number would mislead) and the tile is tall enough for a second row.
+  // Show the value only when the whole number fits (a truncated number would
+  // mislead) and the tile is tall enough for a second line.
   if (
-    tile.rect.height >= pad * 2 + labelPillH + 2 + valuePillH &&
+    rect.height >= padY * 2 + nameH + 1 + valueSize * 1.2 &&
     measureText(valueText, valueFont).width <= maxTextWidth
   ) {
     addOverlayText(surface, tokens, {
-      left: tile.rect.x + pad + 2,
-      top: tile.rect.y + pad + labelPillH + 2,
+      left: rect.x + padX,
+      top: rect.y + padY + nameH + 1,
       text: valueText,
-      color: tokens.color.textMuted,
+      color: ink,
       size: valueSize,
-      pill,
+      opacity: valueOpacity === 1 ? undefined : valueOpacity,
+      background,
     });
   } else {
     surface.labels?.omit({ role: 'data-label', reason: 'space', required: false, example: valueText, path: '/labels' });
@@ -360,6 +423,79 @@ interface GroupRect {
   headerH: number;
 }
 
+/** A tile as drawn, keyed by group + category so an update can carry it to its new cell. */
+interface TreemapMorphTile {
+  key: string;
+  /** The tile in pixel space; its `alpha` is the highlight, so emphasis changes fade instead of snapping. */
+  tile: Tile;
+  /** Fade for tiles arriving or leaving mid-morph. */
+  alpha: number;
+}
+
+/** A group's frame and header, keyed by group. */
+interface TreemapMorphGroup {
+  key: string;
+  group: GroupRect;
+  alpha: number;
+}
+
+interface TreemapMorphFrame {
+  tiles: TreemapMorphTile[];
+  groups: TreemapMorphGroup[];
+}
+
+/** `rect` scaled by `k` about its center. */
+function scaledRect(rect: Rect, k: number): Rect {
+  return {
+    x: rect.x + (rect.width * (1 - k)) / 2,
+    y: rect.y + (rect.height * (1 - k)) / 2,
+    width: rect.width * k,
+    height: rect.height * k,
+  };
+}
+
+/** `item` grown to fraction `k` of its size, about its center. */
+function grownTile(item: TreemapMorphTile, k: number, alpha: number): TreemapMorphTile {
+  const { tile } = item;
+  return { ...item, tile: { ...tile, rect: scaledRect(tile.rect, k), paint: scaledRect(tile.paint, k), radius: tile.radius * k }, alpha };
+}
+
+const TREEMAP_MORPH: MorphPlan<TreemapMorphTile> = {
+  lerp: (a, b, t) => {
+    const { fill: fillCss, ramp } = mixFill({ fill: a.tile.fillCss, ramp: a.tile.ramp }, { fill: b.tile.fillCss, ramp: b.tile.ramp }, t);
+    return {
+      key: b.key,
+      tile: {
+        ...b.tile,
+        rect: lerpRect(a.tile.rect, b.tile.rect, t),
+        paint: lerpRect(a.tile.paint, b.tile.paint, t),
+        radius: lerp(a.tile.radius, b.tile.radius, t),
+        fill: fillCss === b.tile.fillCss ? b.tile.fill : (parseColor(fillCss) ?? b.tile.fill),
+        fillCss,
+        ramp,
+        value: lerpValue(a.tile.value, b.tile.value, t),
+        alpha: lerp(a.tile.alpha, b.tile.alpha, t),
+      },
+      alpha: lerp(a.alpha, b.alpha, t),
+    };
+  },
+  enter: (b, t) => grownTile(b, t, t),
+  exit: (a, t) => grownTile(a, 1 - t, a.alpha * (1 - t)),
+};
+
+const TREEMAP_GROUP_MORPH: MorphPlan<TreemapMorphGroup> = {
+  lerp: (a, b, t) => ({
+    key: b.key,
+    group: { group: b.group.group, rect: lerpRect(a.group.rect, b.group.rect, t), headerH: switchAt(a.group.headerH, b.group.headerH, t) },
+    alpha: lerp(a.alpha, b.alpha, t),
+  }),
+  enter: (b, t) => ({ ...b, alpha: t }),
+  exit: (a, t) => ({ ...a, alpha: a.alpha * (1 - t) }),
+};
+
+/** A morph item as painted: its highlight scaled by its enter/exit fade. */
+const fadedTile = (item: TreemapMorphTile): Tile => ({ ...item.tile, alpha: item.tile.alpha * item.alpha });
+
 function drawNoPositiveTreemap(
   surface: Surface,
   tokens: ThemeTokens,
@@ -368,34 +504,25 @@ function drawNoPositiveTreemap(
   addCenteredEmptyMessage(surface, tokens, content, 'No positive values');
 }
 
-function drawTreemapTiles(
-  surface: Surface,
+function layoutTreemapTiles(
   treemap: TreemapSpec,
   tokens: ThemeTokens,
   content: Rect,
   leaves: Leaf[],
+  sketched: boolean,
   context?: RenderContext,
-): { tiles: Tile[]; groupRects: GroupRect[]; represented: number; pen: RoughPen | null; sketch: ReturnType<typeof resolveSketch> } {
-  const ctx = surface.marks.ctx;
+): { tiles: Tile[]; groupRects: GroupRect[] } {
   const emphasis = context?.emphasis ?? null;
-  const sketch = resolveSketch(treemap);
-  const pen = sketch ? new RoughPen(ctx, sketch) : null;
   const tiles: Tile[] = [];
   const groupRects: GroupRect[] = [];
-  const stroke = tokens.color.textMuted;
-  let represented = 0;
-  const drawTile = (tile: Tile) => {
-    const alpha = emphasis ? (emphasis.match(tileProbe(treemap, tile)) ? 1 : emphasis.dim) : 1;
-    if (alpha !== 1) ctx.globalAlpha = alpha;
-    drawRect(ctx, pen, tile.rect, tile.fill, tile.fillCss, stroke);
-    if (tile.rect.width > 0 && tile.rect.height > 0) {
-      surface.evidence?.mark('tile', tile.rect.x, tile.rect.y, tile.rect.width, tile.rect.height, tile.fillCss, alpha, undefined, 1, undefined, alpha < 1, { color: stroke, opacity: 0.65, width: 1 });
-      represented += tile.sourceRows;
-    }
-    if (alpha !== 1) ctx.globalAlpha = 1;
+  // Modern tiles are separated by gutters and softly rounded; the hand-drawn
+  // sketch style keeps its abutting tiles and wobbly outlines.
+  const addTile = (leaf: Leaf, cell: Rect) => {
+    const alpha = emphasis ? (emphasis.match(tileProbe(treemap, leaf)) ? 1 : emphasis.dim) : 1;
+    const paint = sketched ? cell : tilePaintRect(cell, TILE_GUTTER);
+    tiles.push({ ...leaf, rect: cell, paint, radius: sketched ? 0 : tileRadius(paint), alpha });
   };
 
-  ctx.save();
   if (treemap.encoding.group) {
     const groups = buildGroups(leaves);
     for (const groupNode of layoutTreemap(groups, content)) {
@@ -406,22 +533,39 @@ function drawTreemapTiles(
         { x: gRect.x, y: gRect.y + headerH, width: gRect.width, height: Math.max(0, gRect.height - headerH) },
         2,
       );
-      for (const leafNode of layoutTreemap(groupNode.item.leaves, inner)) {
-        const tile = { ...leafNode.item, rect: leafNode.rect };
-        tiles.push(tile);
-        drawTile(tile);
-      }
+      for (const leafNode of layoutTreemap(groupNode.item.leaves, inner)) addTile(leafNode.item, leafNode.rect);
     }
   } else {
-    for (const leafNode of layoutTreemap(leaves, content)) {
-      const tile = { ...leafNode.item, rect: leafNode.rect };
-      tiles.push(tile);
-      drawTile(tile);
+    for (const leafNode of layoutTreemap(leaves, content)) addTile(leafNode.item, leafNode.rect);
+  }
+  return { tiles, groupRects };
+}
+
+/** Paint tiles at their own alpha; returns the source rows they represent. */
+function paintTreemapTiles(
+  surface: Surface,
+  tokens: ThemeTokens,
+  tiles: readonly Tile[],
+  backdrop: RGBA | null,
+  pen: RoughPen | null,
+): number {
+  const ctx = surface.marks.ctx;
+  const stroke = tokens.color.textMuted;
+  let represented = 0;
+  ctx.save();
+  for (const tile of tiles) {
+    const { paint, alpha } = tile;
+    const boundary = pen ? { color: stroke, opacity: 0.65, width: 1 } : paleTileBoundary(tile, backdrop, tokens, alpha);
+    if (alpha !== 1) ctx.globalAlpha = alpha;
+    drawTileShape(ctx, pen, tile, stroke, boundary);
+    if (paint.width > 0 && paint.height > 0) {
+      surface.evidence?.mark('tile', paint.x, paint.y, paint.width, paint.height, tile.fillCss, alpha, undefined, 1, undefined, alpha < 1, boundary);
+      represented += tile.sourceRows;
     }
+    if (alpha !== 1) ctx.globalAlpha = 1;
   }
   ctx.restore();
-
-  return { tiles, groupRects, represented, pen, sketch };
+  return represented;
 }
 
 function drawGroupFrames(
@@ -432,19 +576,15 @@ function drawGroupFrames(
   pen: RoughPen | null,
   sketch: ReturnType<typeof resolveSketch>,
 ): void {
-  const ctx = surface.marks.ctx;
   const stroke = tokens.color.background;
   for (const { group, rect, headerH } of groups) {
+    // Gutters already separate groups; only the hand-drawn style frames them.
     if (pen) pen.rect(rect.x, rect.y, rect.width, rect.height, { stroke, roughness: sketch!.roughness * 0.6 });
-    else {
-      ctx.strokeStyle = stroke;
-      ctx.lineWidth = 1;
-      ctx.strokeRect(rect.x + 0.5, rect.y + 0.5, Math.max(0, rect.width - 1), Math.max(0, rect.height - 1));
-    }
     if (headerH > 0) {
-      const headerW = Math.max(0, rect.width - 10);
+      const inset = pen ? 5 : 2 + TILE_GUTTER / 2;
+      const headerW = Math.max(0, rect.width - inset * 2);
       addOverlayText(surface, tokens, {
-        left: rect.x + 5,
+        left: rect.x + inset,
         top: rect.y + 4,
         width: headerW,
         text: group.label,
@@ -462,6 +602,7 @@ function drawGroupFrames(
 
 function buildTreemapInteraction(
   treemap: TreemapSpec,
+  tokens: ThemeTokens,
   content: Rect,
   tiles: readonly Tile[],
   total: number,
@@ -476,6 +617,27 @@ function buildTreemapInteraction(
       if (px >= tile.rect.x && px <= tile.rect.x + tile.rect.width && py >= tile.rect.y && py <= tile.rect.y + tile.rect.height) return tile;
     }
     return null;
+  };
+  // Focus recedes every other tile; the hovered tile keeps its outline on top.
+  const focusOn = hoverFocusEnabled(treemap);
+  const veil = treemap.background ?? tokens.color.background;
+  const paintTileHover = (ictx: CanvasRenderingContext2D, tile: Tile, strength: number): void => {
+    const p = tile.paint;
+    if (p.width <= 0 || p.height <= 0) return;
+    if (focusOn) {
+      paintCutoutVeil(ictx, content, veil, FOCUS_VEIL * strength, (c) => roundedRect(c, p.x, p.y, p.width, p.height, tile.radius));
+    }
+    // Outline the painted (rounded) tile: a background halo, then a crisp ink ring.
+    ictx.save();
+    ictx.globalAlpha = strength;
+    for (const [width, color] of [[3, tokens.color.background], [1.5, tokens.color.text]] as const) {
+      ictx.beginPath();
+      roundedRect(ictx, p.x, p.y, p.width, p.height, tile.radius);
+      ictx.lineWidth = width;
+      ictx.strokeStyle = color;
+      ictx.stroke();
+    }
+    ictx.restore();
   };
 
   return {
@@ -501,6 +663,8 @@ function buildTreemapInteraction(
             { label: 'share', value: `${((tile.value / total) * 100).toFixed(1)}%`, muted: true },
           ],
         },
+        paint: (ictx: CanvasRenderingContext2D, state: HoverPaintState) => paintTileHover(ictx, tile, state.focus),
+        draw: (ictx: CanvasRenderingContext2D) => paintTileHover(ictx, tile, 1),
       };
     },
     pick: (px, py) => {
@@ -529,20 +693,46 @@ export function drawTreemap(
   const total = leaves.reduce((sum, leaf) => sum + leaf.value, 0);
 
   if (leaves.length === 0 || total <= 0 || content.width <= 0 || content.height <= 0) {
+    // Tiles on screen shrink away; a later update grows its tiles in.
+    const morph = morphInput<TreemapMorphFrame>(context);
+    const leaving = morph ? morphKeyed(morph.from.tiles, [], morph.t, TREEMAP_MORPH).exits : [];
+    stashMorphFrame<TreemapMorphFrame>(surface, 'treemap', { tiles: leaving, groups: [] });
+    if (leaving.length) paintTreemapTiles(surface, tokens, leaving.map(fadedTile), knownBackdrop(surface, tokens), null);
     drawNoPositiveTreemap(surface, tokens, content);
     return;
   }
 
-  const { tiles, groupRects, represented, pen, sketch } = drawTreemapTiles(surface, treemap, tokens, content, leaves, context);
+  // Morph frames paint on a transient view; its owner's ledger knows the backdrop.
+  const backdrop = knownBackdrop(surface, tokens);
+  const sketch = resolveSketch(treemap);
+  const pen = sketch ? new RoughPen(surface.marks.ctx, sketch) : null;
+  const { tiles, groupRects } = layoutTreemapTiles(treemap, tokens, content, leaves, pen !== null, context);
+  // Update morph: tiles slide, resize and recolor from the ones on screen (new
+  // ones grow out of their centers, removed ones shrink away), values count to
+  // their new totals, and a changed highlight fades rather than snapping.
+  const finalFrame: TreemapMorphFrame = {
+    tiles: tiles.map((tile) => ({ key: tile.key, tile, alpha: 1 })),
+    groups: groupRects.map((group) => ({ key: group.group.key, group, alpha: 1 })),
+  };
+  const morph = morphInput<TreemapMorphFrame>(context);
+  const moved = morph && morphKeyed(morph.from.tiles, finalFrame.tiles, morph.t, TREEMAP_MORPH);
+  const movedGroups = morph && morphKeyed(morph.from.groups, finalFrame.groups, morph.t, TREEMAP_GROUP_MORPH);
+  stashMorphFrame<TreemapMorphFrame>(surface, 'treemap', moved && movedGroups
+    ? { tiles: [...moved.exits, ...moved.items], groups: [...movedGroups.exits, ...movedGroups.items] }
+    : finalFrame);
+
+  const represented = paintTreemapTiles(surface, tokens, moved ? [...moved.exits, ...moved.items].map(fadedTile) : tiles, backdrop, pen);
   surface.evidence?.data(represented, 'aggregate');
 
   if (treemap.encoding.group) {
-    drawGroupFrames(surface, tokens, treemap, groupRects, pen, sketch);
+    const groups = movedGroups ? movedGroups.items.filter((item) => item.alpha >= 0.5).map((item) => item.group) : groupRects;
+    drawGroupFrames(surface, tokens, treemap, groups, pen, sketch);
   }
 
   if (treemap.labels !== false) {
-    for (const tile of tiles) addTileLabels(surface, tokens, tile, treemap.encoding.value.format);
+    const labelled = moved ? moved.items.filter((item) => item.alpha >= 0.5).map(fadedTile) : tiles;
+    for (const tile of labelled) addTileLabels(surface, tokens, tile, backdrop, treemap.encoding.value.format);
   }
 
-  return buildTreemapInteraction(treemap, content, tiles, total);
+  return buildTreemapInteraction(treemap, tokens, content, tiles, total);
 }

@@ -1,5 +1,6 @@
 // @vitest-environment jsdom
 import { describe, it, expect, beforeAll, afterAll } from 'vitest';
+import { parseColor } from '../color';
 import { validateSpec } from '../spec/validate';
 import type { ChartSpec, SankeySpec } from '../spec/types';
 import { resolveTheme } from '../theme';
@@ -137,6 +138,32 @@ describe('drawSankey — smoke', () => {
     expect(model!.pick?.(26, 200)).toEqual({ kind: 'point', fields: ['source'], tuples: [['A']] });
   });
 
+  it('focuses every flow through a hovered node behind a veil', () => {
+    const surface = { marks: { ctx: fakeContext().ctx }, overlay: document.createElement('div'), width: 640, height: 400 } as unknown as Surface;
+    const data = [
+      { source: 'A', target: 'B', value: 10 },
+      { source: 'B', target: 'C', value: 5 },
+      { source: 'B', target: 'D', value: 5 },
+      { source: 'E', target: 'D', value: 3 },
+    ];
+    const model = drawSankey(surface, sankeySpec(data), resolveTheme('light'), { width: 640, height: 400 })!;
+    const graph = buildSankeyLayout(sankeySpec(data), palette, { x: 0, y: 0, width: 640, height: 400 });
+    const b = graph.nodes.find((node) => node.name === 'B')!;
+    const hover = model.hitTest((b.x0 + b.x1) / 2, (b.y0 + b.y1) / 2);
+    expect(hover?.content.title).toBe('B');
+    const ictx = createCanvasStub();
+    hover!.paint!(ictx.ctx, { focus: 1, glide: 1 });
+    // One veil, three flows through B, and B plus its three neighbours repainted.
+    expect(ictx.methodCalls('fillRect')).toBe(1);
+    expect(ictx.methodCalls('fill')).toBe(3 + 4);
+
+    const plain = drawSankey(surface, sankeySpec(data, { tooltip: { focus: false } }), resolveTheme('light'), { width: 640, height: 400 })!;
+    const unfocused = createCanvasStub();
+    plain.hitTest((b.x0 + b.x1) / 2, (b.y0 + b.y1) / 2)!.draw!(unfocused.ctx);
+    expect(unfocused.methodCalls('fillRect')).toBe(0);
+    expect(unfocused.methodCalls('stroke')).toBe(3);
+  });
+
   it('reports feedback cycle links as omitted rows', () => {
     const { ctx } = fakeContext();
     const report = renderToContext(
@@ -212,5 +239,39 @@ describe('drawSankey — smoke', () => {
         expect(boxesOverlap(records[i].box, records[j].box, 1)).toBe(false);
       }
     }
+  });
+
+  it('paints links as outline-free source→target gradients, lifting pale hues to stay legible', () => {
+    const stub = createCanvasStub({ width: 640, height: 400, measure: (text) => String(text).length * 6 });
+    const gradients: Array<{ args: number[]; stops: Array<[number, string]> }> = [];
+    (stub.ctx as unknown as Record<string, unknown>).createLinearGradient = (...args: number[]) => {
+      const gradient = { args, stops: [] as Array<[number, string]> };
+      gradients.push(gradient);
+      return { addColorStop: (offset: number, color: string) => gradient.stops.push([offset, color]) };
+    };
+    // Default light palette order: A blue, B teal, C amber, D red — amber is pale on white.
+    const report = renderToContext(
+      { marks: stub.ctx, width: 640, height: 400 },
+      sankeySpec([
+        { source: 'A', target: 'B', value: 10 },
+        { source: 'C', target: 'D', value: 6 },
+        { source: 'B', target: 'D', value: 4 },
+      ]),
+    );
+
+    expect(gradients).toHaveLength(3);
+    for (const g of gradients) {
+      expect(g.args[1]).toBe(0);
+      expect(g.args[3]).toBe(0);
+      expect(g.args[2]).toBeGreaterThan(g.args[0]);
+      expect(g.stops[0][0]).toBe(0);
+      expect(g.stops.at(-1)![0]).toBe(1);
+    }
+    const samples = report.evidence.colors.samples;
+    expect(samples.some((paint) => paint.boundary)).toBe(false);
+    const same = (a: string, b: string) => JSON.stringify(parseColor(a)) === JSON.stringify(parseColor(b));
+    const amber = samples.find((paint) => same(paint.color, palette[2]) && paint.opacity < 1);
+    expect(amber?.opacity).toBeGreaterThan(0.45);
+    expect(report.diagnostics.map((d) => d.code)).not.toContain('low-contrast-mark');
   });
 });

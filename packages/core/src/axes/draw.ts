@@ -12,7 +12,9 @@ import { crisp } from '../util/math';
 import { TICK_SIZE } from '../layout';
 import type { CartesianModel } from '../runtime/cartesian';
 import { RoughPen } from '../rough';
+import { chromeMorph, stashChrome } from '../render/chromeMotion';
 import { resolveXLabels } from './tickLabels';
+import { AXIS_UNDERLAY, blendUnderlay, paintUnderlay, trackScales, underlayFrameOf, type UnderlayFrame } from './morph';
 
 export { drawOverlay } from './overlay';
 export { drawLegend } from './legend';
@@ -46,8 +48,25 @@ function axisSegment(pen: RoughPen, model: CartesianModel, sx0: number, sy0: num
   );
 }
 
-/** Draw gridlines + axis baselines + tick marks on the marks canvas (behind marks). */
+/**
+ * Draw gridlines + axis baselines + tick marks on the marks canvas (behind marks).
+ * While a morph is drawing (see axes/morph.ts) the lines glide from the outgoing
+ * frame's positions instead of jumping to the new scale.
+ */
 export function drawAxesUnderlay(surface: Surface, model: CartesianModel): void {
+  const scales = trackScales(surface, model);
+  // The labelled x-tick subset drives gridlines, tick marks and labels alike so
+  // a dense axis never shows more gridlines than it has room to label.
+  const xPlaced = model.orientation === 'horizontal' ? [] : resolveXLabels(model);
+  const frame = underlayFrameOf(model, xPlaced, { x: xGridEnabled(model), y: yGridEnabled(model) });
+  const morph = scales && !model.sketch ? chromeMorph<UnderlayFrame>(surface, AXIS_UNDERLAY) : null;
+  if (scales && morph) {
+    const blended = blendUnderlay(morph.from, frame, morph.t, scales.from, model);
+    paintUnderlay(surface.marks.ctx, blended, { grid: model.tokens.color.grid, axis: model.tokens.color.axis }, TICK_SIZE);
+    stashChrome(surface, AXIS_UNDERLAY, blended);
+    return;
+  }
+  stashChrome(surface, AXIS_UNDERLAY, frame);
   if (model.orientation === 'horizontal') {
     drawHorizontalAxesUnderlay(surface, model);
     return;
@@ -61,10 +80,6 @@ export function drawAxesUnderlay(surface: Surface, model: CartesianModel): void 
 
   ctx.save();
   ctx.lineWidth = 1;
-
-  // The labelled x-tick subset drives gridlines, tick marks and labels alike so
-  // a dense axis never shows more gridlines than it has room to label.
-  const xPlaced = resolveXLabels(model);
 
   // When sketching, gridlines/ticks are drawn as gently wavy hand-drawn segments
   // (reduced roughness keeps them subtle behind the bolder data marks).

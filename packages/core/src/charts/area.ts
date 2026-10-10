@@ -22,6 +22,7 @@ import { seriesEmphasisMode, type SeriesEmphasisMode } from './emphasis';
 import { isolatedPoints, lineStrokeWidth, markerRadius, markerStroke } from '../render/metrics';
 import { recordRuns } from '../render/evidence';
 import { drawMatchedPointMarkers, drawSeriesMarkers } from './pointMarkers';
+import { vertexKey } from './line';
 
 /** Longest single-band point run — drives density-aware marker sizing. */
 function maxBandLength(bands: BandPoints[]): number {
@@ -33,9 +34,12 @@ function maxBandLength(bands: BandPoints[]): number {
   return n;
 }
 
-interface BandPoints {
+/** A band vertex that remembers which datum (x key) it came from. */
+export type KeyedAreaPoint = AreaPoint & { key?: string };
+
+export interface BandPoints {
   series: ResolvedSeries;
-  points: AreaPoint[];
+  points: KeyedAreaPoint[];
   markers: AreaPoint[];
   alpha: number;
   mode: SeriesEmphasisMode;
@@ -43,10 +47,28 @@ interface BandPoints {
   usableRows: number;
 }
 
-interface AreaGeometry {
+export interface AreaMetrics {
   strokeWidth: number;
   markerR: number;
   markerSW: number;
+}
+
+/** Resolved pixel geometry for an area chart (one band per series, paint order). */
+export interface AreaGeometry {
+  kind: 'area';
+  bands: BandPoints[];
+  metrics: AreaMetrics;
+  stacked: boolean;
+  /** Value-axis pixel of the zero baseline. */
+  baseline: number;
+}
+
+/** Vertices that get markers: only isolated ones (a lone vertex can't make a band). */
+export function areaMarkers(points: readonly AreaPoint[]): AreaPoint[] {
+  return isolatedPoints(
+    points,
+    (point) => Number.isFinite(point.x) && Number.isFinite(point.y0) && Number.isFinite(point.y1),
+  );
 }
 
 /** Build per-series area bands, stacking cumulatively in value-space when asked. */
@@ -62,7 +84,8 @@ function buildBands(model: CartesianModel, stacked: boolean): BandPoints[] {
   return model.series.map((series) => {
     const mode = seriesEmphasisMode(model.emphasis, series);
     const matchPoints: Point[] = [];
-    const points: Array<AreaPoint & { sortKey: number }> = [];
+    const points: Array<KeyedAreaPoint & { sortKey: number }> = [];
+    const seen = new Map<string, number>();
     let usableRows = 0;
     for (const row of series.rows) {
       const xv = readX(row);
@@ -70,6 +93,7 @@ function buildBands(model: CartesianModel, stacked: boolean): BandPoints[] {
       const raw = readY(row);
       const value = toNumber(raw);
       const missing = raw == null || raw === '' || Number.isNaN(value);
+      const vertex = vertexKey(seen, toKey(xv));
 
       if (stacked) {
         const key = toKey(xv);
@@ -98,11 +122,12 @@ function buildBands(model: CartesianModel, stacked: boolean): BandPoints[] {
           matchPoints.push({ x: px, y: y1 });
       }
       const last = points[points.length - 1];
+      last.key = vertex;
       if (Number.isFinite(last.x) && Number.isFinite(last.y1) && Number.isFinite(last.y0))
         usableRows++;
     }
     points.sort((a, b) => a.sortKey - b.sortKey);
-    const band: AreaPoint[] = points.map(({ x, y0, y1 }) => ({ x, y0, y1 }));
+    const band: KeyedAreaPoint[] = points.map(({ x, y0, y1, key }) => ({ x, y0, y1, key }));
     const reduced = Number.isFinite(threshold)
       ? decimate(band, threshold, {
           getX: (p) => p.x,
@@ -110,10 +135,7 @@ function buildBands(model: CartesianModel, stacked: boolean): BandPoints[] {
           gap: () => ({ x: NaN, y0: NaN, y1: NaN }),
         })
       : band;
-    const markers = isolatedPoints(
-      reduced,
-      (point) => Number.isFinite(point.x) && Number.isFinite(point.y0) && Number.isFinite(point.y1),
-    );
+    const markers = areaMarkers(reduced);
     return {
       series,
       points: reduced,
@@ -195,7 +217,7 @@ function drawAreaSketch(
   ctx.globalAlpha = 1;
 }
 
-function areaGeometry(model: CartesianModel, bands: BandPoints[]): AreaGeometry {
+function areaMetrics(model: CartesianModel, bands: BandPoints[]): AreaMetrics {
   const markerR = markerRadius(model.plot, maxBandLength(bands));
   return {
     strokeWidth: lineStrokeWidth(model.plot, Math.max(1.5, model.tokens.stroke.base)),
@@ -209,7 +231,7 @@ function recordAreaEvidence(
   model: CartesianModel,
   bands: BandPoints[],
   stacked: boolean,
-  geometry: AreaGeometry,
+  geometry: AreaMetrics,
 ): void {
   let represented = 0;
   let reduced = 0;
@@ -271,7 +293,7 @@ function drawAreaNormal(
   model: CartesianModel,
   bands: BandPoints[],
   stacked: boolean,
-  geometry: AreaGeometry,
+  geometry: AreaMetrics,
   areaGen: ReturnType<typeof area>,
   lineGen: ReturnType<typeof line>,
 ): void {
@@ -319,23 +341,26 @@ function drawAreaNormal(
   drawMatchedPointMarkers(ctx, tokens, bands, geometry);
 }
 
-export function drawArea(surface: Surface, model: CartesianModel): void {
-  surface.evidence?.begin('rows');
+/** Resolve every band's pixel vertices and adaptive metrics without drawing. */
+export function layoutArea(model: CartesianModel): AreaGeometry {
+  const stacked = model.stacked;
+  // Painter's order: for stacked charts the topmost band must paint last so its
+  // edge sits above neighbours; bottom-up matches the resolved series order.
+  const bands = buildBands(model, stacked);
+  // Adaptive: top-edge weight grows with plot size; markers scale with size and
+  // density so overlapping areas read cleanly at any extent.
+  return { kind: 'area', bands, metrics: areaMetrics(model, bands), stacked, baseline: model.y.baseline };
+}
+
+/** Paint resolved area geometry onto the marks layer, clipped to the plot. */
+export function paintArea(surface: Surface, model: CartesianModel, geometry: AreaGeometry): void {
   const ctx = surface.marks.ctx;
   const spec = model.spec as AreaSpec;
   const curve = resolveCurve(spec.curve);
   const areaGen = area({ curve });
   const lineGen = line({ curve });
-  const stacked = model.stacked;
-
-  // Painter's order: for stacked charts the topmost band must paint last so its
-  // edge sits above neighbours; bottom-up matches the resolved series order.
-  const bands = buildBands(model, stacked);
-
-  // Adaptive: top-edge weight grows with plot size; markers scale with size and
-  // density so overlapping areas read cleanly at any extent.
-  const geometry = areaGeometry(model, bands);
-  recordAreaEvidence(surface, model, bands, stacked, geometry);
+  const { bands, stacked, metrics } = geometry;
+  recordAreaEvidence(surface, model, bands, stacked, metrics);
 
   ctx.save();
   clipPlot(ctx, model);
@@ -347,14 +372,21 @@ export function drawArea(surface: Surface, model: CartesianModel): void {
       bands,
       new RoughPen(ctx, model.sketch),
       stacked,
-      geometry.strokeWidth,
-      geometry.markerR,
-      geometry.markerSW,
+      metrics.strokeWidth,
+      metrics.markerR,
+      metrics.markerSW,
     );
     ctx.restore();
     return;
   }
 
-  drawAreaNormal(ctx, model, bands, stacked, geometry, areaGen, lineGen);
+  drawAreaNormal(ctx, model, bands, stacked, metrics, areaGen, lineGen);
   ctx.restore();
+}
+
+export function drawArea(surface: Surface, model: CartesianModel): void {
+  surface.evidence?.begin('rows');
+  const geometry = layoutArea(model);
+  model.geometry = geometry;
+  paintArea(surface, model, geometry);
 }

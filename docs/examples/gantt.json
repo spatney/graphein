@@ -1,0 +1,22 @@
+{
+  "type": "gantt",
+  "title": { "text": "Website relaunch", "subtitle": "Shaded share of each bar is complete" },
+  "data": [
+    { "task": "Discovery", "team": "Product", "start": "2025-03-03", "end": "2025-03-21", "done": 1 },
+    { "task": "Content audit", "team": "Content", "start": "2025-03-17", "end": "2025-04-04", "done": 1 },
+    { "task": "Visual design", "team": "Design", "start": "2025-03-24", "end": "2025-04-25", "done": 0.8 },
+    { "task": "Front-end build", "team": "Engineering", "start": "2025-04-14", "end": "2025-05-30", "done": 0.35 },
+    { "task": "CMS migration", "team": "Engineering", "start": "2025-04-28", "end": "2025-06-06", "done": 0.1 },
+    { "task": "QA & accessibility", "team": "Engineering", "start": "2025-06-02", "end": "2025-06-20", "done": 0 },
+    { "task": "Go live", "team": "Product", "start": "2025-06-23", "end": "2025-06-23" }
+  ],
+  "encoding": {
+    "task": { "field": "task" },
+    "start": { "field": "start", "type": "temporal" },
+    "end": { "field": "end", "type": "temporal" },
+    "group": { "field": "team", "title": "Team" },
+    "progress": { "field": "done", "title": "Complete" }
+  },
+  "sort": "start",
+  "annotations": [{ "type": "line", "axis": "x", "value": "2025-05-05", "label": "Today" }]
+}

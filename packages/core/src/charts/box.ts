@@ -43,6 +43,35 @@ export interface BoxLayout {
   showOutliers: boolean;
 }
 
+/** One box as drawn: pixel-space whiskers, quartiles and outliers. */
+export interface BoxMark {
+  key: string;
+  /** Category key (x) and series key, for hover focus subsets. */
+  category: string;
+  seriesKey?: string;
+  color: string;
+  cx: number;
+  boxW: number;
+  yQ1: number;
+  yQ3: number;
+  yMed: number;
+  yLo: number;
+  yHi: number;
+  /** Outlier centers (px). */
+  outliers: number[];
+  /** Opacity: the highlight's dim, times any morph fade. */
+  alpha: number;
+  /** Observations summarized (render evidence). */
+  count: number;
+}
+
+/** A box plot's resolved marks — what {@link paintBoxes} draws and update morphs tween. */
+export interface BoxGeometry {
+  kind: 'box';
+  marks: BoxMark[];
+  showOutliers: boolean;
+}
+
 /** Type-7 (linear interpolation) quantile of a pre-sorted ascending array. */
 export function computeStats(values: number[], whisker: 'tukey' | 'minMax'): BoxStats | null {
   const sorted = values.filter((v) => Number.isFinite(v)).sort((a, b) => a - b);
@@ -136,104 +165,85 @@ export function computeBoxes(model: CartesianModel): BoxLayout | null {
   return geoms.length ? { geoms, showOutliers } : null;
 }
 
-function drawBoxWhiskers(ctx: CanvasRenderingContext2D, geom: BoxGeom, yLo: number, yHi: number, top: number, bottom: number, capHalf: number): void {
+function drawBoxWhiskers(ctx: CanvasRenderingContext2D, mark: BoxMark, top: number, bottom: number, capHalf: number): void {
   ctx.beginPath();
-  ctx.moveTo(geom.cx, yHi);
-  ctx.lineTo(geom.cx, top);
-  ctx.moveTo(geom.cx, bottom);
-  ctx.lineTo(geom.cx, yLo);
-  ctx.moveTo(geom.cx - capHalf, yHi);
-  ctx.lineTo(geom.cx + capHalf, yHi);
-  ctx.moveTo(geom.cx - capHalf, yLo);
-  ctx.lineTo(geom.cx + capHalf, yLo);
+  ctx.moveTo(mark.cx, mark.yHi);
+  ctx.lineTo(mark.cx, top);
+  ctx.moveTo(mark.cx, bottom);
+  ctx.lineTo(mark.cx, mark.yLo);
+  ctx.moveTo(mark.cx - capHalf, mark.yHi);
+  ctx.lineTo(mark.cx + capHalf, mark.yHi);
+  ctx.moveTo(mark.cx - capHalf, mark.yLo);
+  ctx.lineTo(mark.cx + capHalf, mark.yLo);
   ctx.stroke();
 }
 
-function drawBoxBody(ctx: CanvasRenderingContext2D, geom: BoxGeom, top: number, height: number, yMed: number): void {
+function drawBoxBody(ctx: CanvasRenderingContext2D, mark: BoxMark, top: number, height: number): void {
+  const left = mark.cx - mark.boxW / 2;
   ctx.beginPath();
-  roundedRect(ctx, geom.left, top, geom.boxW, height, Math.min(3, geom.boxW / 4));
-  ctx.fillStyle = withAlpha(geom.color, 0.16);
+  roundedRect(ctx, left, top, mark.boxW, height, Math.min(3, mark.boxW / 4));
+  ctx.fillStyle = withAlpha(mark.color, 0.16);
   ctx.fill();
   ctx.stroke();
 
   ctx.beginPath();
-  ctx.moveTo(geom.left, yMed);
-  ctx.lineTo(geom.right, yMed);
+  ctx.moveTo(left, mark.yMed);
+  ctx.lineTo(mark.cx + mark.boxW / 2, mark.yMed);
   ctx.lineWidth = 2;
   ctx.stroke();
 }
 
-function drawBoxOutliers(ctx: CanvasRenderingContext2D, model: CartesianModel, geom: BoxGeom): void {
-  ctx.fillStyle = withAlpha(geom.color, 0.6);
-  for (const o of geom.stats.outliers) {
+function drawBoxOutliers(ctx: CanvasRenderingContext2D, mark: BoxMark): void {
+  ctx.fillStyle = withAlpha(mark.color, 0.6);
+  for (const y of mark.outliers) {
     ctx.beginPath();
-    ctx.arc(geom.cx, model.y.pixel(o), 1.9, 0, Math.PI * 2);
+    ctx.arc(mark.cx, y, 1.9, 0, Math.PI * 2);
     ctx.fill();
   }
 }
 
-function drawOneBoxSketch(
-  pen: RoughPen,
-  model: CartesianModel,
-  geom: BoxGeom,
-  showOutliers: boolean,
-  y: { q1: number; q3: number; med: number; lo: number; hi: number; top: number; bottom: number; h: number },
-  capHalf: number,
-): void {
-  const { cx, left, right, boxW, stats, color } = geom;
-  pen.polyline([{ x: cx, y: y.hi }, { x: cx, y: y.top }], { stroke: color });
-  pen.polyline([{ x: cx, y: y.bottom }, { x: cx, y: y.lo }], { stroke: color });
-  pen.polyline([{ x: cx - capHalf, y: y.hi }, { x: cx + capHalf, y: y.hi }], { stroke: color });
-  pen.polyline([{ x: cx - capHalf, y: y.lo }, { x: cx + capHalf, y: y.lo }], { stroke: color });
-  pen.rect(left, y.top, boxW, y.h, {
+function drawOneBoxSketch(pen: RoughPen, mark: BoxMark, showOutliers: boolean, top: number, bottom: number, h: number, capHalf: number): void {
+  const { cx, boxW, color } = mark;
+  const left = cx - boxW / 2;
+  pen.polyline([{ x: cx, y: mark.yHi }, { x: cx, y: top }], { stroke: color });
+  pen.polyline([{ x: cx, y: bottom }, { x: cx, y: mark.yLo }], { stroke: color });
+  pen.polyline([{ x: cx - capHalf, y: mark.yHi }, { x: cx + capHalf, y: mark.yHi }], { stroke: color });
+  pen.polyline([{ x: cx - capHalf, y: mark.yLo }, { x: cx + capHalf, y: mark.yLo }], { stroke: color });
+  pen.rect(left, top, boxW, h, {
     stroke: color,
     fill: color,
     fillStyle: 'solid',
     fillAlpha: 0.16,
   });
-  pen.polyline([{ x: left, y: y.med }, { x: right, y: y.med }], { stroke: color, strokeWidth: 2 });
-  if (showOutliers && stats.outliers.length) {
-    for (const o of stats.outliers) {
-      pen.circle(cx, model.y.pixel(o), 1.9, { fill: withAlpha(color, 0.6) });
+  pen.polyline([{ x: left, y: mark.yMed }, { x: cx + boxW / 2, y: mark.yMed }], { stroke: color, strokeWidth: 2 });
+  if (showOutliers && mark.outliers.length) {
+    for (const y of mark.outliers) {
+      pen.circle(cx, y, 1.9, { fill: withAlpha(color, 0.6) });
     }
   }
 }
 
-function drawOneBox(
-  ctx: CanvasRenderingContext2D,
-  model: CartesianModel,
-  geom: BoxGeom,
-  showOutliers: boolean,
-  pen: RoughPen | null,
-): void {
-  const yPix = (v: number): number => model.y.pixel(v);
-  const { boxW, stats, color } = geom;
-  const capHalf = boxW * 0.28;
-  const yQ1 = yPix(stats.q1);
-  const yQ3 = yPix(stats.q3);
-  const yMed = yPix(stats.median);
-  const yLo = yPix(stats.min);
-  const yHi = yPix(stats.max);
-  const top = Math.min(yQ1, yQ3);
-  const bottom = Math.max(yQ1, yQ3);
+function drawOneBox(ctx: CanvasRenderingContext2D, mark: BoxMark, showOutliers: boolean, pen: RoughPen | null): void {
+  const capHalf = mark.boxW * 0.28;
+  const top = Math.min(mark.yQ1, mark.yQ3);
+  const bottom = Math.max(mark.yQ1, mark.yQ3);
   const h = Math.max(1, bottom - top);
-  const y = { q1: yQ1, q3: yQ3, med: yMed, lo: yLo, hi: yHi, top, bottom, h };
 
   if (pen) {
-    drawOneBoxSketch(pen, model, geom, showOutliers, y, capHalf);
+    drawOneBoxSketch(pen, mark, showOutliers, top, bottom, h, capHalf);
     return;
   }
 
   ctx.save();
-  ctx.strokeStyle = color;
+  ctx.strokeStyle = mark.color;
   ctx.lineWidth = 1.5;
   ctx.lineCap = 'round';
 
-  drawBoxWhiskers(ctx, geom, yLo, yHi, top, bottom, capHalf);
-  drawBoxBody(ctx, geom, top, h, yMed);
+  drawBoxWhiskers(ctx, mark, top, bottom, capHalf);
+  drawBoxBody(ctx, mark, top, h);
 
-  if (showOutliers && stats.outliers.length) {
-    drawBoxOutliers(ctx, model, geom);
+  if (showOutliers && mark.outliers.length) {
+    drawBoxOutliers(ctx, mark);
   }
 
   ctx.restore();
@@ -262,51 +272,68 @@ function hitsBoxGeom(
   );
 }
 
-export function drawBox(surface: Surface, model: CartesianModel): void {
-  surface.evidence?.begin('aggregate');
-  surface.evidence?.data(0, 'aggregate');
+/** Resolve the boxes' pixel geometry (including highlight dimming) without drawing. */
+export function layoutBoxes(model: CartesianModel): BoxGeometry | null {
   const layout = computeBoxes(model);
-  if (!layout) return;
+  if (!layout) return null;
+  const emphasis = model.emphasis ?? null;
+  const y = (v: number): number => model.y.pixel(v);
+  const marks = layout.geoms.map((geom): BoxMark => ({
+    key: geom.key,
+    category: toKey(geom.xValue),
+    seriesKey: geom.seriesValue === undefined ? undefined : toKey(geom.seriesValue),
+    color: geom.color,
+    cx: geom.cx,
+    boxW: geom.boxW,
+    yQ1: y(geom.stats.q1),
+    yQ3: y(geom.stats.q3),
+    yMed: y(geom.stats.median),
+    yLo: y(geom.stats.min),
+    yHi: y(geom.stats.max),
+    outliers: geom.stats.outliers.map(y),
+    alpha: emphasis ? (emphasis.match(boxProbe(model, geom)) ? 1 : emphasis.dim) : 1,
+    count: geom.stats.count,
+  }));
+  return { kind: 'box', marks, showOutliers: layout.showOutliers };
+}
+
+/** Paint box geometry (clipped to the plot), recording evidence for each box and outlier. */
+export function paintBoxes(surface: Surface, model: CartesianModel, geometry: BoxGeometry): void {
   const ctx = surface.marks.ctx;
   const { plot } = model;
-  const emphasis = model.emphasis ?? null;
   const pen = model.sketch ? new RoughPen(ctx, model.sketch) : null;
-  surface.evidence?.data(
-    layout.geoms.reduce((n, g) => n + g.stats.count, 0),
-    'aggregate',
-  );
-
   ctx.save();
   ctx.beginPath();
   ctx.rect(plot.x, plot.y - 2, plot.width, plot.height + 4);
   ctx.clip();
-  for (const geom of layout.geoms) {
-    const alpha = emphasis ? (emphasis.match(boxProbe(model, geom)) ? 1 : emphasis.dim) : 1;
+  for (const mark of geometry.marks) {
+    const alpha = mark.alpha;
     const prev = ctx.globalAlpha;
     if (alpha !== 1) ctx.globalAlpha = alpha;
-    drawOneBox(ctx, model, geom, layout.showOutliers, pen);
+    drawOneBox(ctx, mark, geometry.showOutliers, pen);
+    const top = Math.min(mark.yHi, mark.yLo);
     surface.evidence?.mark(
       'box',
-      geom.left,
-      geom.top - 1,
-      geom.boxW,
-      Math.max(1, geom.bottom - geom.top) + 2,
-      geom.color,
+      mark.cx - mark.boxW / 2,
+      top - 1,
+      mark.boxW,
+      Math.max(1, Math.max(mark.yHi, mark.yLo) - top) + 2,
+      mark.color,
       alpha,
       plot,
       1,
       undefined,
       alpha < 1,
     );
-    if (layout.showOutliers)
-      for (const outlier of geom.stats.outliers) {
+    if (geometry.showOutliers)
+      for (const y of mark.outliers) {
         surface.evidence?.mark(
           'point',
-          geom.cx - 1.9,
-          model.y.pixel(outlier) - 1.9,
+          mark.cx - 1.9,
+          y - 1.9,
           3.8,
           3.8,
-          geom.color,
+          mark.color,
           alpha * 0.6,
           plot,
           1,
@@ -317,6 +344,19 @@ export function drawBox(surface: Surface, model: CartesianModel): void {
     if (alpha !== 1) ctx.globalAlpha = prev;
   }
   ctx.restore();
+}
+
+export function drawBox(surface: Surface, model: CartesianModel): void {
+  surface.evidence?.begin('aggregate');
+  surface.evidence?.data(0, 'aggregate');
+  const geometry = layoutBoxes(model);
+  model.geometry = geometry ?? undefined;
+  if (!geometry) return;
+  surface.evidence?.data(
+    geometry.marks.reduce((n, mark) => n + mark.count, 0),
+    'aggregate',
+  );
+  paintBoxes(surface, model, geometry);
 }
 
 /** Box-plot interaction (the runtime uses this instead of the generic cartesian one). */

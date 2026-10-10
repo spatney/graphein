@@ -178,4 +178,144 @@ describe('InteractionController', () => {
     expect(onPick).toHaveBeenCalledTimes(1);
     expect(root.querySelector('.graphein-tooltip')).toBeNull();
   });
+
+  it('fades focus in, glides between hovers, and fades out on leave', () => {
+    let time = 0;
+    vi.spyOn(performance, 'now').mockImplementation(() => time);
+    let frames: FrameRequestCallback[] = [];
+    vi.stubGlobal('requestAnimationFrame', (cb: FrameRequestCallback) => frames.push(cb));
+    vi.stubGlobal('cancelAnimationFrame', () => undefined);
+    const run = (ms: number) => {
+      time += ms;
+      const due = frames;
+      frames = [];
+      for (const cb of due) cb(time);
+    };
+    const { surface, root } = makeSurface();
+    const paints: Array<{ key: string; focus: number; glide: number; from?: string }> = [];
+    const hoverFor = (key: string, x: number) => ({
+      key,
+      anchorX: x,
+      anchorY: 40,
+      content: { rows: [{ label: key, value: '1' }] },
+      paint: (_: CanvasRenderingContext2D, state: { focus: number; glide: number; from?: { key: string } }) =>
+        paints.push({ key, focus: state.focus, glide: state.glide, from: state.from?.key }),
+    });
+    const hitTest = vi.fn((px: number) => (px < 100 ? hoverFor('A', 40) : hoverFor('B', 140)));
+    const ctl = new InteractionController(surface, resolveTheme());
+    ctl.setModel({ region: { x: 0, y: 0, width: 200, height: 120 }, hitTest }, resolveTheme());
+
+    root.dispatchEvent(pointer('pointermove', 60, 60));
+    run(16); // pointer flush → starts the focus fade
+    run(40);
+    const fadingIn = paints.at(-1)!;
+    expect(fadingIn.key).toBe('A');
+    expect(fadingIn.focus).toBeGreaterThan(0);
+    expect(fadingIn.focus).toBeLessThan(1);
+    run(400);
+    expect(paints.at(-1)!.focus).toBe(1);
+
+    root.dispatchEvent(pointer('pointermove', 160, 60));
+    run(16);
+    run(60);
+    const gliding = paints.at(-1)!;
+    expect(gliding).toMatchObject({ key: 'B', from: 'A' });
+    expect(gliding.glide).toBeGreaterThan(0);
+    expect(gliding.glide).toBeLessThan(1);
+    run(400);
+    expect(paints.at(-1)).toMatchObject({ key: 'B', glide: 1, focus: 1 });
+
+    root.dispatchEvent(new Event('pointerleave'));
+    run(40);
+    expect(paints.at(-1)!.focus).toBeLessThan(1);
+    const count = paints.length;
+    run(400);
+    run(16);
+    expect(frames).toHaveLength(0);
+    expect(paints.length).toBeGreaterThan(count - 1);
+    ctl.destroy();
+  });
+
+  it('hides a tooltip left up by a redraw when the pointer now rests over nothing', () => {
+    let frames: FrameRequestCallback[] = [];
+    vi.stubGlobal('requestAnimationFrame', (cb: FrameRequestCallback) => frames.push(cb));
+    vi.stubGlobal('cancelAnimationFrame', () => undefined);
+    const run = () => {
+      const due = frames;
+      frames = [];
+      for (const cb of due) cb(0);
+    };
+    const { surface, root } = makeSurface();
+    const hit = { key: 'A', anchorX: 20, anchorY: 20, content: { rows: [{ label: 'A', value: '1' }] }, draw: vi.fn() };
+    const ctl = new InteractionController(surface, resolveTheme());
+    ctl.setModel({ region: { x: 0, y: 0, width: 200, height: 120 }, hitTest: () => hit }, resolveTheme());
+    root.dispatchEvent(pointer('pointermove', 30, 30));
+    run();
+    const card = root.querySelector('.graphein-tooltip') as HTMLElement;
+    expect(card.style.opacity).toBe('1');
+
+    // The redraw moved the mark away from the resting pointer.
+    ctl.setModel({ region: { x: 0, y: 0, width: 200, height: 120 }, hitTest: () => null }, resolveTheme());
+    run();
+    expect(card.style.opacity).toBe('0');
+    ctl.destroy();
+  });
+
+  it('re-resolves the hover under a resting pointer after a redraw, keeping full focus', () => {
+    let time = 0;
+    vi.spyOn(performance, 'now').mockImplementation(() => time);
+    let frames: FrameRequestCallback[] = [];
+    vi.stubGlobal('requestAnimationFrame', (cb: FrameRequestCallback) => frames.push(cb));
+    vi.stubGlobal('cancelAnimationFrame', () => undefined);
+    const run = (ms: number) => {
+      time += ms;
+      const due = frames;
+      frames = [];
+      for (const cb of due) cb(time);
+    };
+    const { surface, root } = makeSurface();
+    const paints: Array<{ model: string; focus: number }> = [];
+    const modelFor = (name: string): InteractionModel => ({
+      region: { x: 0, y: 0, width: 200, height: 120 },
+      hitTest: () => ({
+        key: 'A',
+        anchorX: 40,
+        anchorY: 40,
+        content: { rows: [{ label: 'A', value: '1' }] },
+        paint: (_ctx, state) => paints.push({ model: name, focus: state.focus }),
+      }),
+    });
+    const ctl = new InteractionController(surface, resolveTheme());
+    ctl.setModel(modelFor('first'), resolveTheme());
+    root.dispatchEvent(pointer('pointermove', 60, 60));
+    run(16);
+    run(400);
+    expect(paints.at(-1)).toMatchObject({ model: 'first', focus: 1 });
+
+    ctl.setModel(modelFor('second'), resolveTheme());
+    run(16);
+    run(16);
+    expect(paints.at(-1)).toMatchObject({ model: 'second', focus: 1 });
+
+    paints.length = 0;
+    ctl.refresh();
+    expect(paints).toEqual([{ model: 'second', focus: 1 }]);
+    ctl.destroy();
+  });
+
+  it('settles animated highlights immediately when requestAnimationFrame is synchronous', () => {
+    vi.stubGlobal('requestAnimationFrame', (cb: FrameRequestCallback) => {
+      cb(1);
+      return 1;
+    });
+    const { surface, root } = makeSurface();
+    const paint = vi.fn();
+    const hitTest = vi.fn(() => ({ key: 'A', anchorX: 20, anchorY: 20, content: { rows: [{ label: 'A', value: '1' }] }, paint }));
+    const ctl = new InteractionController(surface, resolveTheme());
+    ctl.setModel({ region: { x: 0, y: 0, width: 200, height: 120 }, hitTest }, resolveTheme());
+    root.dispatchEvent(pointer('pointermove', 30, 30));
+    expect(paint).toHaveBeenCalledTimes(1);
+    expect(paint.mock.calls[0][1]).toMatchObject({ focus: 1, glide: 1 });
+    ctl.destroy();
+  });
 });

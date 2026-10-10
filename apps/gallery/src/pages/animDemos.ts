@@ -6,27 +6,28 @@
 import type { ChartSpec, GeoFeatureCollection } from 'graphein';
 import { choroplethMetric } from '../content/data';
 import usStatesRaw from '../content/us-states.albers.json';
+import usStatesGeoRaw from '../content/us-states.geo.json';
 
 /** Which of the two bundled datasets a demo currently renders. */
 export type Variant = 0 | 1;
 
 /** Behavioural buckets — the point of the page is to compare these families. */
-export type Group = 'Mark-aware entrance' | 'Sweep & count-up' | 'Fade in · cross-fade' | 'Fade in · snap';
+export type Group = 'Mark-aware entrance' | 'Sweep & count-up' | 'Fade in · morph' | 'Fade in · snap';
 
 export const GROUP_ORDER: Group[] = [
   'Mark-aware entrance',
   'Sweep & count-up',
-  'Fade in · cross-fade',
+  'Fade in · morph',
   'Fade in · snap',
 ];
 
 export const GROUP_BLURB: Record<Group, string> = {
   'Mark-aware entrance':
-    'Marks animate in by their shape — bars grow from the baseline, lines/areas/points wipe left-to-right. Data changes bitmap cross-fade.',
+    'Marks animate in by their shape — bars rise as a staggered wave, lines and areas draw on behind a glowing head, points and bubbles pop in, radar polygons unfold, gantt bars extend and candles rise. Data changes morph the marks themselves while the axes glide with them: bars regrow and slide, lines reshape vertex by vertex, points glide, boxes reshape.',
   'Sweep & count-up':
-    'Radial arcs sweep from the minimum and numbers roll up from zero. On data change they tween value-to-value (no re-sweep from scratch).',
-  'Fade in · cross-fade':
-    'The whole visual fades in on load, then bitmap cross-fades to the new data — a whole-canvas dissolve that works for any canvas-painted visual.',
+    'Radial arcs sweep from the minimum and numbers roll up from zero. On data change they tween value-to-value (no re-sweep from scratch) — pie slices re-balance their angles.',
+  'Fade in · morph':
+    'The whole visual fades in on load; on data change its marks travel to the new values — bars and tiles slide and resize, cells and regions recolor, flows re-balance, and labels count.',
   'Fade in · snap':
     'DOM-rendered visuals (table, matrix) fade in on load, then snap straight to the new data — there is no marks canvas to dissolve.',
 };
@@ -118,6 +119,74 @@ const boxRows = (v: Variant) => {
   return rows;
 };
 
+const RADAR_ATTRIBUTES = ['Speed', 'Battery', 'Camera', 'Display', 'Price', 'Design'];
+const RADAR_SCORES: Record<'Aurora' | 'Nimbus', number[]>[] = [
+  { Aurora: [8, 6, 9, 7, 5, 8], Nimbus: [6, 9, 7, 6, 8, 6] },
+  { Aurora: [7, 8, 8, 9, 6, 7], Nimbus: [9, 6, 6, 7, 9, 8] },
+];
+const radarRows = (v: Variant) =>
+  (['Aurora', 'Nimbus'] as const).flatMap((phone) =>
+    RADAR_ATTRIBUTES.map((attribute, i) => ({ phone, attribute, score: RADAR_SCORES[v][phone][i] })));
+
+/** A launch plan; the second dataset is the same plan after the build slipped. */
+const GANTT_PLAN = [
+  { task: 'Discovery', team: 'Product', start: ['2025-01-06', '2025-01-06'], end: ['2025-01-24', '2025-01-31'], progress: [1, 1] },
+  { task: 'Design', team: 'Design', start: ['2025-01-20', '2025-01-27'], end: ['2025-02-14', '2025-02-28'], progress: [1, 0.85] },
+  { task: 'Build API', team: 'Engineering', start: ['2025-02-03', '2025-02-17'], end: ['2025-03-14', '2025-04-04'], progress: [0.7, 0.4] },
+  { task: 'Build app', team: 'Engineering', start: ['2025-02-17', '2025-03-03'], end: ['2025-03-28', '2025-04-18'], progress: [0.5, 0.25] },
+  { task: 'Beta', team: 'Product', start: ['2025-03-24', '2025-04-14'], end: ['2025-04-11', '2025-05-02'], progress: [0, 0] },
+  { task: 'Launch', team: 'Product', start: ['2025-04-14', '2025-05-05'], end: ['2025-04-14', '2025-05-05'], progress: [0, 0] },
+];
+const ganttRows = (v: Variant) =>
+  GANTT_PLAN.map((task) => ({ task: task.task, team: task.team, start: task.start[v], end: task.end[v], progress: task.progress[v] }));
+
+const candleRows = (v: Variant) => {
+  const rand = lcg(v === 0 ? 7 : 19);
+  let price = v === 0 ? 100 : 108;
+  return Array.from({ length: 36 }, (_, i) => {
+    const open = price;
+    const close = open + (rand() - 0.47) * 6;
+    const high = Math.max(open, close) + rand() * 2.6;
+    const low = Math.min(open, close) - rand() * 2.6;
+    price = close;
+    const round = (n: number) => Math.round(n * 100) / 100;
+    return { date: new Date(Date.UTC(2025, 0, 2 + i)).toISOString().slice(0, 10), open: round(open), high: round(high), low: round(low), close: round(close) };
+  });
+};
+
+// Lon/lat US states for the bubble map, without the non-contiguous states.
+const US_LOWER_48: GeoFeatureCollection = {
+  type: 'FeatureCollection',
+  features: (usStatesGeoRaw as unknown as GeoFeatureCollection).features
+    .filter((f) => !['Alaska', 'Hawaii', 'Puerto Rico'].includes(String(f.properties?.name))),
+};
+const BUBBLE_CITIES: Array<[string, number, number, number, number]> = [
+  ['Seattle', -122.33, 47.61, 120, 168],
+  ['San Francisco', -122.42, 37.77, 340, 296],
+  ['Los Angeles', -118.24, 34.05, 280, 362],
+  ['Denver', -104.99, 39.74, 150, 194],
+  ['Dallas', -96.8, 32.78, 210, 262],
+  ['Chicago', -87.63, 41.88, 260, 228],
+  ['Atlanta', -84.39, 33.75, 170, 212],
+  ['New York', -74.01, 40.71, 410, 378],
+  ['Boston', -71.06, 42.36, 190, 146],
+  ['Miami', -80.19, 25.76, 140, 204],
+];
+const bubbleRows = (v: Variant) =>
+  BUBBLE_CITIES.map(([city, lon, lat, a, b]) => ({ city, lon, lat, customers: v === 0 ? a : b }));
+
+const SUNBURST_ROWS: Array<[string, string, number, number]> = [
+  ['Americas', 'United States', 120, 140], ['Americas', 'Canada', 30, 26], ['Americas', 'Brazil', 40, 52],
+  ['Europe', 'Germany', 70, 62], ['Europe', 'France', 50, 58], ['Europe', 'United Kingdom', 45, 38],
+  ['Asia', 'Japan', 60, 66], ['Asia', 'India', 35, 58], ['Asia', 'Korea', 25, 22],
+];
+
+const RADIAL_GOALS = ['Revenue', 'Pipeline', 'Retention', 'NPS', 'Hiring'];
+const RADIAL_VALUES: number[][] = [
+  [82, 64, 91, 47, 70],
+  [68, 88, 76, 62, 95],
+];
+
 // ── Sweep & count-up ───────────────────────────────────────────────────────
 const PIE_NAMES = ['Cloud', 'Devices', 'Gaming', 'Search', 'Other'];
 const PIE_VALUES: number[][] = [
@@ -130,7 +199,7 @@ const KPI_SERIES: number[][] = [
   [78, 74, 71, 66, 62, 55, 51, 47],
 ];
 
-// ── Fade in · cross-fade ───────────────────────────────────────────────────
+// ── Fade in · morph ────────────────────────────────────────────────────────
 const heatRows = (v: Variant) => {
   const rand = lcg(v === 0 ? 3 : 8);
   const days = ['Mon', 'Tue', 'Wed', 'Thu', 'Fri'];
@@ -262,7 +331,7 @@ export const DEMOS: AnimDemo[] = [
     id: 'bar',
     label: 'Bar',
     group: 'Mark-aware entrance',
-    watch: 'Grouped bars grow up from the baseline on load; a bitmap cross-fade morphs between datasets. Note the dashed target line.',
+    watch: 'Grouped bars rise as a staggered wave on load; on change every bar regrows to its new value. Hover a quarter to focus its group. Note the dashed target line.',
     build: (v) => ({
       type: 'bar',
       title: 'Units sold by region',
@@ -280,7 +349,7 @@ export const DEMOS: AnimDemo[] = [
     id: 'line',
     label: 'Line',
     group: 'Mark-aware entrance',
-    watch: 'The stroke wipes on left-to-right on load; cross-fade on change. The max ▲ / min ▼ markers and the R² trendline are derived, not hand-placed.',
+    watch: 'The stroke draws on behind a glowing head on load and reshapes point by point on change. The max ▲ / min ▼ markers and the R² trendline are derived, not hand-placed.',
     build: (v) => ({
       type: 'line',
       title: 'Monthly active users',
@@ -299,7 +368,7 @@ export const DEMOS: AnimDemo[] = [
     id: 'area',
     label: 'Area',
     group: 'Mark-aware entrance',
-    watch: 'The stacked bands wipe in on load; cross-fade on change. Three channels stack into the total.',
+    watch: 'The stacked bands draw on on load and reflow on change. Hover a band to focus it — three channels stack into the total.',
     build: (v) => ({
       type: 'area',
       title: 'Signups by channel',
@@ -316,7 +385,7 @@ export const DEMOS: AnimDemo[] = [
     id: 'scatter',
     label: 'Scatter',
     group: 'Mark-aware entrance',
-    watch: 'Points wipe in on load; cross-fade on change. A per-segment trendline (with R²) is fit from the plotted rows.',
+    watch: 'Points pop in as a wave on load and glide to their new positions on change. A per-segment trendline (with R²) is fit from the plotted rows.',
     build: (v) => ({
       type: 'scatter',
       title: 'Spend vs. conversion',
@@ -334,7 +403,7 @@ export const DEMOS: AnimDemo[] = [
     id: 'box',
     label: 'Box',
     group: 'Mark-aware entrance',
-    watch: 'Grouped boxes wipe in on load; cross-fade on change. Quartiles, whiskers, and outliers are computed from raw observations.',
+    watch: 'Grouped boxes wipe in on load; on change, quartiles, whiskers, and medians glide to their new levels and outliers slide along the whiskers. Stats are computed from raw observations.',
     build: (v) => ({
       type: 'box',
       title: 'Task time before / after release',
@@ -346,13 +415,88 @@ export const DEMOS: AnimDemo[] = [
       },
     }),
   },
+  {
+    id: 'radar',
+    label: 'Radar',
+    group: 'Mark-aware entrance',
+    watch: 'Polygons unfold from the center on load; on change every vertex slides along its spoke to the new score. Hover a polygon to focus that phone.',
+    build: (v) => ({
+      type: 'radar',
+      title: 'Phone comparison',
+      data: radarRows(v),
+      encoding: {
+        category: { field: 'attribute' },
+        value: { field: 'score', title: 'Score' },
+        series: { field: 'phone' },
+      },
+      max: 10,
+    }),
+  },
+  {
+    id: 'gantt',
+    label: 'Gantt',
+    group: 'Mark-aware entrance',
+    watch: 'Bars extend from their start dates as a top-to-bottom wave on load; on change the plan slips — bars slide and stretch to their new dates while the time axis and the Today line glide. Launch is a milestone.',
+    build: (v) => ({
+      type: 'gantt',
+      title: 'Launch plan',
+      data: ganttRows(v),
+      encoding: {
+        task: { field: 'task' },
+        start: { field: 'start', type: 'temporal' },
+        end: { field: 'end', type: 'temporal' },
+        group: { field: 'team' },
+        progress: { field: 'progress' },
+      },
+      annotations: [{ type: 'line', axis: 'x', value: '2025-03-03', label: 'Today' }],
+    }),
+  },
+  {
+    id: 'candlestick',
+    label: 'Candlestick',
+    group: 'Mark-aware entrance',
+    watch: 'Candles rise as a left-to-right wave on load; on change each body and wick travels to its new prices while the price axis glides.',
+    build: (v) => ({
+      type: 'candlestick',
+      title: 'Daily price',
+      data: candleRows(v),
+      encoding: {
+        x: { field: 'date', type: 'temporal', title: 'Date' },
+        open: { field: 'open' },
+        high: { field: 'high' },
+        low: { field: 'low' },
+        close: { field: 'close' },
+      },
+      format: '$,.2f',
+    }),
+  },
+  {
+    id: 'bubbleMap',
+    label: 'Bubble map',
+    group: 'Mark-aware entrance',
+    watch: 'Bubbles pop in over the basemap on load; on change each one grows or shrinks to its new customer count.',
+    build: (v) => ({
+      type: 'bubbleMap',
+      title: 'Customers by city',
+      data: bubbleRows(v),
+      geo: US_LOWER_48,
+      projection: 'albers',
+      encoding: {
+        longitude: { field: 'lon' },
+        latitude: { field: 'lat' },
+        size: { field: 'customers', title: 'Customers' },
+        label: { field: 'city' },
+      },
+      labels: true,
+    }),
+  },
 
   // ── Sweep & count-up ──
   {
     id: 'pie',
     label: 'Pie · donut',
     group: 'Sweep & count-up',
-    watch: 'Wedges sweep clockwise from 12 o’clock on load; cross-fade on change. Thin slices get outside callouts with leader lines.',
+    watch: 'Wedges sweep clockwise from 12 o’clock on load and re-balance their angles on change. Hover a slice to lift it. Thin slices get outside callouts with leader lines.',
     build: (v) => ({
       type: 'pie',
       title: 'Revenue mix',
@@ -415,13 +559,40 @@ export const DEMOS: AnimDemo[] = [
       label: v === 0 ? 'March' : 'April',
     }),
   },
+  {
+    id: 'sunburst',
+    label: 'Sunburst',
+    group: 'Sweep & count-up',
+    watch: 'Rings sweep clockwise from 12 o’clock on load; on change every arc re-balances within its parent and the center total counts to the new sum.',
+    build: (v) => ({
+      type: 'sunburst',
+      title: 'Revenue by region',
+      data: SUNBURST_ROWS.map(([region, country, a, b]) => ({ region, country, revenue: v === 0 ? a : b })),
+      levels: ['region', 'country'],
+      encoding: { value: { field: 'revenue', title: 'Revenue' } },
+    }),
+  },
+  {
+    id: 'radialBar',
+    label: 'Radial bar',
+    group: 'Sweep & count-up',
+    watch: 'Progress rings sweep to their values on load; on change each arc tweens to its new attainment.',
+    build: (v) => ({
+      type: 'radialBar',
+      title: 'Goal attainment',
+      data: RADIAL_GOALS.map((goal, i) => ({ goal, pct: RADIAL_VALUES[v][i] })),
+      encoding: { category: { field: 'goal' }, value: { field: 'pct', title: 'Attainment' } },
+      max: 100,
+      format: ',.0f',
+    }),
+  },
 
-  // ── Fade in · cross-fade ──
+  // ── Fade in · morph ──
   {
     id: 'heatmap',
     label: 'Heatmap',
-    group: 'Fade in · cross-fade',
-    watch: 'The grid fades in as one layer on load, then bitmap cross-fades to the new cell values on data change.',
+    group: 'Fade in · morph',
+    watch: 'The grid fades in as one layer on load; on data change each cell recolors to its new value.',
     build: (v) => ({
       type: 'heatmap',
       title: 'Traffic by day & hour',
@@ -437,8 +608,8 @@ export const DEMOS: AnimDemo[] = [
   {
     id: 'sankey',
     label: 'Sankey',
-    group: 'Fade in · cross-fade',
-    watch: 'The flow diagram fades in on load, then cross-fades as link widths re-balance on data change.',
+    group: 'Fade in · morph',
+    watch: 'The flow diagram fades in on load; on data change links thicken or thin and nodes slide as the flows re-balance.',
     build: (v) => ({
       type: 'sankey',
       title: 'Conversion flow',
@@ -451,8 +622,8 @@ export const DEMOS: AnimDemo[] = [
   {
     id: 'choropleth',
     label: 'Choropleth · map',
-    group: 'Fade in · cross-fade',
-    watch: 'The US map fades in on load, then bitmap cross-fades to the new per-state values on data change.',
+    group: 'Fade in · morph',
+    watch: 'The US map fades in on load; on data change each state recolors to its new value.',
     build: (v) => ({
       type: 'choropleth',
       title: 'Adoption index by state',
@@ -468,12 +639,12 @@ export const DEMOS: AnimDemo[] = [
     }),
   },
 
-  // ── Fade in · cross-fade (canvas-painted customs) ──
+  // ── Fade in · morph (canvas-painted customs) ──
   {
     id: 'combo',
     label: 'Combo',
-    group: 'Fade in · cross-fade',
-    watch: 'Bar + line layers fade in together on load, then bitmap cross-fade to the new data on change.',
+    group: 'Fade in · morph',
+    watch: 'Bar + line layers fade in together on load; on data change the bars regrow and the line reshapes over the shared axis.',
     build: (v) => ({
       type: 'combo',
       title: 'Revenue & margin',
@@ -488,8 +659,8 @@ export const DEMOS: AnimDemo[] = [
   {
     id: 'histogram',
     label: 'Histogram',
-    group: 'Fade in · cross-fade',
-    watch: 'Auto-binned bars fade in on load, then bitmap cross-fade to the re-binned distribution on data change.',
+    group: 'Fade in · morph',
+    watch: 'Auto-binned bars fade in on load; on data change the bins resize and slide into the re-binned distribution.',
     build: (v) => ({
       type: 'histogram',
       title: 'Latency distribution',
@@ -502,8 +673,8 @@ export const DEMOS: AnimDemo[] = [
   {
     id: 'funnel',
     label: 'Funnel',
-    group: 'Fade in · cross-fade',
-    watch: 'Stage bars fade in on load, then cross-fade to the new stage values (percent-of-first labels recompute).',
+    group: 'Fade in · morph',
+    watch: 'Stage bars fade in on load; on data change each stage narrows or widens to its new value while its labels count.',
     build: (v) => ({
       type: 'funnel',
       title: 'Signup funnel',
@@ -515,8 +686,8 @@ export const DEMOS: AnimDemo[] = [
   {
     id: 'treemap',
     label: 'Treemap',
-    group: 'Fade in · cross-fade',
-    watch: 'Tiles fade in on load, then cross-fade to the re-tiled layout on data change. Color encodes growth.',
+    group: 'Fade in · morph',
+    watch: 'Tiles fade in on load; on data change they slide and resize into the re-tiled layout. Color encodes growth.',
     build: (v) => ({
       type: 'treemap',
       title: 'Revenue by product area',
@@ -533,8 +704,8 @@ export const DEMOS: AnimDemo[] = [
   {
     id: 'waterfall',
     label: 'Waterfall',
-    group: 'Fade in · cross-fade',
-    watch: 'The running-total bridge fades in on load, then cross-fades to the new signed deltas. Opening / Closing are pinned totals.',
+    group: 'Fade in · morph',
+    watch: 'The running-total bridge fades in on load; on data change each step glides to its new level and the delta labels count. Opening / Closing are pinned totals.',
     build: (v) => ({
       type: 'waterfall',
       title: 'Cash flow bridge',
@@ -547,8 +718,8 @@ export const DEMOS: AnimDemo[] = [
   {
     id: 'calendarHeatmap',
     label: 'Calendar heatmap',
-    group: 'Fade in · cross-fade',
-    watch: 'The day grid fades in on load, then cross-fades to the new daily values on data change.',
+    group: 'Fade in · morph',
+    watch: 'The day grid fades in on load; on data change each day recolors to its new value.',
     build: (v) => ({
       type: 'calendarHeatmap',
       title: 'Daily activity',
@@ -560,8 +731,8 @@ export const DEMOS: AnimDemo[] = [
   {
     id: 'slope',
     label: 'Slope',
-    group: 'Fade in · cross-fade',
-    watch: 'Before / after slopes fade in on load, then cross-fade to the new endpoints. Rising lines colour green, falling red.',
+    group: 'Fade in · morph',
+    watch: 'Before / after slopes fade in on load; on data change the endpoints glide to their new values. Rising lines colour green, falling red.',
     build: (v) => ({
       type: 'slope',
       title: 'Market share shift',
@@ -574,8 +745,8 @@ export const DEMOS: AnimDemo[] = [
   {
     id: 'dumbbell',
     label: 'Dumbbell',
-    group: 'Fade in · cross-fade',
-    watch: 'The two-dot rows fade in on load, then cross-fade to the new pairs. The gap between Current and Market is the story.',
+    group: 'Fade in · morph',
+    watch: 'The two-dot rows fade in on load; on data change the dots slide to the new pairs. The gap between Current and Market is the story.',
     build: (v) => ({
       type: 'dumbbell',
       title: 'Compensation vs. market',
@@ -589,8 +760,8 @@ export const DEMOS: AnimDemo[] = [
   {
     id: 'bullet',
     label: 'Bullet',
-    group: 'Fade in · cross-fade',
-    watch: 'The measure bar, target tick, and qualitative range bands fade in on load, then cross-fade to the new value on change.',
+    group: 'Fade in · morph',
+    watch: 'The measure bar, target tick, and qualitative range bands fade in on load; on change the bar and target glide to their new values.',
     build: (v) => ({
       type: 'bullet',
       title: 'Quarterly revenue attainment',

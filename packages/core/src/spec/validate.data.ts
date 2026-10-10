@@ -22,15 +22,18 @@ export function dataWarnings(spec: ChartSpec): ValidationError[] {
     for (const [channel, ref] of Object.entries(encoding ?? {})) {
       if (!ref?.field) continue;
       let type = ref.type;
-      if (['value', 'theta', 'size', 'y2'].includes(channel)) type = 'quantitative';
+      if (['value', 'theta', 'size', 'y2', 'open', 'high', 'low', 'close', 'progress', 'longitude', 'latitude'].includes(channel)) type = 'quantitative';
       if (channel === 'y' && spec.type !== 'heatmap') type = 'quantitative';
       if (channel === 'x' && spec.type === 'histogram') type = 'quantitative';
       if (channel === 'date') type = 'temporal';
       if (channel === 'color' && ['heatmap', 'calendarHeatmap', 'choropleth'].includes(spec.type)) type = 'quantitative';
-      if (['series', 'category', 'group', 'source', 'target', 'stage', 'key'].includes(channel) ||
+      if (['series', 'category', 'group', 'source', 'target', 'stage', 'key', 'task'].includes(channel) ||
         (spec.type === 'heatmap' && (channel === 'x' || channel === 'y'))) type = 'nominal';
       add(`encoding.${channel}.field`, ref.field, type);
     }
+  }
+  if (spec.type === 'sunburst' && Array.isArray(spec.levels)) {
+    spec.levels.forEach((field, i) => add(`levels[${i}]`, field, 'nominal'));
   }
   if (spec.type === 'combo') {
     spec.layers.forEach((layer, i) => {

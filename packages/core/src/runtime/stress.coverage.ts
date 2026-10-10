@@ -25,6 +25,8 @@ interface TypeCoverage {
   numeric: readonly string[];
   nominal: readonly string[];
   temporal: readonly string[];
+  /** Fields every mutation leaves untouched, e.g. coordinates whose valid range is part of their meaning. */
+  fixed?: readonly string[];
   kind: 'cartesian' | 'composition' | 'flow' | 'grid' | 'map' | 'pair' | 'value' | 'table' | 'control';
   sparse?: string;
   dense?: readonly number[];
@@ -63,6 +65,12 @@ export const STRESS_TYPE_COVERAGE = {
   box: { numeric: ['latency'], nominal: ['tier'], temporal: [], kind: 'cartesian', variants: sketch },
   sankey: { numeric: ['value'], nominal: ['source', 'target'], temporal: [], kind: 'flow', variants: sketch },
   choropleth: { numeric: ['value'], nominal: ['region'], temporal: [], kind: 'map', sparse: 'A geometry has no joined observation.', variants: sketch },
+  radar: { numeric: ['score'], nominal: ['attribute', 'product'], temporal: [], kind: 'pair', sparse: 'One series lacks a spoke value.', variants: sketch },
+  gantt: { numeric: [], nominal: ['task', 'team'], temporal: ['start', 'end'], kind: 'cartesian', sparse: 'Tasks are missing from the plan; their lanes are not invented.', variants: sketch },
+  sunburst: { numeric: ['revenue'], nominal: ['region', 'country'], temporal: [], kind: 'composition', variants: sketch },
+  candlestick: { numeric: ['open', 'high', 'low', 'close'], nominal: [], temporal: ['date'], kind: 'cartesian', sparse: 'Missing trading days, without gap filling.', dense: [1000], variants: sketch },
+  bubbleMap: { numeric: ['customers'], nominal: ['city'], temporal: [], fixed: ['lon', 'lat'], kind: 'map', variants: sketch },
+  radialBar: { numeric: ['pct'], nominal: ['goal'], temporal: [], kind: 'composition', variants: sketch },
   dropdown: { numeric: [], nominal: ['region'], temporal: [], kind: 'control', variants: sketch },
   search: { numeric: [], nominal: ['customer'], temporal: [], kind: 'control', variants: sketch },
   list: { numeric: [], nominal: ['category'], temporal: [], kind: 'control', dense: [1000], variants: sketch },
@@ -283,6 +291,15 @@ export function stressExpectation(type: ChartType, mutation: StressMutationId, v
   });
   if (type === 'pie' && many) suppress('legend', 'space', 44,
     'Forty-four slices cannot all have a legend entry in this finite frame; the documented overflow cue and identifying-label omission remain observable.');
+  if (['gantt', 'radialBar', 'sunburst'].includes(type) && (many || (mutation === 'ordinary' && sizeId === 'tile'))) {
+    const measured = !many ? 6 : sizeId === 'tile' ? 38 : (type === 'gantt' ? { card: 33, full: 12, banner: 14 } : { card: 32, full: 25, banner: 32 })[sizeId as 'card' | 'full' | 'banner'];
+    suppress('legend', 'space', measured,
+      'Twelve (ordinary, 240×160 tile) or forty-four distinct groups/categories cannot all have a legend entry in this finite frame. The measured “+N more” overflow must stay disclosed; every bar, arc or ring is still drawn and hoverable.', 1);
+  }
+  if (type === 'radar' && many && sizeId !== 'full') {
+    suppress('axis-label', 'collision', sizeId === 'tile' ? 13 : 4,
+      'The forty-four-row fixture pairs into twenty-two spokes. Around a radar this compact their names cannot all sit at the rim without colliding, so at most the measured spoke names are hidden and disclosed; full-size coverage must retain every name.', 1);
+  }
   if (type === 'combo' && (many || long)) {
     const reason = 'The named dual-axis fixture has 44 category positions or deliberately overlong category names. Its remaining categorical ticks may be thinned, with exact disclosed counts; mark-only layers must not double-count those omissions.';
     suppress('axis-label', 'unreadable', many ? 44 : 3, reason, 1);
@@ -325,7 +342,7 @@ export function stressExpectation(type: ChartType, mutation: StressMutationId, v
     suppress('legend', 'frame', 4, reason);
     suppress('legend', 'space', 4, reason);
   }
-  if (['slope', 'dumbbell', 'heatmap', 'choropleth'].includes(type) && mutation === 'duplicate-keys') expected.diagnostics.push({
+  if (['slope', 'dumbbell', 'heatmap', 'choropleth', 'radar'].includes(type) && mutation === 'duplicate-keys') expected.diagnostics.push({
     code: 'unrepresented-data', max: 1,
     reason: 'Repeated encoded positions/joins are an explicit unresolved data decision; discarded duplicates must be counted, never silently aggregated.',
   });

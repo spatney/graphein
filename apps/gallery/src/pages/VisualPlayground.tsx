@@ -73,12 +73,21 @@ function DraftStage({
     if (typeof spec !== 'object' || spec === null || Array.isArray(spec)) return spec;
     return applyChartTheme(spec as ChartSpec | DashboardSpec, theme, sketch);
   }, [spec, theme, sketch]);
+  /** The draft() result currently mounted on the stage (it owns the live instance). */
+  const live = useRef<DraftResult | null>(null);
+  const latest = useRef(themed);
+  latest.current = themed;
+  /** The spec the live instance last rendered, so in-place updates skip the mount pass. */
+  const applied = useRef<unknown>(themed);
 
+  // Fresh mount: on first render, "Replay entrance", and repair/quality changes.
   useEffect(() => {
     const el = ref.current;
     if (!el) return;
     el.replaceChildren();
-    const result = draft(themed, { container: el, repairLevel, quality });
+    const result = draft(latest.current, { container: el, repairLevel, quality });
+    live.current = result;
+    applied.current = latest.current;
     onDraftResult(result);
     let width = el.clientWidth;
     let height = el.clientHeight;
@@ -86,23 +95,69 @@ function DraftStage({
       if (width === el.clientWidth && height === el.clientHeight) return;
       width = el.clientWidth;
       height = el.clientHeight;
-      if (result.instance) {
-        result.instance.resize();
-        onDraftResult({ ...result, report: result.instance.report() });
-      } else if (result.dashboardInstance) {
-        result.dashboardInstance.resize();
-        onDraftResult({ ...result, report: result.dashboardInstance.report() });
+      const current = live.current;
+      if (current?.instance) {
+        current.instance.resize();
+        onDraftResult({ ...current, report: current.instance.report() });
+      } else if (current?.dashboardInstance) {
+        current.dashboardInstance.resize();
+        onDraftResult({ ...current, report: current.dashboardInstance.report() });
       }
     });
     observer.observe(el);
     return () => {
       observer.disconnect();
-      result.instance?.destroy();
-      result.dashboardInstance?.destroy();
+      live.current?.instance?.destroy();
+      live.current?.dashboardInstance?.destroy();
+      live.current = null;
     };
-  }, [themed, repairLevel, quality, replayKey, onDraftResult]);
+  }, [repairLevel, quality, replayKey, onDraftResult]);
+
+  // Data/spec changes update the live visual in place, so its marks travel to
+  // the new values instead of the chart re-mounting and replaying its entrance.
+  // Quality passes, chart ↔ dashboard switches, and failed updates still mount fresh.
+  useEffect(() => {
+    const el = ref.current;
+    if (!el || applied.current === themed) return;
+    applied.current = themed;
+    const current = live.current;
+    const checked = draft(themed, { repairLevel });
+    const toDashboard = (checked.spec as { type?: unknown } | undefined)?.type === 'dashboard';
+    if (!quality && checked.valid) {
+      try {
+        if (current?.instance && !toDashboard) {
+          current.instance.update(checked.spec as ChartSpec);
+          live.current = renderedDraft(checked, { instance: current.instance }, current.instance.report());
+          onDraftResult(live.current);
+          return;
+        }
+        if (current?.dashboardInstance && toDashboard) {
+          current.dashboardInstance.update(checked.spec as DashboardSpec);
+          live.current = renderedDraft(checked, { dashboardInstance: current.dashboardInstance }, current.dashboardInstance.report());
+          onDraftResult(live.current);
+          return;
+        }
+      } catch {
+        // Fall through: a fresh mount reports the failure like any first render.
+      }
+    }
+    current?.instance?.destroy();
+    current?.dashboardInstance?.destroy();
+    el.replaceChildren();
+    live.current = draft(themed, { container: el, repairLevel, quality });
+    onDraftResult(live.current);
+  }, [themed, repairLevel, quality, onDraftResult]);
 
   return <div ref={ref} className={className} style={{ width: '100%', height: '100%' }} aria-label="chart" />;
+}
+
+/** A container-less draft() result completed by the live visual it was applied to. */
+function renderedDraft(
+  checked: DraftResult,
+  mounted: Pick<DraftResult, 'instance' | 'dashboardInstance'>,
+  report: NonNullable<DraftResult['report']>,
+): DraftResult {
+  return { ...checked, ...mounted, rendered: true, report, summary: report.summary ?? checked.summary };
 }
 
 export function VisualPlayground() {

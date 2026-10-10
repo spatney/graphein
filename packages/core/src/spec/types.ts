@@ -126,6 +126,13 @@ export interface LegendConfig {
 
 export interface TooltipConfig {
   show?: boolean;
+  /**
+   * Focus what's under the pointer while hovering: the hovered bar group,
+   * stage or slice — or the nearest series — stays vivid while the rest of the
+   * plot recedes (default true). `false` keeps the tooltip and crosshair
+   * without dimming anything.
+   */
+  focus?: boolean;
 }
 
 export interface TitleConfig {
@@ -332,11 +339,15 @@ export interface TrendlineConfig {
   groupBy?: boolean;
   /** Draw an `R²=…` label at the end of each fitted line (default false). */
   label?: boolean;
-  /** Line color. Defaults to the series color (grouped) or a muted ink. */
+  /**
+   * Line color. Defaults to the series color (grouped) or a muted ink, drawn
+   * slightly translucent so the fit reads as a derived overlay; an explicit
+   * color is drawn opaque.
+   */
   color?: string;
-  /** Line width in px (default 2). */
+  /** Line width in px (default 1.5). */
   strokeWidth?: number;
-  /** Dash pattern; `[]` is solid (the default). */
+  /** Dash pattern (default `[6, 4]`, dashed); `[]` draws a solid line. */
   strokeDash?: number[];
 }
 
@@ -812,6 +823,194 @@ export interface DumbbellSpec extends BaseSpec {
   sort?: 'ascending' | 'descending' | 'gap';
 }
 
+/**
+ * Radar (spider) chart — compares several measures at once: each `category` is
+ * a spoke radiating from the center and each `series` a closed polygon whose
+ * vertex sits at its `value` along every spoke, so profiles (skills, product
+ * attributes, KPI scorecards) and how series differ in shape read at a glance.
+ * Pass tidy rows of `{ category, value, series? }` — one row per series per spoke.
+ */
+export interface RadarSpec extends BaseSpec {
+  type: 'radar';
+  encoding: Encoding & {
+    /** The spoke each row belongs to; spokes run clockwise from the top in first-seen order. */
+    category: FieldDef;
+    /** Numeric value → distance from the center along the spoke. */
+    value: FieldDef;
+    /** One polygon per series (a single polygon when omitted). */
+    series?: FieldDef;
+  };
+  /** Value at the center (default 0, or the data minimum when that is negative). */
+  min?: number;
+  /** Value at the outer ring (default: a nice maximum of the data). */
+  max?: number;
+  /** Number of concentric gridline rings (default 4). */
+  levels?: number;
+  /** Ring shape: straight-edged polygons (default) or circles. */
+  grid?: 'polygon' | 'circle';
+  /** Fill each polygon with a translucent wash (default true). */
+  fill?: boolean;
+  /** Vertex markers on each polygon (default true). */
+  points?: boolean;
+  /** Number format for values (ring labels and tooltips). */
+  format?: string;
+}
+
+/**
+ * Gantt / timeline — one horizontal bar per `task` spanning `start` → `end` on a
+ * time axis, so schedules, overlaps and durations read at a glance. A row whose
+ * `end` equals its `start` draws as a milestone diamond. Color bars by `group`
+ * (team, phase, status) and shade each with its `progress` (0–1). Pass tidy rows
+ * of `{ task, start, end, group?, progress? }`; repeated tasks share a lane.
+ */
+export interface GanttSpec extends BaseSpec {
+  type: 'gantt';
+  encoding: Encoding & {
+    /** The task (lane label) — one lane per distinct task, top to bottom. */
+    task: FieldDef;
+    /** When the task starts (a date/time, or a number for abstract units). */
+    start: FieldDef;
+    /** When the task ends; equal to `start` for a milestone. */
+    end: FieldDef;
+    /** Colors bars by a category (team, phase, status) with a legend. */
+    group?: FieldDef;
+    /** Completed fraction (0–1) shaded inside each bar. */
+    progress?: FieldDef;
+  };
+  /** Order the lanes (default `'data'`: first-seen order). */
+  sort?: 'data' | 'start' | 'end' | 'duration';
+  /**
+   * Bar labels where they fit (default true): beside the task axis they show the completed
+   * share, duration or milestone date; with the task axis hidden they name the task.
+   */
+  labels?: boolean;
+  /** Bar corner radius in pixels (default 3). */
+  cornerRadius?: number;
+  /** Reference lines and bands on the time axis (deadlines, "today", sprints). */
+  annotations?: Annotation[];
+}
+
+/**
+ * Sunburst — a hierarchy as concentric rings: the innermost ring splits the
+ * total by the first of `levels`, and each ring outward subdivides its parent's
+ * arc by the next level, so nested part-to-whole reads from the center out. Arc
+ * angles are proportional to the summed `value`. Pass tidy leaf rows carrying
+ * every level field, e.g. `{ region, country, sales }` with
+ * `levels: ['region', 'country']`.
+ */
+export interface SunburstSpec extends BaseSpec {
+  type: 'sunburst';
+  /** Hierarchy fields, from the innermost ring to the outermost. */
+  levels: string[];
+  encoding: Encoding & {
+    /** Positive measure summed at every level (arc angle). */
+    value: FieldDef;
+  };
+  /** Center hole as a fraction of the radius (default 0.32); it shows the total. */
+  innerRadius?: number;
+  /** Arc labels where they fit (default true). */
+  labels?: boolean;
+  /** Order sibling arcs by descending value (default) or keep data order. */
+  sort?: 'value' | 'data';
+  /** Number format for values. */
+  format?: string;
+}
+
+/**
+ * Candlestick (OHLC) — one candle per period: a wick spans `low` → `high` and a
+ * body spans `open` → `close`, colored by whether the period closed up or down.
+ * The standard read of price action over time. Pass tidy rows of
+ * `{ x, open, high, low, close }` (x is usually a date).
+ */
+export interface CandlestickSpec extends BaseSpec {
+  type: 'candlestick';
+  encoding: Encoding & {
+    /** The period (usually a date) — one candle per row. */
+    x: FieldDef;
+    /** Opening value. */
+    open: FieldDef;
+    /** Highest value in the period (top of the wick). */
+    high: FieldDef;
+    /** Lowest value in the period (bottom of the wick). */
+    low: FieldDef;
+    /** Closing value. */
+    close: FieldDef;
+  };
+  /** `'candle'` (default) draws filled bodies; `'ohlc'` draws bars with open/close ticks. */
+  style?: 'candle' | 'ohlc';
+  /** Color for periods that closed up (default theme positive). */
+  increaseColor?: string;
+  /** Color for periods that closed down (default theme negative). */
+  decreaseColor?: string;
+  /** Number format for prices (axis and tooltip). */
+  format?: string;
+  /** Reference lines and bands (support/resistance levels, events). */
+  annotations?: Annotation[];
+}
+
+/**
+ * Bubble map — one circle per row placed at its `longitude`/`latitude`, sized by
+ * `size` (area ∝ value) and optionally colored by `color`, over an optional
+ * GeoJSON basemap, so where values concentrate reads at a glance. Pass tidy rows
+ * of `{ longitude, latitude, size?, color?, label? }`.
+ */
+export interface BubbleMapSpec extends BaseSpec {
+  type: 'bubbleMap';
+  encoding: Encoding & {
+    /** Longitude in degrees (−180…180). */
+    longitude: FieldDef;
+    /** Latitude in degrees (−90…90). */
+    latitude: FieldDef;
+    /** Bubble area ∝ this nonnegative measure (equal-size dots when omitted). */
+    size?: FieldDef;
+    /** Fill: a sequential ramp for numbers, the palette for categories. */
+    color?: FieldDef;
+    /** Name shown in tooltips and on labelled bubbles. */
+    label?: FieldDef;
+  };
+  /** Basemap outlines (a GeoJSON FeatureCollection); the map fits it when given. */
+  geo?: GeoFeatureCollection;
+  /** Geographic projection (default 'mercator'; 'albers' suits the United States). */
+  projection?: MapProjection;
+  /** Sequential color scheme for a numeric `color` field (default 'teal'). */
+  scheme?: string;
+  /** Largest bubble radius in pixels (default: scales with the map size). */
+  maxRadius?: number;
+  /** Label the largest bubbles with their `label` (default false). */
+  labels?: boolean;
+}
+
+/**
+ * Radial bar — categories drawn as arcs around a shared center. In the default
+ * `radial` layout each category is a concentric track whose arc length is
+ * proportional to its `value` (progress rings); in the `polar` layout each
+ * category is an equal-angle wedge whose area is proportional to its value (a
+ * polar area / nightingale rose). Pass tidy rows of `{ category, value }`.
+ */
+export interface RadialBarSpec extends BaseSpec {
+  type: 'radialBar';
+  encoding: Encoding & {
+    /** One arc (radial) or wedge (polar) per category, in data order. */
+    category: FieldDef;
+    /** Nonnegative measure, summed per category → arc length (radial) or wedge area (polar). */
+    value: FieldDef;
+  };
+  /** `'radial'` (default): concentric arc tracks; `'polar'`: equal-angle wedges sized by area. */
+  layout?: 'radial' | 'polar';
+  /** Value of a full-length arc / full radius (default: the largest category total). */
+  max?: number;
+  /** Largest arc sweep in degrees for the radial layout (default 270). */
+  sweep?: number;
+  /** Center hole as a fraction of the radius (default 0.25). */
+  innerRadius?: number;
+  /** Category labels and values (default true). */
+  labels?: boolean;
+  /** Faint background track behind each arc — in the polar layout, the full-radius slot behind each wedge (default true). */
+  track?: boolean;
+  /** Number format for values. */
+  format?: string;
+}
+
 export type ConditionalFormat =
   | {
       type: 'colorScale';
@@ -978,11 +1177,13 @@ export interface GeoFeatureCollection {
 /**
  * How feature coordinates are mapped to the screen:
  * - 'mercator' / 'equirectangular': geographic [lon, lat] projections.
+ * - 'albers': an Albers equal-area conic fitted to the data's latitudes — the
+ *   familiar shape for countries in the mid-latitudes, such as the United States.
  * - 'identity': coordinates are already planar [x, y] in screen orientation
  *   (y increases downward), e.g. data pre-projected with Albers USA. Useful for
  *   composite projections or non-geographic polygon maps.
  */
-export type MapProjection = 'mercator' | 'equirectangular' | 'identity';
+export type MapProjection = 'mercator' | 'equirectangular' | 'albers' | 'identity';
 
 export interface ChoroplethSpec extends BaseSpec {
   type: 'choropleth';
@@ -1118,6 +1319,12 @@ export type ChartSpec =
   | BoxSpec
   | SankeySpec
   | ChoroplethSpec
+  | RadarSpec
+  | GanttSpec
+  | SunburstSpec
+  | CandlestickSpec
+  | BubbleMapSpec
+  | RadialBarSpec
   | DropdownSlicerSpec
   | SearchSlicerSpec
   | ListSlicerSpec
@@ -1149,6 +1356,12 @@ export const CHART_TYPES: readonly ChartType[] = [
   'box',
   'sankey',
   'choropleth',
+  'radar',
+  'gantt',
+  'sunburst',
+  'candlestick',
+  'bubbleMap',
+  'radialBar',
   'dropdown',
   'search',
   'list',

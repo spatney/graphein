@@ -71,6 +71,49 @@ function strokePoints(
   ctx.restore();
 }
 
+/**
+ * Stroke a band of the dial from angle `from` toward `to` (π = left end, 0 =
+ * right end). Sketch mode keeps the hand-drawn polyline; otherwise this is a true
+ * circular arc with round caps, inset so each cap's outer edge lands exactly on
+ * its nominal angle. A band too short to hold both caps becomes a single dot at
+ * its start rather than an inverted arc.
+ */
+function strokeDialArc(
+  ctx: CanvasRenderingContext2D,
+  pen: RoughPen | null,
+  geom: GaugeGeometry,
+  radius: number,
+  from: number,
+  to: number,
+  color: string,
+  width: number,
+): void {
+  if (pen) {
+    strokePoints(ctx, pen, arcPoints(geom.cx, geom.cy, radius, from, to), color, width);
+    return;
+  }
+  const cap = width / 2;
+  const inset = Math.asin(Math.min(1, cap / radius));
+  const start = from - inset;
+  const end = to + inset;
+  ctx.save();
+  ctx.beginPath();
+  if (end >= start) {
+    const dot = pointOnArc(geom.cx, geom.cy, radius, start);
+    ctx.arc(dot.x, dot.y, cap, 0, Math.PI * 2);
+    ctx.fillStyle = color;
+    ctx.fill();
+  } else {
+    // Canvas angles grow clockwise on screen, so the dial's angle θ maps to -θ.
+    ctx.arc(geom.cx, geom.cy, radius, -start, -end, false);
+    ctx.lineWidth = width;
+    ctx.lineCap = 'round';
+    ctx.strokeStyle = color;
+    ctx.stroke();
+  }
+  ctx.restore();
+}
+
 function drawCenteredMessage(surface: Surface, tokens: ThemeTokens, rect: Rect, text: string): void {
   addOverlayText(surface, tokens, {
     left: rect.x,
@@ -248,22 +291,24 @@ function paintGaugeMarks(
   const valueAngle = toAngle(displayValue);
 
   // 1) Full track ("Target").
-  strokePoints(ctx, pen, arcPoints(geom.cx, geom.cy, geom.radius, Math.PI, 0), colors.track, geom.trackWidth);
+  strokeDialArc(ctx, pen, geom, geom.radius, Math.PI, 0, colors.track, geom.trackWidth);
   // 2) Value fill ("Actual") drawn over the track from the start to the value.
   if (valueAngle < Math.PI) {
-    strokePoints(ctx, pen, arcPoints(geom.cx, geom.cy, geom.radius, Math.PI, valueAngle), colors.fill, geom.trackWidth);
+    strokeDialArc(ctx, pen, geom, geom.radius, Math.PI, valueAngle, colors.fill, geom.trackWidth);
   }
-  // 3) Comparison ("Prior period") — a thinner concentric arc just inside the track.
+  // 3) Comparison ("Prior period") — a thinner concentric arc inside the track,
+  // separated by a clear gap (a hairline gap reads as a muddy seam).
   if (values.compare != null) {
     const innerWidth = clamp(geom.trackWidth * 0.42, 6, 22);
-    const innerRadius = Math.max(geom.radius * 0.35, geom.radius - geom.trackWidth / 2 - 2 - innerWidth / 2);
+    const ringGap = clamp(geom.trackWidth * 0.12, 3, 7);
+    const innerRadius = Math.max(geom.radius * 0.35, geom.radius - geom.trackWidth / 2 - ringGap - innerWidth / 2);
     // Tween the compare arc from its previous value on data update (compareFrom),
     // mirroring the value arc, instead of always re-sweeping from `min`.
     const compareFrom = context?.compareFrom ?? values.min;
     const displayCompare = compareFrom + (values.compare - compareFrom) * sweepT;
     const compareAngle = toAngle(displayCompare);
     if (compareAngle < Math.PI) {
-      strokePoints(ctx, pen, arcPoints(geom.cx, geom.cy, innerRadius, Math.PI, compareAngle), colors.compareColor, innerWidth);
+      strokeDialArc(ctx, pen, geom, innerRadius, Math.PI, compareAngle, colors.compareColor, innerWidth);
     }
   }
   // 4) Target threshold — a clear marker crossing the band (a thin radial notch that

@@ -3,7 +3,12 @@ import { linear } from './easing';
 export interface AnimateOptions {
   duration: number;
   easing?: (t: number) => number;
-  onUpdate: (t: number) => void;
+  /**
+   * Called each frame with the eased progress and the raw (linear) clock. Eased
+   * progress may pass 1 mid-flight with overshooting easings; `raw` reaches 1
+   * only on the final frame.
+   */
+  onUpdate: (t: number, raw: number) => void;
   onComplete?: () => void;
   now?: () => number;
   raf?: (cb: (t: number) => void) => number;
@@ -43,7 +48,7 @@ export function animate(opts: AnimateOptions): AnimationHandle {
   const easing = opts.easing ?? linear;
 
   if (opts.duration <= 0) {
-    opts.onUpdate(easing(1));
+    opts.onUpdate(easing(1), 1);
     opts.onComplete?.();
     return {
       cancel(): void {
@@ -66,7 +71,7 @@ export function animate(opts: AnimateOptions): AnimationHandle {
     }
 
     const rawT = clamp01((now() - start) / opts.duration);
-    opts.onUpdate(easing(rawT));
+    opts.onUpdate(easing(rawT), rawT);
 
     if (rawT >= 1) {
       completed = true;

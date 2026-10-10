@@ -46,6 +46,7 @@ Runnable JSON for every chart type lives in [`docs/examples/`](./examples).
   - [box](#box) · [funnel](#funnel) · [sankey](#sankey) · [choropleth](#choropleth)
   - [treemap](#treemap) · [gauge](#gauge) · [bullet](#bullet) · [calendarHeatmap](#calendarheatmap)
   - [waterfall](#waterfall) · [slope](#slope) · [dumbbell](#dumbbell)
+  - [radar](#radar) · [gantt](#gantt) · [sunburst](#sunburst) · [candlestick](#candlestick) · [bubbleMap](#bubblemap) · [radialBar](#radialbar)
 - [Slicers](#slicers)
   - [dropdown](#dropdown) · [search](#search) · [list](#list) · [range](#range) · [dateRange](#daterange)
 - [Interactivity (selection · highlight · filter)](#interactivity-selection--highlight--filter)
@@ -76,7 +77,7 @@ Shared by **all** chart types.
 | `title` | `string \| TitleConfig` | — | `string`, or `{ text, subtitle?, align? }`. |
 | `description` | `string` | auto | Accessible alt text. Used verbatim as the chart's `aria-label`; auto‑synthesized from type/title/data when omitted (see [Accessibility](#accessibility)). |
 | `legend` | `LegendConfig \| boolean` | auto | `false` hides it; `{ show?, position?, title?, interactive?, param? }`. `interactive:true` lets legend swatch clicks publish visible series as `{ kind:'set', field:<series field>, values:[...] }` (shift/alt-click isolates); `param` defaults to the series field. `position`: `top \| right \| bottom \| left`. |
-| `tooltip` | `TooltipConfig \| boolean` | `true` | `false` (or `{ show: false }`) disables hover tooltips. |
+| `tooltip` | `TooltipConfig \| boolean` | `true` | `false` (or `{ show: false }`) disables hover tooltips. `{ focus: false }` keeps the tooltip but stops hover from receding the marks that aren't under the pointer (see [Hover & focus](#hover--focus)). |
 | `axes` | `{ x?: AxisConfig, y?: AxisConfig }` | auto | Per‑axis overrides (cartesian charts). |
 | `animation` | `AnimationConfig \| boolean` | on | Brief entrance on first render. `false` disables; `{ enabled?, duration?, easing? }`. Honors `prefers-reduced-motion` (see [Animation](#animation)). |
 | `padding` | `Partial<Insets>` | auto | Extra `{ top, right, bottom, left }` px around the plot. |
@@ -461,16 +462,18 @@ asking for one on a categorical/band chart (e.g. `bar`) is a no-op warning.
 When the chart splits into multiple series (a `color`/`series` channel), Graphein fits one
 line **per group**, colored to match that group's points; otherwise it fits a single
 overall line. The fit is stroked across each group's observed x-extent and clipped to the
-plot.
+plot. By default it is a light, dashed, slightly translucent stroke so it reads as a derived
+overlay rather than another data series; `R²` badges sit on a knockout pill near each line
+end and stack apart when several fits end close together.
 
 | `TrendlineConfig` | Type | Default | Notes |
 | --- | --- | --- | --- |
 | `method` | `'linear'` | `'linear'` | Fit method (ordinary least squares). |
 | `groupBy` | `boolean` | auto | Fit per series group. Defaults `true` when the chart has multiple series, else one overall fit. |
 | `label` | `boolean` | `false` | Draw an `R²=…` label at the end of each line. |
-| `color` | `string` | series color | Override the line color. |
-| `strokeWidth` | `number` | `2` | Line width in px. |
-| `strokeDash` | `number[]` | `[]` (solid) | Dash pattern. |
+| `color` | `string` | series color | Override the line color (drawn opaque; the default color is slightly translucent). |
+| `strokeWidth` | `number` | `1.5` | Line width in px. |
+| `strokeDash` | `number[]` | `[6, 4]` (dashed) | Dash pattern; `[]` draws a solid line. |
 
 `trendline: true` is shorthand for `{ method: 'linear' }`. The overlay is purely derived —
 no rows are added to your data, keeping the spec declarative and validatable.
@@ -537,6 +540,12 @@ remaining information does not fit.
 | `box` | Box plot | Spread and distribution by group | `x`, `y` |
 | `sankey` | Sankey diagram | Flows between nodes | `source`, `target`, `value` |
 | `choropleth` | Choropleth map | Values over map regions | `geo`, `key`, `color`, `featureId` |
+| `radar` | Radar chart | Compare several measures across series | `category`, `value` |
+| `gantt` | Gantt chart | Schedule of tasks over time | `task`, `start`, `end` |
+| `sunburst` | Sunburst chart | Hierarchical part-to-whole in rings | `levels`, `value` |
+| `candlestick` | Candlestick chart | Open/high/low/close price action over time | `x`, `open`, `high`, `low`, `close` |
+| `bubbleMap` | Bubble map | Sized points over geography | `longitude`, `latitude` |
+| `radialBar` | Radial bar chart | Category values as arcs around a center | `category`, `value` |
 | `dropdown` | Dropdown filter | Single- or multi-select field filter | `field` |
 | `search` | Search filter | Text search filter for a field | `field` |
 | `list` | List filter | Checkbox list filter for a field | `field` |
@@ -828,7 +837,8 @@ can pass raw rows.
 
 Flow diagram: nodes linked by value‑weighted ribbons. Each data row is one
 **link**; nodes are derived from the distinct `source`/`target` values and laid
-out in layers by longest path, with ribbons colored by their source.
+out in layers by longest path, with each ribbon shading from its source node's
+color to its target's.
 
 | Field | Type | Notes |
 | --- | --- | --- |
@@ -849,7 +859,7 @@ legend and per‑region hover. Data rows join to features by a key.
 | `geo` | `GeoFeatureCollection` | **Required.** GeoJSON `FeatureCollection` of `Polygon`/`MultiPolygon` features. |
 | `encoding` | requires `key`, `color` | `key` joins each row to a feature; `color` is the numeric value driving the fill. |
 | `featureId` | `string` | Where to read a feature's join id: a property name (e.g. `'name'` → `feature.properties.name`), or `'id'` for the top‑level `feature.id`. Defaults to `feature.id` → `properties.id` → `properties.name`. |
-| `projection` | `MapProjection` | `mercator` (default), `equirectangular`, or `identity` (coordinates are already planar `[x, y]`). |
+| `projection` | `MapProjection` | `mercator` (default), `equirectangular`, `albers` (an equal‑area conic whose standard parallels are fitted to the features' latitudes — the familiar United States shape), or `identity` (coordinates are already planar `[x, y]`). |
 | `scheme` | `string` | Sequential ramp: `blues`, `teal`, `viridis`, `magma`, `greys`. |
 
 The map auto‑fits its container. Antimeridian‑crossing geometry (e.g. Alaska's
@@ -991,6 +1001,175 @@ after, male vs. female) reads directly. Categories run down the y‑axis. Pass t
 | `format` | `string` | Number format for the value labels and x‑axis. |
 
 → [`examples/dumbbell.json`](./examples/dumbbell.json)
+
+### radar
+
+A radar (spider) chart compares several measures at once: each `category` is a spoke
+radiating clockwise from 12 o'clock, and each `series` is a closed polygon whose vertex
+sits at its `value` along every spoke, so profiles (skills, product attributes, KPI
+scorecards) and how series differ in shape read at a glance. Every spoke shares one
+radial scale, so use comparable units (scores, percentages, normalized values). Pass tidy
+`{ category, value, series? }` rows — one per series per spoke. The first usable value at a
+series/spoke wins (repeats are disclosed, never summed), and a missing value breaks the
+outline at its spoke instead of being drawn as zero. Renders to canvas (headless‑safe).
+
+| Field | Type | Notes |
+| --- | --- | --- |
+| `encoding` | requires `category`, `value` (+ optional `series`) | `category` → one spoke per distinct value, in first-seen order; `value` → distance from the center; `series` → one polygon each (a single polygon when omitted). |
+| `min` | `number` | Value at the center (default `0`, or a round floor of the data when it goes negative). |
+| `max` | `number` | Value at the rim (default: a round ceiling, so the rings land on readable values). Values outside `[min, max]` clamp to the center/rim; tooltips keep raw values. |
+| `levels` | `number` (1–12) | Concentric gridline rings (default `4`). |
+| `grid` | `'polygon' \| 'circle'` | Ring shape (default `'polygon'`; circles with fewer than three spokes). |
+| `fill` | `boolean` | Translucent wash inside each polygon (default `true`). |
+| `points` | `boolean` | Vertex markers (default `true`; an isolated value always keeps its marker). |
+| `format` | `string` | Number format for the ring values and tooltips. |
+
+→ [`examples/radar.json`](./examples/radar.json)
+
+### gantt
+
+A Gantt / timeline: one rounded bar per row spanning `start` → `end` on a shared time
+axis, in one **lane per distinct `task`** (repeated tasks share a lane and draw several
+bars). A row whose `end` equals its `start` is a **milestone diamond**. Color bars by
+`group` (team, phase, status — with a legend) and shade each with its `progress` (0–1):
+the completed share is full color over a lighter track of the same hue. Task names sit in
+the left gutter over alternating lane bands; numeric `start`/`end` (or `type:
+'quantitative'`) switch to a linear axis of abstract units. Labelled time rules and bands
+(`annotations` with `axis: 'x'` — today, deadlines, freezes) get their own strip above the
+lanes, and an annotated instant after the plan stays in view. Renders to canvas
+(headless‑safe).
+
+Rows with a missing or invalid `start`/`end`, or an `end` before its `start`, are skipped
+and disclosed as unrepresented — never reordered, clipped or given a duration — and no
+lane is invented for a task without a drawable row. Bars span the start instant to the
+end instant (a bare date is local midnight). Hover shows start, end, duration, group and
+progress with the bar in focus; clicking publishes a point selection on the `task` field.
+
+| Field | Type | Notes |
+| --- | --- | --- |
+| `encoding` | requires `task`, `start`, `end` | `task` → one lane per distinct value; `start`/`end` are dates (ISO strings or `Date`) or numbers; optional `group` colors bars with a legend; optional `progress` shades the completed fraction (clamped to 0–1). |
+| `sort` | `'data' \| 'start' \| 'end' \| 'duration'` | Lane order: first appearance (default), earliest start, earliest end, or longest total duration first. |
+| `labels` | `boolean` | Bar labels where they fit (default `true`): inside the bar, else just past it, else omitted (disclosed). Beside the task axis they show the completed share or duration (`18d`) and a milestone's date; with `axes.y.show: false` they name the task. |
+| `cornerRadius` | `number` | Bar corner radius in px (default `3`). |
+| `annotations` | `Annotation[]` | `axis: 'x'` rules/bands on the time axis (e.g. `{ type: 'line', axis: 'x', value: '2025-04-07', label: 'Today' }`); `axis: 'y'` on task lanes by name. |
+
+`axes.x.format` (or `encoding.start.format`) formats the time ticks, `axes.x.ticks` /
+`tickValues` set their density, and `encoding.start.scale.domain` fixes the time window.
+
+→ [`examples/gantt.json`](./examples/gantt.json)
+
+### sunburst
+
+A hierarchy as **concentric rings**: the innermost ring splits the total by the first of
+`levels`, and each ring outward subdivides its parent's arc by the next level, so nested
+part‑to‑whole reads from the center out. Arc angles are proportional to the summed
+`value` (positive finite values only); a row whose deeper level is missing stops at its
+last present level — parents are never invented. Each innermost category takes a palette
+color and its descendants keep that hue, stepping toward the background ring by ring.
+Arcs are named in place where a name fits (horizontally, along the ring, or along the
+radius), the hole shows the formatted total, hover focuses an arc with its ancestors and
+descendants, and a click publishes the arc's path as a point selection on
+`levels.slice(0, depth + 1)`. Renders to canvas (headless‑safe).
+
+| Field | Type | Notes |
+| --- | --- | --- |
+| `levels` | `string[]` | **Required.** Hierarchy fields from the innermost ring outward, e.g. `['region', 'country', 'product']`. |
+| `encoding` | requires `value` | `value` is the positive measure summed at every level (arc angle). Its `title` captions the center total and tooltip. |
+| `innerRadius` | `number` | Center hole as a fraction of the radius, `0`–`0.9` (default `0.32`); the hole shows the total. `0` draws pie‑like wedges and no total. |
+| `labels` | `boolean` | Arc names where they fit (default `true`). A name that cannot keep half its text is omitted and reported; when an innermost name cannot be placed, the legend names the innermost categories instead. |
+| `sort` | `'value' \| 'data'` | Sibling order: descending value (default) or first‑seen data order. |
+| `format` | `string` | Number format for the center total and tooltip values (falls back to `encoding.value.format`). Unformatted totals group thousands and switch to SI when the full number cannot fit the hole. |
+| `legend` | `boolean \| LegendConfig` | Lists the innermost categories. Unset, it appears only with `labels: false` or when an innermost name cannot be placed (the rings shrink to make room); `true` or an object forces it (`position` honored; otherwise right in landscape frames, bottom in portrait), and `false` hides it — dropped innermost names are then reported as required omissions. |
+
+→ [`examples/sunburst.json`](./examples/sunburst.json)
+
+### candlestick
+
+Price action over time: one candle per row, a wick from the period's `low` to its `high`
+and a body from `open` to `close`, colored by whether the period closed up
+(`increaseColor`, default theme positive) or down (`decreaseColor`, default theme
+negative). `style: 'ohlc'` draws classic OHLC bars instead — a high–low stem with the open
+as a tick on the left and the close as a tick on the right. Pass tidy rows of
+`{ x, open, high, low, close }`. Renders to canvas (headless‑safe).
+
+The `x` field type picks the period axis: **temporal** lays candles on a time axis
+(calendar gaps such as weekends stay visible); `type: 'ordinal'` spaces them evenly, one
+slot per row, for a gap‑free trading‑session axis (pair it with a date `format` such as
+`'%b %e'`); quantitative uses a linear axis. Bodies take ~70% of the smallest spacing between
+periods (`encoding.x.scale.padding` sets the open share, default 0.3), from 1px up to 22px.
+The price axis fits the data with a little padding — it is **not** forced to include zero.
+
+Each row is one candle: repeated periods are drawn separately, never merged. A row whose
+period or any price is missing or non‑finite is not drawn and is reported as unrepresented;
+an inconsistent row (say `high` below `open`) is drawn to its true extremes and its raw values
+appear in the tooltip — nothing is corrected or invented. Hover shows open/high/low/close and
+the change (absolute and %); clicking publishes a point selection on `x`. The legend is off by
+default (`legend: true` adds Up / Down).
+
+| Field | Type | Notes |
+| --- | --- | --- |
+| `encoding` | requires `x`, `open`, `high`, `low`, `close` | `x` → the period (usually a date); one candle per row. |
+| `style` | `'candle'` \| `'ohlc'` | Filled candle bodies (default) or OHLC bars with open/close ticks. |
+| `increaseColor` / `decreaseColor` | `string` | Colors for periods that closed up (close ≥ open) / down (default theme positive / negative). |
+| `format` | `string` | Number format for prices — y‑axis labels and tooltip (`axes.y.format` overrides the axis). |
+| `annotations` | `Annotation[]` | Price levels (`axis: 'y'`, e.g. support/resistance bands) or dated events (`axis: 'x'`). |
+
+→ [`examples/candlestick.json`](./examples/candlestick.json)
+
+### bubbleMap
+
+Proportional‑symbol map: one circle per row at its `longitude`/`latitude`, its **area**
+proportional to `size`, optionally colored and labeled, over an optional GeoJSON basemap.
+With a basemap the projection fits the map (so it stays put as data changes); without one
+it fits the bubbles and draws a faint graticule. Larger bubbles paint first so small ones
+stay visible, and a compact size key (nested reference circles on the map's own scale)
+sits in the emptiest corner when there is room. Renders to canvas (headless‑safe).
+
+| Field | Type | Notes |
+| --- | --- | --- |
+| `encoding` | requires `longitude`, `latitude` | Degrees (−180…180 / −90…90; any finite pair under `identity`). Rows with missing, non‑finite or out‑of‑range coordinates are omitted and counted in the render report — names are never geocoded. |
+| `encoding.size` | `FieldDef` | Bubble area ∝ this nonnegative measure; the largest bubble gets `maxRadius` and zero is a small dot. Non‑finite sizes are omitted; a negative size keeps only its location (a hollow ring). Omit for equal‑size dots. |
+| `encoding.color` | `FieldDef` | Numeric ⇒ sequential `scheme` with a ramp legend; otherwise the categorical `palette` with a legend. |
+| `encoding.label` | `FieldDef` | Names a bubble in tooltips, on labeled bubbles and in click selections; also keys update morphs. |
+| `geo` | `GeoFeatureCollection` | Optional basemap (`Polygon`/`MultiPolygon`), drawn as quiet land; the projection fits it and bubbles off the map are omitted and counted. Basemap positions outside ±90° latitude or ±360° longitude are ignored (0–360° basemaps work). |
+| `projection` | `MapProjection` | `mercator` (default), `equirectangular`, `albers` (equal‑area conic fitted to the map's latitudes — the familiar United States shape), or `identity` (planar `[x, y]`). |
+| `scheme` | `string` | Sequential ramp for a numeric `color` (default `teal`). |
+| `maxRadius` | `number` | Largest bubble radius in px (default ≈6% of the map's shorter side, 4–40px). |
+| `labels` | `boolean` | Label the largest bubbles where they fit without covering other bubbles or labels (default `false`); the rest are reported as omitted optional labels. |
+
+Hover focuses the topmost bubble under the pointer (tooltip: label, size, color,
+coordinates); clicking publishes a point selection on `label` (else longitude + latitude).
+
+→ [`examples/bubble-map.json`](./examples/bubble-map.json)
+
+### radialBar
+
+Category values as **arcs around a shared center**. In the default `radial` layout each
+category gets its own concentric **track** (the first category outermost) and its arc sweeps
+clockwise from 12 o'clock with a length proportional to `value / max` — progress rings. In the
+`polar` layout each category gets an **equal‑angle wedge** whose **area** is proportional to
+`value / max` (the radius grows with the square root) — a polar‑area / nightingale rose. Rows are
+summed per `category` in first‑seen order; negative and non‑numeric values are never drawn (they
+are disclosed as unrepresented rows), and a category at zero keeps its empty track. Values above
+`max` fill their track and carry a small `»` chevron; the tooltip shows the true value and its
+share of max. Labels name each arc at its start (radial, left of the 12 o'clock line) or around
+the rim (polar, with values inside wedges that fit); when tracks get too thin, a legend names the
+arcs instead. Renders to canvas (headless‑safe).
+
+| Field | Type | Notes |
+| --- | --- | --- |
+| `encoding.category` | `FieldDef` | **Required.** One arc (radial) or wedge (polar) per category, in data order. |
+| `encoding.value` | `FieldDef` | **Required.** Nonnegative measure, summed per category; its `title` labels the tooltip. |
+| `layout` | `'radial' \| 'polar'` | `'radial'` (default): concentric progress tracks. `'polar'`: equal‑angle wedges sized by area. |
+| `max` | `number` | Value of a full arc / full radius (default: the largest category total). Larger values fill their track and are flagged. |
+| `sweep` | `number` | Largest arc in degrees for the radial layout, `30`–`360` (default `270`). Up to 270° labels sit in the empty quarter; full `360` rings are named by a legend. |
+| `innerRadius` | `number` | Center hole as a fraction of the radius, `0`–`0.9` (default `0.25`). |
+| `labels` | `boolean` | Category names and values (default `true`); dropped and disclosed when tracks are too thin, with a legend taking over. |
+| `track` | `boolean` | Faint background track behind each arc — in the polar layout, the full‑radius slot behind each wedge (default `true`). |
+| `format` | `string` | Number format for values (e.g. `.0%`); defaults to `encoding.value.format`. |
+| `legend` | `boolean \| LegendConfig` | Shown automatically when labels can't name the arcs; `true` or an object forces it, `false` hides it. |
+
+→ [`examples/radial-bar.json`](./examples/radial-bar.json)
 
 ---
 
@@ -1310,13 +1489,13 @@ a format, strings (including leading-zero identifiers) remain unchanged.
 
 | Name | Values |
 | --- | --- |
-| `ChartType` | `line`, `area`, `bar`, `scatter`, `combo`, `histogram`, `pie`, `funnel`, `heatmap`, `kpi`, `treemap`, `gauge`, `bullet`, `calendarHeatmap`, `waterfall`, `slope`, `dumbbell`, `table`, `matrix`, `box`, `sankey`, `choropleth`, `dropdown`, `search`, `list`, `range`, `dateRange` |
+| `ChartType` | `line`, `area`, `bar`, `scatter`, `combo`, `histogram`, `pie`, `funnel`, `heatmap`, `kpi`, `treemap`, `gauge`, `bullet`, `calendarHeatmap`, `waterfall`, `slope`, `dumbbell`, `table`, `matrix`, `box`, `sankey`, `choropleth`, `radar`, `gantt`, `sunburst`, `candlestick`, `bubbleMap`, `radialBar`, `dropdown`, `search`, `list`, `range`, `dateRange` |
 | `SlicerType` | `dropdown`, `search`, `list`, `range`, `dateRange` |
 | `SelectionKind` | `point`, `set`, `range`, `text` |
 | `FieldType` | `quantitative`, `temporal`, `ordinal`, `nominal` |
 | `AggOp` | `sum`, `mean`, `avg`, `min`, `max`, `count`, `countDistinct`, `median`, `first`, `last` |
 | `CurveType` | `linear`, `monotone`, `step`, `stepBefore`, `stepAfter`, `catmullRom` |
-| `MapProjection` | `mercator`, `equirectangular`, `identity` |
+| `MapProjection` | `mercator`, `equirectangular`, `albers`, `identity` |
 | Sequential schemes | `blues`, `teal`, `viridis`, `magma`, `greys` |
 | Diverging schemes | `redBlue`, `spectral`, `blueRed` |
 | `LegendPosition` | `top`, `right`, `bottom`, `left` |
@@ -1718,8 +1897,8 @@ mirror this surface.
 - **LTTB decimation** downsamples very large line/area series to roughly one point
   per pixel for drawing, while hit‑testing/tooltips keep full resolution. A 50k‑point
   series renders crisply and pans smoothly.
-- **Layered canvases:** hover/crosshair paints only an interaction layer, never the
-  marks layer — so interaction never triggers a full redraw.
+- **Layered canvases:** hover/crosshair and hover focus paint only an interaction
+  layer, never the marks layer — so interaction never triggers a full redraw.
 - **Virtualized tables** window rows so `table`/`matrix` stay responsive at large
   row counts.
 
@@ -1730,27 +1909,78 @@ are always instant (no re‑animation, no jank while dragging). Each family uses
 motion that best fits its marks — and every entrance's **final frame is
 pixel‑identical to a static draw**:
 
-- **Line / area / scatter / box** sweep their marks in left‑to‑right with a short
-  fade — axes, gridlines, and labels draw immediately so only the data "draws on".
-- **Bars grow out of the value baseline** (both grouped and stacked; horizontal bars
-  grow from the left).
+- **Lines and areas draw on** left‑to‑right at full strength, with a glowing head
+  riding each series' leading edge (exactly on the stroke, whatever the `curve`);
+  the heads fade away before the final frame. Axes, gridlines, and labels draw
+  immediately so only the data "draws on".
+- **Bars grow out of the value baseline** as a staggered wave across the categories
+  (grouped and stacked; horizontal bars grow from the left, top to bottom).
+- **Scatter points pop in** as a left‑to‑right wave with a slight overshoot.
+- **Box plots** sweep in left‑to‑right with a short fade.
 - **Pie / donut / gauge arcs sweep in** radially (the gauge fill arc and readout climb
   from the minimum to the value).
 - **KPI numbers count up** from 0 to the value (the box is sized from the final
   number, so the layout never reflows mid‑count).
 - **Funnel, sankey, choropleth, heatmap, treemap, tables** fade and rise in subtly.
+- **Reference lines, bands, and trendlines draw in after the data**: once the marks
+  have mostly arrived, rules draw across the plot, bands open out from their middle,
+  point callouts pop in, and trendlines draw on from the left; their labels fade in
+  last, so nothing is labelled before it exists.
 
-On **`update()`** (new data or config), canvas‑mark charts
-(line/area/bar/scatter/box/pie/heatmap/sankey/choropleth) **cross‑fade** the marks
-layer from the previous frame to the next — a smooth dissolve whose final frame is
-pixel‑identical to an instant redraw. DOM charts (`kpi`/`table`/`matrix`) update
-instantly, and a simultaneous size change snaps (that's a resize, not a data
-morph) to avoid a stretched bitmap.
+**Updates morph.** On **`update()`** — and whenever a cross‑filter, a highlight, or
+an interactive legend changes what a chart shows — canvas charts **carry their
+marks from what is on screen to the new data** instead of redrawing:
 
-> All entrance styles are automatic per chart type — there's no per‑motion spec field
-> to set. *Future work:* tweening the dim/highlight on a selection change and rolling
-> `kpi` numbers from the previous value on `update()` (today they snap; the
-> entrance count‑up covers first render, reloads, and remounts).
+- **Bars** grow, shrink, and slide to their new slots; entering bars grow out of
+  the baseline and leaving bars shrink into it. Stacked segments open and close on
+  their neighbours without gaps. Switching between grouped and stacked plays as two
+  moves (stacking lifts each bar into its stack, then widens it; grouping narrows
+  the bars into their slots, then drops them to the baseline).
+- **Lines and areas** reshape vertex by vertex: new points grow out of the old line
+  and dropped points flatten into the new one; whole series fade in and out, and
+  stacked bands collapse onto the band beneath them.
+- **Scatter points** glide to their new positions (the same row is tracked across
+  updates — by identity, or by its non‑positional columns for fresh rows); entering
+  points grow in and leaving points shrink away.
+- **Box plots** glide their quartiles, whiskers, and medians to the new levels;
+  outliers slide out of (or retract into) the nearer whisker, new boxes unfold from
+  their median, and removed boxes fold flat.
+- **Pie / donut slices** re‑balance their angles; entering slices open from zero and
+  leaving slices close.
+- **Waterfall, funnel, histogram, and bullet bars, treemap tiles, heatmap and
+  calendar cells, sankey nodes and links, slope and dumbbell points, choropleth
+  regions, and combo layers** travel to their new positions, sizes, and colors
+  (marks are matched by their stage, category, cell, node, or series); new marks
+  grow or fade in, removed ones collapse or fade out, and value labels count to
+  their new numbers.
+- Highlight dims and selection emphasis fade instead of snapping.
+
+**Axes and annotations move with the marks.** Gridlines, tick marks, and tick
+labels glide to the new scale in step with the data: a tick on both scales slides
+between its positions, a new tick slides in from where its value sat on the old
+scale while fading in, and a tick that's gone heads to its place on the new scale
+while fading out (ticks stay hidden outside the plot, like their gridlines). This
+covers every chart drawn on the shared axes — line, area, bar, scatter, box, combo,
+histogram, waterfall, gantt, and candlestick. Reference lines,
+bands, and point callouts ride the same moving scale; annotations that appear or
+disappear (including `insights` callouts that move to a new extreme) fade, and
+trendlines and their R² badges glide to the new fit.
+
+The final frame is pixel‑identical to an instant redraw, and an update that
+interrupts a morph continues from where the marks and axes are. `kpi` and `gauge`
+roll their numbers and arcs from the previous value; DOM charts (`table`/`matrix`)
+update instantly; sketch‑mode charts, debug views, and custom charts with more
+than 5,000 rows **cross‑fade** the marks layer instead. A simultaneous size change
+snaps (that's a resize, not a data morph).
+
+**Dashboards update in place.** `dashboard.update(next)` with the same views,
+layout, params, and theme hands each view its new spec, so every chart morphs to
+its new data rather than re‑mounting and replaying its entrance (views whose data
+didn't change morph invisibly). A structural change — or a view that fails to
+update — rebuilds the page.
+
+> All motion styles are automatic per chart type — there's no per‑motion spec field
+> to set.
 
 Tuning via the `animation` field:
 
@@ -1759,19 +1989,40 @@ Tuning via the `animation` field:
 { "animation": { "duration": 700, "easing": "cubicOut" } }
 ```
 
-- Default entrance duration is **480ms** (easing `cubicOut`); the update
-  cross‑fade is **360ms** (easing `cubicInOut`).
+- Default entrance duration is **480ms** (easing `cubicOut`; staggered bar and
+  scatter entrances stretch it slightly so every mark keeps a full ease); update
+  morphs and cross‑fades take **360ms** (easing `cubicInOut`), and a grouped ↔
+  stacked toggle takes a little longer for its two moves.
 - **`prefers-reduced-motion`** is honored automatically — when the OS requests
-  reduced motion, entrances and update cross‑fades are suppressed and charts
+  reduced motion, entrances, morphs, and cross‑fades are suppressed and charts
   render directly in their final state.
-- Automation/screenshot harnesses can force‑disable all motion by setting
-  `window.__GRAPHEIN_DISABLE_ANIM = true` before rendering, which keeps captures
-  deterministic without changing any spec.
+- Automation/screenshot harnesses can force‑disable all motion (including hover
+  glides) by setting `window.__GRAPHEIN_DISABLE_ANIM = true` before rendering, which
+  keeps captures deterministic without changing any spec.
 - **Web fonts:** axis‑gutter and label widths depend on the chart's font. If a
   chart renders before its web font has loaded, it lays out with fallback metrics
   and then **re‑lays‑out automatically once the font loads**, so the final result
   is always correct. (For pixel‑exact screenshots, also `await
   document.fonts.ready` before capturing.)
+
+### Hover & focus
+
+Hovering a chart **focuses what is under the pointer**: the rest of the plot recedes
+behind a soft veil of the chart background while the focused marks stay at full
+strength.
+
+- **Bars** focus the hovered category (every series in it); **multi‑series lines,
+  areas, and scatters** focus the series nearest the pointer (for stacked areas, the
+  band under it); **funnel stages, waterfall steps, pie slices, and sankey flows**
+  focus the hovered mark (a pie slice also lifts out, and a sankey node lights up
+  every flow through it).
+- The **crosshair and focus markers glide** between x positions instead of jumping,
+  and focus fades in and out as the pointer arrives and leaves.
+- The **tooltip glides** between anchors and eases in and out.
+- Set `tooltip: { focus: false }` to keep the tooltip and crosshair without dimming
+  anything. Focus never changes the marks layer or the render report.
+- Hover motion follows `prefers-reduced-motion` (focus still applies, without the
+  fades and glides).
 
 ---
 

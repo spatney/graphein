@@ -32,6 +32,19 @@ export interface TooltipContent {
   rows: TooltipRow[];
 }
 
+/**
+ * Animation state the controller hands to {@link Hover.paint} each frame.
+ * `focus` fades 0→1 when a hover starts and back to 0 when the pointer leaves;
+ * `glide` runs 0→1 when the hover moves from `from` (the previously shown hover
+ * of the same frame) to this one, so crosshairs and markers can travel instead
+ * of jumping. Both are already eased.
+ */
+export interface HoverPaintState {
+  focus: number;
+  glide: number;
+  from?: Hover;
+}
+
 /** The resolved hover under the cursor. */
 export interface Hover {
   /**
@@ -48,6 +61,13 @@ export interface Hover {
    * already-cleared interaction context. Coordinates are CSS px.
    */
   draw?(ctx: CanvasRenderingContext2D): void;
+  /**
+   * Animated alternative to {@link draw}: paint the highlight for one frame of
+   * the controller's focus/glide animation onto the cleared interaction
+   * context. When present it is preferred over `draw` (and `draw` is used when
+   * motion is reduced).
+   */
+  paint?(ctx: CanvasRenderingContext2D, state: HoverPaintState): void;
 }
 
 /** A click target for an interactive legend item. */

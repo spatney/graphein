@@ -33,6 +33,23 @@ interface ChromeRecord { el: HTMLElement; role: LabelRole; path: string; backgro
 interface MountedView { instance: ChartInstance; id: string; index: number; host: HTMLElement }
 /** Child mount deferred until its host is attached and has a final size. */
 interface DeferredMount { el: HTMLElement; view: WiredView; mounted: boolean }
+
+/**
+ * Everything about a dashboard that shapes its DOM — page chrome, layout,
+ * params, and each view's card and wiring identity — but not its data or the
+ * rest of each view's spec. Equal keys mean an update can re-render the mounted
+ * views in place (so their marks morph) instead of rebuilding the page.
+ */
+function dashboardStructureKey(spec: DashboardSpec): string {
+  const { data: _data, views, ...page } = spec as DashboardSpec & { data?: unknown };
+  return JSON.stringify({
+    ...page,
+    views: views.map(({ spec: view, ...card }) => {
+      const slicer = view as { field?: unknown; param?: unknown };
+      return { ...card, type: view.type, params: view.params, field: slicer.field, param: slicer.param };
+    }),
+  });
+}
 /** Per-build resolved theme/layout state shared by DOM construction steps. */
 interface BuildState {
   tokens: ThemeTokens;
@@ -73,6 +90,9 @@ class DashboardRuntime {
   private readonly chrome: ChromeRecord[] = [];
   private readonly hostListeners = new Set<SelectionChangeListener>();
   private readonly sourceCells = new SourceCellRegistry();
+  // Mounts still waiting for their host to become visible (collapsed sections,
+  // hidden breakpoints); in-place updates retarget them at the latest view spec.
+  private deferred: DeferredMount[] = [];
   private root: HTMLElement | undefined;
   private resizeObs: ResizeObserver | undefined;
   // Publishes the dashboard config to the DOM and rebuilds on external edits.
@@ -122,6 +142,7 @@ class DashboardRuntime {
       },
       update: (next: DashboardSpec): void => {
         if (this.destroyed) return;
+        if (this.updateInPlace(next)) return;
         this.teardown(); this.currentSpec = next; this.build();
       },
       resize: (): void => {
@@ -142,9 +163,39 @@ class DashboardRuntime {
     // ---- Partition: top-strip navigators vs grid views ---------------------
     const { stripViews, gridViews } = partitionDashboardViews(wired, { ...state.layout, navigators: state.layout.navigators ?? 'top' });
     const deferred: DeferredMount[] = [];
+    this.deferred = deferred;
     const groups = this.appendContent(stripViews, gridViews, state, deferred);
     this.attachAndLayout(state, groups, deferred);
     this.installInspector();
+  }
+
+  /**
+   * Apply `next` to the live page when only data or view specs changed: every
+   * mounted view is updated in place, so its marks morph, its numbers roll, and
+   * its values tween — instead of the whole page being rebuilt and every view
+   * replaying its entrance. Every view gets its newly wired spec (rows may have
+   * been edited in place, and a peer's change can rewire its filters); unchanged
+   * frames morph invisibly. Returns false when the page must be rebuilt: its
+   * structure changed, or a view failed to update (the rebuild reports it).
+   */
+  private updateInPlace(next: DashboardSpec): boolean {
+    if (!this.root || this.mountErrors.length > 0) return false;
+    if (dashboardStructureKey(next) !== dashboardStructureKey(this.currentSpec)) return false;
+    this.currentSpec = next;
+    const tokens = resolveTheme(next.theme);
+    const wired = wireViews(next.views as DashboardView[], next.interactions ?? 'auto') as WiredView[];
+    const byId = new Map(wired.map((view) => [view.id, view]));
+    for (const pending of this.deferred) pending.view = byId.get(pending.view.id) ?? pending.view;
+    try {
+      for (const mountedView of this.mounted) {
+        const view = byId.get(mountedView.id);
+        if (view) mountedView.instance.update(inheritInto(view.spec, next, tokens, !!(view.title || view.subtitle)));
+      }
+    } catch {
+      return false;
+    }
+    this.dashboardInspector?.write(next);
+    return true;
   }
 
   private createBuildState(): BuildState {
@@ -523,6 +574,7 @@ class DashboardRuntime {
     if (this.destroyed) return;
     const merged = { ...config, data: this.currentSpec.data } as DashboardSpec;
     if (validateSpec(merged).errors.length > 0) return;
+    if (this.updateInPlace(merged)) return;
     this.teardown();
     this.currentSpec = merged;
     this.build();
@@ -605,6 +657,7 @@ class DashboardRuntime {
     this.mountErrors.length = 0;
     this.layoutDiagnostics.length = 0;
     this.chrome.length = 0;
+    this.deferred = [];
     if (this.root?.parentNode) this.root.parentNode.removeChild(this.root);
     this.root = undefined;
     this.sourceCells.clear();

@@ -1,0 +1,33 @@
+{
+  "type": "radar",
+  "title": { "text": "Flagship phones compared", "subtitle": "Review scores out of 10" },
+  "data": [
+    { "attribute": "Battery", "phone": "Nova X", "score": 9.1 },
+    { "attribute": "Camera", "phone": "Nova X", "score": 8.6 },
+    { "attribute": "Display", "phone": "Nova X", "score": 8.8 },
+    { "attribute": "Performance", "phone": "Nova X", "score": 9.4 },
+    { "attribute": "Value", "phone": "Nova X", "score": 6.2 },
+    { "attribute": "Durability", "phone": "Nova X", "score": 7.4 },
+    { "attribute": "Battery", "phone": "Pixelate 8", "score": 7.8 },
+    { "attribute": "Camera", "phone": "Pixelate 8", "score": 9.5 },
+    { "attribute": "Display", "phone": "Pixelate 8", "score": 8.4 },
+    { "attribute": "Performance", "phone": "Pixelate 8", "score": 8.1 },
+    { "attribute": "Value", "phone": "Pixelate 8", "score": 7.6 },
+    { "attribute": "Durability", "phone": "Pixelate 8", "score": 7.9 },
+    { "attribute": "Battery", "phone": "Lumen Lite", "score": 8.4 },
+    { "attribute": "Camera", "phone": "Lumen Lite", "score": 6.8 },
+    { "attribute": "Display", "phone": "Lumen Lite", "score": 7.2 },
+    { "attribute": "Performance", "phone": "Lumen Lite", "score": 6.9 },
+    { "attribute": "Value", "phone": "Lumen Lite", "score": 9.3 },
+    { "attribute": "Durability", "phone": "Lumen Lite", "score": 8.6 }
+  ],
+  "encoding": {
+    "category": { "field": "attribute" },
+    "value": { "field": "score", "title": "Score" },
+    "series": { "field": "phone" }
+  },
+  "max": 10,
+  "levels": 5,
+  "grid": "polygon",
+  "format": ".1f"
+}

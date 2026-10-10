@@ -7,15 +7,22 @@
 
 import type { ThemeTokens } from '../theme';
 import { createDiv, setStyle } from '../render/dom';
+import { interactionMotionDisabled } from '../animation/env';
 import type { TooltipContent } from './types';
 
 const OFFSET = 14;
 const EDGE_PAD = 8;
+/** Decelerating glide: quick to respond, soft to settle. */
+const GLIDE = 'cubic-bezier(0.22, 1, 0.36, 1)';
+/** How long a hidden card lingers (fading) before it is parked off-surface. */
+const PARK_DELAY = 220;
+const PARKED = 'translate(-9999px, -9999px)';
 
 export class Tooltip {
   private readonly el: HTMLDivElement;
   private tokens: ThemeTokens;
   private visible = false;
+  private parkTimer: ReturnType<typeof setTimeout> | undefined;
 
   constructor(
     private readonly root: HTMLElement,
@@ -45,18 +52,29 @@ export class Tooltip {
       background: t.color.surface,
       color: t.color.text,
       border: `1px solid ${t.color.border}`,
-      borderRadius: `${t.radius.md}px`,
+      borderRadius: `${t.radius.lg}px`,
       boxShadow: t.dark
-        ? '0 6px 20px rgba(0,0,0,0.45)'
-        : '0 6px 18px rgba(15,23,42,0.12)',
+        ? '0 1px 2px rgba(0,0,0,0.35), 0 12px 32px rgba(0,0,0,0.5)'
+        : '0 1px 2px rgba(15,23,42,0.06), 0 10px 28px rgba(15,23,42,0.14)',
       font: `${t.font.size.small}px/1.45 ${t.font.family}`,
       fontWeight: String(t.font.weight.normal),
-      opacity: '0',
-      transform: 'translate(-9999px, -9999px)',
-      transition: 'opacity 90ms ease',
+      opacity: this.visible ? '1' : '0',
+      transform: this.visible ? this.el.style.transform : PARKED,
+      transformOrigin: 'top left',
+      transition: this.motion(),
       zIndex: '20',
       whiteSpace: 'nowrap',
     });
+  }
+
+  /**
+   * The card glides between anchors (decelerating) and fades/scales in and out.
+   * Reduced motion keeps only a short fade.
+   */
+  private motion(): string {
+    return interactionMotionDisabled()
+      ? 'opacity 120ms ease'
+      : `opacity 140ms ease, transform 200ms ${GLIDE}, scale 200ms ${GLIDE}`;
   }
 
   /** Replace the card contents from structured data. */
@@ -88,10 +106,11 @@ export class Tooltip {
       if (row.swatch) {
         const chip = createDiv('graphein-tooltip-swatch', {
           flex: '0 0 auto',
-          width: '9px',
-          height: '9px',
-          borderRadius: '2px',
+          width: '8px',
+          height: '8px',
+          borderRadius: '2.5px',
           background: row.swatch,
+          boxShadow: `0 0 0 1px ${t.dark ? 'rgba(255,255,255,0.12)' : 'rgba(15,23,42,0.08)'}`,
         });
         line.appendChild(chip);
       }
@@ -135,23 +154,36 @@ export class Tooltip {
     if (top + h > surfaceH - EDGE_PAD) top = anchorY - OFFSET - h;
     top = Math.max(EDGE_PAD, Math.min(top, surfaceH - h - EDGE_PAD));
 
-    setStyle(this.el, { transform: `translate(${Math.round(left)}px, ${Math.round(top)}px)` });
-    if (!this.visible) {
-      this.visible = true;
-      // Force the transform to apply before fading in (avoids a corner slide).
-      void this.el.offsetWidth;
-      this.el.style.opacity = '1';
+    const transform = `translate(${Math.round(left)}px, ${Math.round(top)}px)`;
+    if (this.parkTimer !== undefined) {
+      clearTimeout(this.parkTimer);
+      this.parkTimer = undefined;
     }
+    if (this.visible) {
+      setStyle(this.el, { transform });
+      return;
+    }
+    this.visible = true;
+    // Appear in place (no glide from wherever the card was parked), then
+    // re-enable motion so later moves glide and the card eases in.
+    setStyle(this.el, { transition: 'none', transform, scale: '0.97' });
+    void this.el.offsetWidth;
+    setStyle(this.el, { transition: this.motion(), opacity: '1', scale: '1' });
   }
 
   hide(): void {
     if (!this.visible) return;
     this.visible = false;
-    this.el.style.opacity = '0';
-    this.el.style.transform = 'translate(-9999px, -9999px)';
+    setStyle(this.el, { opacity: '0', scale: '0.97' });
+    // Fade out in place, then park the card off-surface once it's invisible.
+    this.parkTimer = setTimeout(() => {
+      this.parkTimer = undefined;
+      if (!this.visible) this.el.style.transform = PARKED;
+    }, PARK_DELAY);
   }
 
   destroy(): void {
+    if (this.parkTimer !== undefined) clearTimeout(this.parkTimer);
     this.el.remove();
   }
 }

@@ -13,15 +13,88 @@ import type { Size } from '../types';
 import type { ChartSpec, WaterfallSpec } from '../spec/types';
 import type { ThemeTokens } from '../theme';
 import type { InteractionModel } from '../interaction/types';
+import { FOCUS_VEIL, hoverFocusEnabled, paintCutoutVeil } from '../interaction/veil';
 import { roundedRect } from '../shape';
 import { RoughPen } from '../rough';
 import { drawAxesUnderlay, drawOverlay } from '../axes';
 import { addOverlayText } from './chrome';
 import { formatValue, formatNumber } from '../format';
 import { fontString, measureText } from '../render/text';
-import { buildWaterfallModel, type WaterfallBar, type WaterfallModel } from '../runtime/waterfall';
+import { buildWaterfallModel, type WaterfallBar, type WaterfallConnector, type WaterfallModel } from '../runtime/waterfall';
 import type { RenderContext } from './index';
 import { rowAlpha } from './emphasis';
+import { toKey } from '../util/data';
+import { lerp, lerpRect, lerpValue, mixColor, morphInput, morphKeyed, stashMorphFrame, switchAt, type MorphPlan } from './morphFrame';
+
+/** A bar as drawn, keyed by stage so an update can carry it to its new level. */
+interface WaterfallMorphBar {
+  key: string;
+  bar: WaterfallBar;
+  /** Pixel y of the baseline edge a bar grows from / collapses onto. */
+  baseY: number;
+  /** Pixel y of the running level the bar ends at (where its connector leaves). */
+  endY: number;
+  /** Highlight alpha, carried so emphasis changes fade instead of snapping. */
+  emph: number;
+  /** Fade for bars arriving or leaving mid-morph. */
+  alpha: number;
+}
+
+function waterfallMorphBars(model: WaterfallModel, emphAlpha: (bar: WaterfallBar) => number): WaterfallMorphBar[] {
+  const y = model.base.y.scale;
+  return model.bars.map((bar) => ({
+    key: bar.sourceIndex === undefined ? '\u0000total' : toKey(bar.stageValue),
+    bar,
+    baseY: y.map(bar.base),
+    endY: y.map(bar.cumulative),
+    emph: emphAlpha(bar),
+    alpha: 1,
+  }));
+}
+
+/** `item` grown to fraction `k` of its height, out of its baseline edge. */
+function grownBar(item: WaterfallMorphBar, k: number, alpha: number): WaterfallMorphBar {
+  const { rect } = item.bar;
+  return {
+    ...item,
+    bar: { ...item.bar, rect: { x: rect.x, width: rect.width, y: lerp(item.baseY, rect.y, k), height: rect.height * k } },
+    endY: lerp(item.baseY, item.endY, k),
+    alpha,
+  };
+}
+
+const WATERFALL_MORPH: MorphPlan<WaterfallMorphBar> = {
+  lerp: (a, b, t) => ({
+    key: b.key,
+    bar: {
+      ...b.bar,
+      rect: lerpRect(a.bar.rect, b.bar.rect, t),
+      color: mixColor(a.bar.color, b.bar.color, t),
+      delta: lerpValue(a.bar.delta, b.bar.delta, t),
+      displayValue: lerpValue(a.bar.displayValue, b.bar.displayValue, t),
+      cumulative: lerpValue(a.bar.cumulative, b.bar.cumulative, t),
+      kind: switchAt(a.bar.kind, b.bar.kind, t),
+    },
+    baseY: lerp(a.baseY, b.baseY, t),
+    endY: lerp(a.endY, b.endY, t),
+    emph: lerp(a.emph, b.emph, t),
+    alpha: lerp(a.alpha, b.alpha, t),
+  }),
+  enter: (b, t) => grownBar(b, t, t),
+  exit: (a, t) => grownBar(a, 1 - t, a.alpha * (1 - t)),
+};
+
+/** Connectors between consecutive bars of a morph frame, from their running levels. */
+function morphConnectors(items: readonly WaterfallMorphBar[]): WaterfallConnector[] {
+  const out: WaterfallConnector[] = [];
+  for (let i = 0; i < items.length - 1; i++) {
+    const a = items[i].bar;
+    const b = items[i + 1].bar;
+    if (a.rect.width === 0 || b.rect.width === 0) continue;
+    out.push({ x1: a.rect.x + a.rect.width, x2: b.rect.x, y: items[i].endY });
+  }
+  return out;
+}
 
 /** Connector lines joining the top of one bar to the start of the next. */
 function drawConnectors(
@@ -200,13 +273,33 @@ export function drawWaterfall(
   surface.evidence?.data(represented, 'derived');
   const emphasis = context?.emphasis ?? null;
   const stageField = waterfall.encoding.stage.field;
-  const alphaOf = (bar: WaterfallBar): number =>
+  const emphAlpha = (bar: WaterfallBar): number =>
     bar.stageValue === undefined ? 1 : rowAlpha(emphasis, { [stageField]: bar.stageValue });
+  // Update morph: bars travel from the ones on screen (new stages grow out of
+  // their baseline, removed ones collapse onto it) over the final axes, and a
+  // changed highlight fades rather than snapping.
+  const finalBars = waterfallMorphBars(model, emphAlpha);
+  const morph = morphInput<WaterfallMorphBar[]>(context);
+  const moved = morph ? morphKeyed(morph.from, finalBars, morph.t, WATERFALL_MORPH) : null;
+  const alphas = new Map<WaterfallBar, number>();
+  for (const item of moved ? [...moved.exits, ...moved.items] : []) alphas.set(item.bar, item.emph * item.alpha);
+  stashMorphFrame(surface, 'waterfall', moved ? [...moved.exits, ...moved.items] : finalBars);
+  const frame: WaterfallModel = moved
+    ? { ...model, bars: [...moved.exits, ...moved.items].map((item) => item.bar) }
+    : model;
+  // Connector i leaves bar i, so it reads that bar's opacity; leaving bars have none.
+  const linked: WaterfallModel = moved
+    ? { ...model, bars: moved.items.map((item) => item.bar), connectors: morphConnectors(moved.items) }
+    : model;
+  const labelled: WaterfallModel = moved
+    ? { ...model, bars: moved.items.filter((item) => item.alpha >= 0.5).map((item) => item.bar) }
+    : model;
+  const alphaOf = (bar: WaterfallBar): number => alphas.get(bar) ?? emphAlpha(bar);
 
   drawAxesUnderlay(surface, model.base);
-  drawConnectors(surface, model, alphaOf);
-  drawBars(surface, model, alphaOf);
-  drawLabels(surface, model);
+  drawConnectors(surface, linked, alphaOf);
+  drawBars(surface, frame, alphaOf);
+  drawLabels(surface, labelled);
   drawOverlay(surface, model.base);
 
   if (model.bars.length === 0) {
@@ -235,6 +328,14 @@ export function drawWaterfall(
     }
     return null;
   };
+  // Focus recedes every other step of the bridge; the hovered bar stays put.
+  const veilColor = waterfall.background ?? tokens.color.background;
+  const focusEnabled = hoverFocusEnabled(waterfall);
+  const focusBar = (ictx: CanvasRenderingContext2D, bar: WaterfallBar, strength: number): void => {
+    if (!focusEnabled) return;
+    paintCutoutVeil(ictx, plot, veilColor, FOCUS_VEIL * strength, (c) =>
+      c.rect(bar.rect.x - 1, bar.rect.y - 1, bar.rect.width + 2, bar.rect.height + 2));
+  };
 
   return {
     region: { x: plot.x, y: plot.y, width: plot.width, height: plot.height },
@@ -253,6 +354,8 @@ export function drawWaterfall(
         anchorX: bar.rect.x + bar.rect.width / 2,
         anchorY: bar.rect.y,
         content: { title: bar.label, rows },
+        paint: (ictx, state) => focusBar(ictx, bar, state.focus),
+        draw: (ictx) => focusBar(ictx, bar, 1),
       };
     },
     pick: (px, py) => {

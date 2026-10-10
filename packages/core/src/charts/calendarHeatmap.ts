@@ -15,6 +15,7 @@ import { addOverlayText, drawTitleBlock } from './chrome';
 import { rowAlpha } from './emphasis';
 import { drawCellBoundary } from './boundary';
 import { drawNoData } from './noData';
+import { lerp, lerpRect, mixFill, morphInput, morphKeyed, rampAt, stashMorphFrame, type MorphPlan, type RampFill } from './morphFrame';
 
 const DAY_MS = 86_400_000;
 const GAP = 2;
@@ -295,49 +296,88 @@ function buildCalendarLayout(grid: CalendarGrid, content: Rect, tokens: ThemeTok
     labelHeight, cellW, cellH, stepX, stepY, gridRect, staggerMonths };
 }
 
-function paintCalendarCells(
-  surface: Surface,
+/** A day as drawn, keyed by date so an update can carry it to its new color and place. */
+interface CalendarMorphCell extends RampFill {
+  key: string;
+  rect: Rect;
+  radius: number;
+  /** Whether the day has a value (the rest pad out the grid's weeks). */
+  present: boolean;
+  /** Highlight alpha, carried so emphasis changes fade instead of snapping. */
+  emph: number;
+  /** Fade for days arriving or leaving mid-morph. */
+  alpha: number;
+}
+
+const CALENDAR_MORPH: MorphPlan<CalendarMorphCell> = {
+  lerp: (a, b, t) => ({
+    key: b.key,
+    rect: lerpRect(a.rect, b.rect, t),
+    radius: lerp(a.radius, b.radius, t),
+    present: b.present,
+    ...mixFill(a, b, t),
+    emph: lerp(a.emph, b.emph, t),
+    alpha: lerp(a.alpha, b.alpha, t),
+  }),
+  enter: (b, t) => ({ ...b, alpha: t }),
+  exit: (a, t) => ({ ...a, alpha: a.alpha * (1 - t) }),
+};
+
+function layoutCalendarCells(
   grid: CalendarGrid,
   layout: CalendarLayout,
-  cscale: ReturnType<typeof sequentialColorScale>,
+  color: { cscale: ReturnType<typeof sequentialColorScale>; domain: [number, number]; scheme: string },
   tokens: ThemeTokens,
   dateField: string,
   emphasis: RenderContext['emphasis'] | null,
-  pen: RoughPen | null,
-): Map<string, LaidOutCell> {
-  const ctx = surface.marks.ctx;
+): { cells: CalendarMorphCell[]; byPosition: Map<string, LaidOutCell> } {
   const byPosition = new Map<string, LaidOutCell>();
   const radius = Math.min(3, tokens.radius.sm, Math.min(layout.cellW, layout.cellH) / 3);
-
-  ctx.save();
-  for (const c of grid.cells) {
+  const cells = grid.cells.map((c): CalendarMorphCell => {
     const x = layout.gridRect.x + c.week * layout.stepX;
     const y = layout.gridRect.y + c.weekday * layout.stepY;
-    const fill =
-      c.present && c.value !== undefined ? rgbaToCss(cscale.map(c.value)) : tokens.color.surface;
-    const laidCell = { ...c, x, y, w: layout.cellW, h: layout.cellH, fill };
-    byPosition.set(`${c.week},${c.weekday}`, laidCell);
+    const value = c.present ? c.value : undefined;
+    const fill = value !== undefined ? rgbaToCss(color.cscale.map(value)) : tokens.color.surface;
+    byPosition.set(`${c.week},${c.weekday}`, { ...c, x, y, w: layout.cellW, h: layout.cellH, fill });
+    const emph = c.present ? rowAlpha(emphasis, c.row ?? { [dateField]: c.rawDate ?? c.isoDate }) : 1;
+    const rect = { x, y, width: layout.cellW, height: layout.cellH };
+    const ramp = value !== undefined ? { scheme: color.scheme, at: rampAt(color.domain, value) } : undefined;
+    return { key: c.isoDate, rect, radius, fill, present: c.present, ramp, emph, alpha: 1 };
+  });
+  return { cells, byPosition };
+}
 
-    const alpha = c.present ? rowAlpha(emphasis, c.row ?? { [dateField]: c.rawDate ?? c.isoDate }) : 1;
+/** Paint day cells at their highlight × fade alpha. */
+function paintCalendarCells(
+  surface: Surface,
+  cells: readonly CalendarMorphCell[],
+  tokens: ThemeTokens,
+  pen: RoughPen | null,
+): void {
+  const ctx = surface.marks.ctx;
+  ctx.save();
+  for (const cell of cells) {
+    const { x, y, width, height } = cell.rect;
+    const alpha = cell.emph * cell.alpha;
     ctx.globalAlpha = alpha;
     if (pen) {
-      pen.rect(x, y, layout.cellW, layout.cellH, {
-        fill,
+      pen.rect(x, y, width, height, {
+        fill: cell.fill,
         fillStyle: 'solid',
       });
     } else {
-      ctx.fillStyle = fill;
-      drawRoundedCell(ctx, x, y, layout.cellW, layout.cellH, radius);
+      ctx.fillStyle = cell.fill;
+      drawRoundedCell(ctx, x, y, width, height, cell.radius);
     }
-    const boundary = drawCellBoundary(ctx, x, y, layout.cellW, layout.cellH, radius, tokens, alpha, pen);
-    if (c.present)
+    const boundary = drawCellBoundary(ctx, x, y, width, height, cell.radius, tokens, alpha, pen);
+    if (cell.present)
       surface.evidence?.mark(
         'cell',
         x,
         y,
-        layout.cellW,
-        layout.cellH,
-        fill,
+        width,
+        height,
+        cell.fill,
         alpha,
         undefined,
         1,
@@ -348,7 +388,14 @@ function paintCalendarCells(
     ctx.globalAlpha = 1;
   }
   ctx.restore();
-  return byPosition;
+}
+
+/** No grid to draw: days on screen fade out, and a later update fades its days in. */
+function drawLeavingDays(surface: Surface, tokens: ThemeTokens, context?: RenderContext): void {
+  const morph = morphInput<CalendarMorphCell[]>(context);
+  const leaving = morph ? morphKeyed(morph.from, [], morph.t, CALENDAR_MORPH).exits : [];
+  stashMorphFrame(surface, 'calendarHeatmap', leaving);
+  if (leaving.length) paintCalendarCells(surface, leaving, tokens, null);
 }
 
 function drawCalendarLabels(surface: Surface, tokens: ThemeTokens, content: Rect, layout: CalendarLayout): void {
@@ -466,12 +513,14 @@ export function drawCalendarHeatmap(
   const grid = buildCalendarGrid(days);
 
   if (days.length === 0 || content.width <= 0 || content.height <= 0) {
+    drawLeavingDays(surface, tokens, context);
     drawNoData(surface, tokens, content, 'No data', 'aggregate');
     return;
   }
 
   const layout = buildCalendarLayout(grid, content, tokens);
   if (!layout) {
+    drawLeavingDays(surface, tokens, context);
     drawNoData(surface, tokens, content, 'No data', 'aggregate');
     return;
   }
@@ -487,7 +536,16 @@ export function drawCalendarHeatmap(
     'aggregate',
   );
 
-  const byPosition = paintCalendarCells(surface, grid, layout, cscale, tokens, dateField, emphasis, pen);
+  const color = { cscale, domain: [min, max] as [number, number], scheme: cal.scheme ?? 'teal' };
+  const { cells, byPosition } = layoutCalendarCells(grid, layout, color, tokens, dateField, emphasis);
+  // Update morph: days recolor (and glide when the grid re-flows) from the ones
+  // on screen, days entering or leaving the range fade, and a changed highlight
+  // fades rather than snapping. Month and weekday labels are the final frame's.
+  const morph = morphInput<CalendarMorphCell[]>(context);
+  const moved = morph && morphKeyed(morph.from, cells, morph.t, CALENDAR_MORPH);
+  const frame = moved ? [...moved.exits, ...moved.items] : cells;
+  stashMorphFrame(surface, 'calendarHeatmap', frame);
+  paintCalendarCells(surface, frame, tokens, pen);
   drawCalendarLabels(surface, tokens, content, layout);
   return buildCalendarInteraction(cal, layout, byPosition);
 }

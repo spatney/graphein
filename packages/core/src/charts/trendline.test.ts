@@ -3,11 +3,14 @@ import { describe, it, expect, beforeAll, afterAll } from 'vitest';
 import { validateSpec } from '../spec/validate';
 import type { ChartSpec, ScatterSpec } from '../spec/types';
 import { buildCartesianModel } from '../runtime/cartesian';
+import { renderToContext } from '../runtime/headless';
 import { resolveTheme } from '../theme';
+import { contrastRatio, parseColor } from '../color';
 import { crisp } from '../util/math';
 import type { Surface } from '../render/surface';
+import { LabelLedger, labelsOverlap } from '../render/labelLedger';
 import { drawTrendlines, drawTrendlineLabels } from './trendline';
-import { installCanvasStub, restoreCanvasStub } from '../test/canvasStub';
+import { createCanvasStub, installCanvasStub, restoreCanvasStub } from '../test/canvasStub';
 
 beforeAll(() => {
   installCanvasStub({ nullContext: true });
@@ -87,10 +90,13 @@ interface Recorder {
   strokes: number;
   lineCap: string;
   dash: number[];
+  lineWidth: number;
+  alpha: number;
+  strokeStyle: string;
 }
 
-function mockSurface(): { surface: Surface; rec: Recorder } {
-  const rec: Recorder = { moves: [], lines: [], strokes: 0, lineCap: '', dash: [] };
+function mockSurface(labels?: LabelLedger): { surface: Surface; rec: Recorder } {
+  const rec: Recorder = { moves: [], lines: [], strokes: 0, lineCap: '', dash: [], lineWidth: 0, alpha: 1, strokeStyle: '' };
   const ctx = {
     save() {},
     restore() {},
@@ -108,6 +114,9 @@ function mockSurface(): { surface: Surface; rec: Recorder } {
     },
     stroke() {
       rec.strokes++;
+      rec.lineWidth = ctx.lineWidth;
+      rec.alpha = ctx.globalAlpha;
+      rec.strokeStyle = ctx.strokeStyle;
     },
     fill() {},
     arc() {},
@@ -123,6 +132,7 @@ function mockSurface(): { surface: Surface; rec: Recorder } {
   const surface = {
     marks: { ctx },
     overlay: document.createElement('div'),
+    labels,
     width: 400,
     height: 300,
   } as unknown as Surface;
@@ -146,7 +156,30 @@ describe('drawTrendlines — geometry', () => {
     expect(rec.moves).toContainEqual([x0, crisp(model.y.pixel(1))]);
     expect(rec.lines).toContainEqual([x3, crisp(model.y.pixel(7))]);
     expect(rec.strokes).toBe(1);
+  });
+
+  it('defaults to a light, dashed, slightly translucent overlay stroke', () => {
+    const model = modelFrom({ trendline: true });
+    const { surface, rec } = mockSurface();
+    drawTrendlines(surface, model);
+
+    expect(rec.dash).toEqual([6, 4]);
+    expect(rec.lineCap).toBe('butt');
+    expect(rec.lineWidth).toBe(1.5);
+    expect(rec.alpha).toBeGreaterThan(0.5);
+    expect(rec.alpha).toBeLessThan(1);
+  });
+
+  it('lets explicit strokeWidth, strokeDash and color win', () => {
+    const model = modelFrom({ trendline: { strokeWidth: 3, strokeDash: [], color: '#ff0000' } });
+    const { surface, rec } = mockSurface();
+    drawTrendlines(surface, model);
+
+    expect(rec.dash).toEqual([]);
     expect(rec.lineCap).toBe('round');
+    expect(rec.lineWidth).toBe(3);
+    expect(rec.strokeStyle).toBe('#ff0000');
+    expect(rec.alpha).toBe(1);
   });
 
   it('applies a custom strokeDash', () => {
@@ -222,5 +255,67 @@ describe('drawTrendlineLabels', () => {
     const { surface } = mockSurface();
     drawTrendlineLabels(surface, model);
     expect(surface.overlay.children.length).toBe(0);
+  });
+
+  it('de-collides badges for coincident line ends, keeps them in the plot and records them legibly', () => {
+    const rows = [0, 1, 2, 3].flatMap((x) => [
+      { x, y: 2 * x, g: 'a' },
+      { x, y: 2 * x + 0.05 * (x % 2), g: 'b' },
+      { x, y: 2 * x - 0.05 * (x % 2), g: 'c' },
+    ]);
+    const model = buildCartesianModel(
+      {
+        type: 'scatter',
+        data: rows,
+        encoding: {
+          x: { field: 'x', type: 'quantitative' },
+          y: { field: 'y', type: 'quantitative' },
+          color: { field: 'g', type: 'nominal' },
+        },
+        trendline: { label: true },
+      } as ChartSpec,
+      resolveTheme('light'),
+      { width: 400, height: 300 },
+    );
+    const ledger = new LabelLedger();
+    const { surface } = mockSurface(ledger);
+    drawTrendlineLabels(surface, model);
+
+    const records = ledger.byRole('annotation');
+    expect(records).toHaveLength(3);
+    const { plot } = model;
+    for (const r of records) {
+      expect(r.box.x).toBeGreaterThanOrEqual(plot.x - 1e-6);
+      expect(r.box.x + r.box.width).toBeLessThanOrEqual(plot.x + plot.width + 1e-6);
+      expect(r.box.y).toBeGreaterThanOrEqual(plot.y - 1e-6);
+      expect(r.box.y + r.box.height).toBeLessThanOrEqual(plot.y + plot.height + 1e-6);
+      // Text sits on an opaque knockout pill and clears WCAG AA against it.
+      expect(contrastRatio(parseColor(r.color!)!, parseColor(r.background!)!)).toBeGreaterThanOrEqual(4.5);
+    }
+    for (let i = 1; i < records.length; i += 1) {
+      for (let j = 0; j < i; j += 1) expect(labelsOverlap(records[i], records[j], 0)).toBe(false);
+    }
+  });
+
+  it('keeps a full report free of label collisions for a labelled multi-series line', () => {
+    const months = Array.from({ length: 12 }, (_, i) => `2024-${String(i + 1).padStart(2, '0')}`);
+    const data = months.flatMap((month, i) => [
+      { month, region: 'West', revenue: 200 + i * 10 },
+      { month, region: 'East', revenue: 205 + i * 10 },
+      { month, region: 'North', revenue: 195 + i * 10 },
+    ]);
+    const report = renderToContext(
+      { marks: createCanvasStub({ width: 640, height: 360 }).ctx, width: 640, height: 360 },
+      {
+        type: 'line',
+        data,
+        encoding: { x: { field: 'month', type: 'temporal' }, y: { field: 'revenue' }, series: { field: 'region' } },
+        trendline: { label: true },
+      } as ChartSpec,
+    );
+    const codes = report.diagnostics.map((d) => d.code);
+    expect(codes).not.toContain('label-collision');
+    expect(codes).not.toContain('low-contrast-text');
+    expect(codes).not.toContain('text-occluded');
   });
 });

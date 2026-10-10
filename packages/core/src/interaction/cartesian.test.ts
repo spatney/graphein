@@ -4,6 +4,10 @@ import { buildCartesianModel } from '../runtime/cartesian';
 import { resolveTheme } from '../theme';
 import { buildCartesianInteraction, tooltipEnabled } from './cartesian';
 import { createCanvasStub, installCanvasStub, restoreCanvasStub } from '../test/canvasStub';
+import type { Surface } from '../render/surface';
+import { drawBar } from '../charts/bar';
+import { drawLine } from '../charts/line';
+import { drawScatter } from '../charts/scatter';
 
 beforeAll(() => {
   installCanvasStub({ nullContext: true });
@@ -58,7 +62,8 @@ describe('cartesian interaction hit-testing', () => {
     expect(interaction).not.toBeNull();
     const febX = model.x.pixel('Feb')!;
     const hover = interaction!.hitTest(febX + 3, model.y.pixel(18));
-    expect(hover?.key).toBe('Feb');
+    // Multi-series hovers are identified by the x stop and the focused (nearest) series.
+    expect(hover?.key).toBe('Feb\u0001North');
     expect(hover?.content.title).toBe('Feb');
     expect(hover?.content.rows.map((r) => r.label)).toEqual(['North', 'South']);
     expect(hover?.content.rows.some((r) => r.strong)).toBe(true);
@@ -256,5 +261,139 @@ describe('cartesian interaction hit-testing', () => {
       { width: 640, height: 400 },
     );
     expect(buildCartesianInteraction(model)).toBeNull();
+  });
+});
+
+describe('hover focus and glide', () => {
+  const drawn = (spec: Parameters<typeof buildCartesianModel>[0]) => {
+    const model = buildCartesianModel(spec, tokens, { width: 640, height: 400 });
+    const { ctx } = fakeContext();
+    const renderer = { bar: drawBar, line: drawLine, scatter: drawScatter }[spec.type as 'bar' | 'line' | 'scatter'];
+    renderer({ marks: { ctx } } as unknown as Surface, model);
+    return model;
+  };
+
+  it('recedes the plot behind a veil and repaints only the hovered bar group', () => {
+    const model = drawn({
+      type: 'bar',
+      data: [
+        { category: 'A', value: 3 },
+        { category: 'B', value: 7 },
+        { category: 'C', value: 5 },
+      ],
+      encoding: { x: { field: 'category' }, y: { field: 'value' } },
+    });
+    const hover = buildCartesianInteraction(model)!.hitTest(model.x.pixel('B')!, model.y.pixel(2))!;
+    const stub = createCanvasStub({ width: 640, height: 400 });
+    hover.paint!(stub.ctx, { focus: 1, glide: 1 });
+    // One veil over the plot, then exactly one focused bar repainted on top.
+    expect(stub.methodCalls('fillRect')).toBe(1);
+    expect(stub.methodCalls('fill')).toBe(1);
+    const veil = stub.calls.find((call) => call.name === 'fillRect')!;
+    expect(veil.args).toEqual([model.plot.x, model.plot.y, model.plot.width, model.plot.height]);
+  });
+
+  it('keeps the classic band highlight when focus is opted out', () => {
+    const model = drawn({
+      type: 'bar',
+      data: [
+        { category: 'A', value: 3 },
+        { category: 'B', value: 7 },
+      ],
+      encoding: { x: { field: 'category' }, y: { field: 'value' } },
+      tooltip: { focus: false },
+    });
+    const hover = buildCartesianInteraction(model)!.hitTest(model.x.pixel('B')!, model.y.pixel(2))!;
+    const stub = createCanvasStub({ width: 640, height: 400 });
+    hover.paint!(stub.ctx, { focus: 1, glide: 1 });
+    // No veil and no repainted bar — just the translucent category band.
+    expect(stub.methodCalls('fill')).toBe(0);
+    expect(stub.methodCalls('fillRect')).toBe(1);
+  });
+
+  it('keeps the classic highlight for hand-drawn (sketch) charts', () => {
+    const model = drawn({
+      type: 'bar',
+      data: [
+        { category: 'A', value: 3 },
+        { category: 'B', value: 7 },
+      ],
+      encoding: { x: { field: 'category' }, y: { field: 'value' } },
+      sketch: true,
+    });
+    const hover = buildCartesianInteraction(model)!.hitTest(model.x.pixel('B')!, model.y.pixel(2))!;
+    const stub = createCanvasStub({ width: 640, height: 400 });
+    hover.paint!(stub.ctx, { focus: 1, glide: 1 });
+    // Rough marks can't be repainted stroke-for-stroke, so no veil/repaint.
+    expect(stub.methodCalls('fill')).toBe(0);
+    expect(stub.methodCalls('fillRect')).toBe(1);
+  });
+
+  it('focuses the series nearest the pointer on multi-series lines', () => {
+    const model = drawn({
+      type: 'line',
+      data: [
+        { month: 'Jan', value: 10, region: 'North' },
+        { month: 'Feb', value: 20, region: 'North' },
+        { month: 'Jan', value: 2, region: 'South' },
+        { month: 'Feb', value: 4, region: 'South' },
+      ],
+      encoding: { x: { field: 'month' }, y: { field: 'value' }, series: { field: 'region' } },
+    });
+    const interaction = buildCartesianInteraction(model)!;
+    const nearSouth = interaction.hitTest(model.x.pixel('Feb')!, model.y.pixel(4))!;
+    const nearNorth = interaction.hitTest(model.x.pixel('Feb')!, model.y.pixel(20))!;
+    expect(nearSouth.key).toBe('Feb\u0001South');
+    expect(nearNorth.key).toBe('Feb\u0001North');
+    const stub = createCanvasStub({ width: 640, height: 400 });
+    nearSouth.paint!(stub.ctx, { focus: 1, glide: 1 });
+    expect(stub.methodCalls('fillRect')).toBe(1);
+    // The focused series' line is restroked above the veil (plus the crosshair).
+    expect(stub.methodCalls('stroke')).toBeGreaterThanOrEqual(2);
+  });
+
+  it('glides the crosshair from the previous hover', () => {
+    const model = drawn({
+      type: 'line',
+      data: [
+        { x: 0, y: 1 },
+        { x: 10, y: 2 },
+      ],
+      encoding: { x: { field: 'x', type: 'quantitative' }, y: { field: 'y' } },
+    });
+    const interaction = buildCartesianInteraction(model)!;
+    const start = interaction.hitTest(model.x.pixel(0)!, model.y.pixel(1))!;
+    const end = interaction.hitTest(model.x.pixel(10)!, model.y.pixel(2))!;
+    start.paint!(createCanvasStub().ctx, { focus: 1, glide: 1 });
+    const stub = createCanvasStub();
+    end.paint!(stub.ctx, { focus: 1, glide: 0.5, from: start });
+    const crosshairX = (stub.calls.find((call) => call.name === 'moveTo')!.args[0] as number) - 0.5;
+    const midway = (model.x.pixel(0)! + model.x.pixel(10)!) / 2;
+    expect(Math.abs(crosshairX - midway)).toBeLessThanOrEqual(1);
+  });
+
+  it('focuses the hovered point series on multi-series scatters only', () => {
+    const multi = drawn({
+      type: 'scatter',
+      data: [
+        { x: 1, y: 1, g: 'a' },
+        { x: 5, y: 5, g: 'b' },
+      ],
+      encoding: { x: { field: 'x', type: 'quantitative' }, y: { field: 'y' }, color: { field: 'g' } },
+    });
+    const multiHover = buildCartesianInteraction(multi)!.hitTest(multi.x.pixel(1)!, multi.y.pixel(1))!;
+    const withFocus = createCanvasStub();
+    multiHover.paint!(withFocus.ctx, { focus: 1, glide: 1 });
+    expect(withFocus.methodCalls('fillRect')).toBe(1);
+
+    const single = drawn({
+      type: 'scatter',
+      data: [{ x: 1, y: 1 }, { x: 5, y: 5 }],
+      encoding: { x: { field: 'x', type: 'quantitative' }, y: { field: 'y' } },
+    });
+    const singleHover = buildCartesianInteraction(single)!.hitTest(single.x.pixel(1)!, single.y.pixel(1))!;
+    const plain = createCanvasStub();
+    singleHover.paint!(plain.ctx, { focus: 1, glide: 1 });
+    expect(plain.methodCalls('fillRect')).toBe(0);
   });
 });

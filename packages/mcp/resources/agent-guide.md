@@ -133,6 +133,12 @@ reference: [spec-reference → Transforms](./spec-reference.md#transforms).
 | Running total / bridge | `waterfall` | `stage`, `value` (signed deltas) |
 | Before / after by series | `slope` | `x`, `y`, `series` |
 | Gap between two groups | `dumbbell` | `category`, `value`, `group` |
+| Profile across several measures | `radar` | `category` (spokes), `value`, optional `series` (+ `max?`) |
+| Schedule / timeline of tasks | `gantt` | `task`, `start`, `end` (+ `group?`, `progress?`) |
+| Nested part‑to‑whole in rings | `sunburst` | `value` (+ top‑level `levels`) |
+| Price action (open/high/low/close) | `candlestick` | `x`, `open`, `high`, `low`, `close` |
+| Sized points by coordinates | `bubbleMap` | `longitude`, `latitude` (+ `size?`, `color?`, `geo?`) |
+| Progress rings / polar area | `radialBar` | `category`, `value` (+ `max?`, `layout?`) |
 | Single number / headline metric | `kpi` | `value` (+ `label`, `delta`, `sparkline`, `comparisons`) |
 | Raw/detail records | `table` | `columns` (+ optional totals, groups, bars/icons/rules) |
 | Aggregated cross‑tab | `matrix` | `rows`, `columns`, `values` (+ `showAs` percentages) |
@@ -674,7 +680,11 @@ export gets a plain-text fallback, and `chart.report()` still reflects the real 
 - **`encoding` is required** for `line`/`area`/`bar`/`scatter`/`box` (`x`+`y`), `pie`
   (`theta`+`color`), `heatmap` (`x`+`y`+`color`), `sankey` (`source`+`target`+`value`),
   and `choropleth` (`key`+`color`, plus a `geo` FeatureCollection). `kpi`/`table`/`matrix`
-  use their own field lists instead of `encoding`.
+  use their own field lists instead of `encoding`. `sunburst` needs a top‑level `levels`
+  array (innermost ring first) plus `encoding.value`; `bubbleMap` takes degrees in
+  `longitude`/`latitude` (never names — nothing is geocoded) with an optional `geo` basemap
+  and `projection` (`'albers'` for the United States); `gantt` annotations use `axis: 'x'`
+  for dates and `axis: 'y'` for task lanes.
 - **Field names must exist** in every `data` row (dotted paths like `a.b` read nested
   values).
 - **Don't pre‑pivot** for charts — pass tidy rows and split with `series`. Use `matrix`
@@ -890,7 +900,8 @@ await fs.writeFile('chart.png', png);
 ```
 
 It supports the entire catalog (line, area, bar, scatter, box, pie, heatmap, sankey,
-choropleth, combo, histogram, funnel, treemap, gauge, bullet, calendarHeatmap) **plus** the
+choropleth, combo, histogram, funnel, treemap, gauge, bullet, calendarHeatmap, waterfall,
+slope, dumbbell, radar, gantt, sunburst, candlestick, bubbleMap, radialBar) **plus** the
 formerly DOM-only kpi, table, matrix, slicers and dashboard — they paint a static canvas
 snapshot, so every type validates and rasterizes server-side. Core's dependency-free
 `renderToContext(target, spec)` paints onto any 2D context if you bring your own canvas

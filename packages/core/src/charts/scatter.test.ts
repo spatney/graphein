@@ -6,7 +6,7 @@ import { buildRenderReport } from '../runtime/report';
 import { validateSpec } from '../spec/validate';
 import type { ScatterSpec } from '../spec/types';
 import { resolveTheme } from '../theme';
-import { drawScatter } from './scatter';
+import { drawScatter, layoutScatter } from './scatter';
 import { createCanvasStub, installCanvasStub, restoreCanvasStub } from '../test/canvasStub';
 
 beforeAll(() => {
@@ -92,6 +92,21 @@ function denseData(count = 6000) {
 }
 
 describe('drawScatter', () => {
+  it('pops points in as a left-to-right wave during a staggered entrance', () => {
+    const model = modelFor(spec());
+    const full = layoutScatter(model).points;
+    model.entranceProgress = 0.35;
+    model.entranceStagger = 0.4;
+    const mid = layoutScatter(model).points;
+    const scale = mid.map((p, i) => p.r / full[i].r);
+    const leftmost = mid.reduce((best, p, i) => (p.x < mid[best].x ? i : best), 0);
+    const rightmost = mid.reduce((best, p, i) => (p.x > mid[best].x ? i : best), 0);
+    expect(scale[leftmost]).toBeGreaterThan(scale[rightmost]);
+    expect(scale[rightmost]).toBe(0);
+    model.entranceProgress = 1;
+    expect(layoutScatter(model).points.map((p) => p.r)).toEqual(full.map((p) => p.r));
+  });
+
   it('accepts size, color and trendline channels', () => {
     expect(validateSpec(spec({ trendline: true })).errors).toEqual([]);
   });

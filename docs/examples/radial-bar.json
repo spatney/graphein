@@ -1,0 +1,17 @@
+{
+  "type": "radialBar",
+  "title": { "text": "Q3 goal attainment", "subtitle": "Share of each quarterly target reached" },
+  "data": [
+    { "goal": "New ARR", "attainment": 0.92 },
+    { "goal": "Net retention", "attainment": 1.08 },
+    { "goal": "Pipeline coverage", "attainment": 0.74 },
+    { "goal": "Win rate", "attainment": 0.61 },
+    { "goal": "Expansion", "attainment": 0.47 }
+  ],
+  "encoding": {
+    "category": { "field": "goal" },
+    "value": { "field": "attainment", "title": "Attainment" }
+  },
+  "max": 1,
+  "format": ".0%"
+}

@@ -6,7 +6,7 @@ import { renderToContext } from '../runtime/headless';
 import { validateSpec } from '../spec/validate';
 import type { BarSpec } from '../spec/types';
 import { resolveTheme } from '../theme';
-import { drawBar } from './bar';
+import { drawBar, layoutBars } from './bar';
 import { createCanvasStub, installCanvasStub, restoreCanvasStub } from '../test/canvasStub';
 
 beforeAll(() => {
@@ -319,6 +319,37 @@ describe('drawBar', () => {
     model.entranceProgress = 0;
     drawBar(surface, model);
     expect(methodCalls('fill')).toBe(0);
+  });
+
+  it('grows categories as a staggered wave and lands exactly on the static layout', () => {
+    const wave = { type: 'bar' as const, data: ['A', 'B', 'C', 'D'].map((category, i) => ({ category, value: 10 + i })), encoding: { x: { field: 'category' }, y: { field: 'value' } } };
+    const heights = (progress?: number) => {
+      const model = modelFor(wave);
+      if (progress != null) {
+        model.entranceProgress = progress;
+        model.entranceStagger = 0.4;
+      }
+      return new Map(layoutBars(model)!.marks.map((mark) => [mark.category, Math.abs(mark.end - mark.base)]));
+    };
+    const full = heights();
+    const mid = heights(0.4);
+    const share = (category: string) => (mid.get(category) ?? 0) / full.get(category)!;
+    // Earlier categories are further along than later ones; the last hasn't started.
+    expect(share('A')).toBeGreaterThan(share('B'));
+    expect(share('B')).toBeGreaterThan(share('C'));
+    expect(mid.has('D')).toBe(false);
+    expect(heights(1)).toEqual(full);
+  });
+
+  it('exposes keyed marks with stack identity for morphs', () => {
+    const geometry = layoutBars(modelFor(spec({ stack: true })))!;
+    const north = geometry.marks.find((mark) => mark.key === 'North\u0001A')!;
+    const south = geometry.marks.find((mark) => mark.key === 'South\u0001A')!;
+    expect(north.stack).toBe('pos:A');
+    expect(south.level).toBe((north.level ?? 0) + 1);
+    // Only the outermost segment of a stack is rounded.
+    expect(north.rounded).toBe(false);
+    expect(south.rounded).toBe(true);
   });
 
   it('fits hostile category labels and reports the lost detail without hiding marks', () => {

@@ -6,19 +6,56 @@
  *     tooltip row per series at the focused x).
  *   - scatter (quantitative x)      → nearest-point hover (focus ring).
  *
- * All highlight drawing targets the interaction canvas in CSS px; nothing here
+ * Hovers focus what's under the pointer — the hovered bar group, or the nearest
+ * series of a multi-series line/area/scatter — by receding the rest of the plot
+ * behind a veil, and glide their crosshair/markers between positions. All
+ * highlight drawing targets the interaction canvas in CSS px; nothing here
  * mutates the marks layer, so hover never triggers a full redraw.
  */
 
 import type { Rect } from '../types';
 import type { CartesianModel } from '../runtime/cartesian';
+import type { CartesianGeometry } from '../charts/geometry';
 import { accessor, toKey, toNumber } from '../util/data';
 import { formatValue } from '../format';
 import { withAlpha } from '../color';
-import type { Hover, InteractionModel, TooltipRow } from './types';
+import type { Hover, HoverPaintState, InteractionModel, TooltipRow } from './types';
 import type { SelectionValue } from '../spec/selection';
+import { FOCUS_VEIL, focusSubset, focusVeilColor, hoverFocusEnabled, paintFocusedGeometry, paintFocusVeil, type FocusTarget } from './focus';
 
 const HIT_RADIUS = 26; // scatter nearest-point pickup radius (px)
+
+const lerp = (a: number, b: number, t: number): number => a + (b - a) * t;
+
+/** The focused marks a hover emphasizes, keyed so equal focus doesn't re-fade. */
+interface HoverFocus {
+  key: string;
+  geometry: CartesianGeometry;
+}
+
+function resolveFocus(model: CartesianModel, target: FocusTarget | null): HoverFocus | null {
+  if (!hoverFocusEnabled(model.spec)) return null;
+  const geometry = focusSubset(model.geometry, target);
+  return geometry && target ? { key: `${target.category ?? ''}\u0001${target.series ?? ''}`, geometry } : null;
+}
+
+/**
+ * Recede the plot and repaint the focused marks, cross-fading from the previous
+ * hover's focus while gliding so emphasis moves with the pointer.
+ */
+function paintFocus(
+  ctx: CanvasRenderingContext2D,
+  model: CartesianModel,
+  focus: HoverFocus | null,
+  previous: HoverFocus | null | undefined,
+  state: HoverPaintState,
+): void {
+  if (!focus && !previous) return;
+  paintFocusVeil(ctx, model.plot, focusVeilColor(model), FOCUS_VEIL * state.focus);
+  const crossfade = previous && previous.key !== focus?.key && state.glide < 1;
+  if (crossfade) paintFocusedGeometry(ctx, model, previous.geometry, 1 - state.glide);
+  if (focus) paintFocusedGeometry(ctx, model, focus.geometry, crossfade ? state.glide : 1);
+}
 
 export function tooltipEnabled(spec: CartesianModel['spec']): boolean {
   const tt = spec.tooltip;
@@ -137,6 +174,35 @@ function indexInteraction(model: CartesianModel): InteractionModel | null {
   return { region: model.plot, hitTest: indexHitTest(ctx), pick: indexPick(ctx) };
 }
 
+interface IndexDot {
+  key: string;
+  py: number;
+  color: string;
+}
+
+/** What an index hover last painted, so the next hover can glide from it. */
+interface IndexFrame {
+  focus: HoverFocus | null;
+  px: number;
+  dots: Map<string, number>;
+}
+
+const INDEX_FRAMES = new WeakMap<Hover, IndexFrame>();
+
+/** The stacked band whose span contains `py` at category pixel `px`, if any. */
+function stackedBandAt(geometry: CartesianGeometry | undefined, px: number, py: number): string | undefined {
+  if (geometry?.kind !== 'area' || !geometry.stacked) return undefined;
+  for (const band of geometry.bands) {
+    let nearest: { x: number; y0: number; y1: number } | undefined;
+    for (const p of band.points) {
+      if (!Number.isFinite(p.x) || !Number.isFinite(p.y1)) continue;
+      if (!nearest || Math.abs(p.x - px) < Math.abs(nearest.x - px)) nearest = p;
+    }
+    if (nearest && py >= Math.min(nearest.y0, nearest.y1) && py <= Math.max(nearest.y0, nearest.y1)) return band.series.key;
+  }
+  return undefined;
+}
+
 function indexHitTest(ctx: IndexContext): (px: number, py: number) => Hover | null {
   return (px, py) => {
     const { model, yField, yFormat, xFormat, horizontal, showDots, lookups, multi, nearestStop } = ctx;
@@ -145,9 +211,10 @@ function indexHitTest(ctx: IndexContext): (px: number, py: number) => Hover | nu
     const best = nearestStop(horizontal ? py : px);
 
     const rows: TooltipRow[] = [];
-    const dots: { py: number; color: string }[] = [];
+    const dots: IndexDot[] = [];
     let nearestDy = Infinity;
     let nearestIdx = -1;
+    let nearestKey: string | undefined;
 
     for (const lk of lookups) {
       const raw = lk.byX.get(best.key);
@@ -157,9 +224,10 @@ function indexHitTest(ctx: IndexContext): (px: number, py: number) => Hover | nu
         const dy = Math.abs(dotY - py);
         if (dy < nearestDy) {
           nearestDy = dy;
-          nearestIdx = rows.length;
+          nearestIdx = dots.length;
+          nearestKey = lk.key;
         }
-        dots.push({ py: dotY, color: lk.color });
+        dots.push({ key: lk.key, py: dotY, color: lk.color });
       }
       rows.push({
         swatch: lk.color,
@@ -169,67 +237,98 @@ function indexHitTest(ctx: IndexContext): (px: number, py: number) => Hover | nu
     }
 
     if (rows.length === 0) return null;
+    // Dots and rows are pushed together when dots are shown, so indices align.
     if (nearestIdx >= 0) rows[nearestIdx].strong = true;
 
+    // Bars focus their category; multi-series lines/areas focus the series
+    // nearest the pointer (or, when stacked, the band under it).
+    const focusSeries = !ctx.band && multi ? (nearestKey ?? stackedBandAt(model.geometry, best.px, py)) : undefined;
+    const target: FocusTarget | null = ctx.band ? { category: best.key } : focusSeries != null ? { series: focusSeries } : null;
     const anchorY = showDots && nearestIdx >= 0 ? dots[nearestIdx].py : py;
 
-    return {
-      key: best.key,
+    const hover: Hover = {
+      key: focusSeries != null ? `${best.key}\u0001${focusSeries}` : best.key,
       anchorX: horizontal ? px : best.px,
       anchorY: horizontal ? best.px : anchorY,
       content: { title: formatValue(best.value, xFormat), rows },
-      draw: (canvasCtx) => {
-        drawIndexHover(ctx, best, dots, nearestIdx, canvasCtx);
-      },
+      paint: (canvasCtx, state) => paintIndexHover(ctx, hover, best, dots, nearestIdx, target, canvasCtx, state),
     };
+    hover.draw = (canvasCtx) => paintIndexHover(ctx, hover, best, dots, nearestIdx, target, canvasCtx, { focus: 1, glide: 1 });
+    return hover;
   };
 }
 
-function drawIndexHover(
+function paintIndexHover(
   state: IndexContext,
+  hover: Hover,
   best: Stop,
-  dots: { py: number; color: string }[],
+  dots: IndexDot[],
   nearestIdx: number,
+  target: FocusTarget | null,
   ctx: CanvasRenderingContext2D,
+  paint: HoverPaintState,
 ): void {
   const { model, band, horizontal } = state;
   const { plot, x } = model;
+  let frame = INDEX_FRAMES.get(hover);
+  if (!frame) {
+    frame = { focus: null, px: best.px, dots: new Map() };
+    INDEX_FRAMES.set(hover, frame);
+  }
+  // Resolve focus from the current geometry each paint, so a hover that began
+  // mid-entrance or mid-morph settles onto the finished marks.
+  frame.focus = resolveFocus(model, target);
+  const prev = paint.from ? INDEX_FRAMES.get(paint.from) : undefined;
+  paintFocus(ctx, model, frame.focus, prev?.focus, paint);
+
+  const pos = prev ? lerp(prev.px, best.px, paint.glide) : best.px;
+  frame.px = pos;
   ctx.save();
-  // Crosshair / category band.
+  ctx.globalAlpha = paint.focus;
+  // Crosshair / category band (focused bars already carry the emphasis).
   if (band) {
-    const half = x.bandwidth / 2;
-    ctx.fillStyle = withAlpha(model.tokens.color.text, 0.06);
-    if (horizontal) ctx.fillRect(plot.x, best.px - half, plot.width, x.bandwidth);
-    else ctx.fillRect(best.px - half, plot.y, x.bandwidth, plot.height);
+    if (!frame.focus) {
+      const half = x.bandwidth / 2;
+      ctx.fillStyle = withAlpha(model.tokens.color.text, 0.06);
+      if (horizontal) ctx.fillRect(plot.x, pos - half, plot.width, x.bandwidth);
+      else ctx.fillRect(pos - half, plot.y, x.bandwidth, plot.height);
+    }
   } else {
     ctx.strokeStyle = withAlpha(model.tokens.color.text, 0.28);
     ctx.lineWidth = 1;
     ctx.setLineDash([4, 3]);
     ctx.beginPath();
-    ctx.moveTo(Math.round(best.px) + 0.5, plot.y);
-    ctx.lineTo(Math.round(best.px) + 0.5, plot.y + plot.height);
+    ctx.moveTo(Math.round(pos) + 0.5, plot.y);
+    ctx.lineTo(Math.round(pos) + 0.5, plot.y + plot.height);
     ctx.stroke();
     ctx.setLineDash([]);
   }
-  // Focus dots.
-  for (let i = 0; i < dots.length; i++) drawIndexDot(ctx, model, best, dots[i], i === nearestIdx);
+  // Focus dots glide with their series.
+  for (let i = 0; i < dots.length; i++) {
+    const dot = dots[i];
+    const fromY = prev?.dots.get(dot.key);
+    const dotY = fromY != null ? lerp(fromY, dot.py, paint.glide) : dot.py;
+    frame.dots.set(dot.key, dotY);
+    drawIndexDot(ctx, model, pos, dotY, dot.color, i === nearestIdx);
+  }
   ctx.restore();
 }
 
 function drawIndexDot(
   ctx: CanvasRenderingContext2D,
   model: CartesianModel,
-  best: Stop,
-  dot: { py: number; color: string },
+  px: number,
+  py: number,
+  color: string,
   strong: boolean,
 ): void {
   ctx.beginPath();
   ctx.fillStyle = model.tokens.color.background;
-  ctx.arc(best.px, dot.py, strong ? 6 : 5, 0, Math.PI * 2);
+  ctx.arc(px, py, strong ? 6 : 5, 0, Math.PI * 2);
   ctx.fill();
   ctx.beginPath();
-  ctx.fillStyle = dot.color;
-  ctx.arc(best.px, dot.py, strong ? 4 : 3, 0, Math.PI * 2);
+  ctx.fillStyle = color;
+  ctx.arc(px, py, strong ? 4 : 3, 0, Math.PI * 2);
   ctx.fill();
 }
 
@@ -267,6 +366,7 @@ interface ScatterPoint {
   px: number;
   py: number;
   color: string;
+  seriesKey: string;
   seriesLabel: string;
   seriesValue: unknown;
   xVal: unknown;
@@ -312,6 +412,7 @@ function buildScatterState(model: CartesianModel): ScatterState | null {
         px,
         py,
         color: s.color,
+        seriesKey: s.key,
         seriesLabel: s.label,
         seriesValue: s.value,
         xVal: xv,
@@ -365,6 +466,15 @@ function scatterInteraction(model: CartesianModel): InteractionModel | null {
   return { region: model.plot, hitTest: scatterHitTest(state), pick: scatterPick(state) };
 }
 
+/** What a scatter hover last painted, so the next hover can glide from it. */
+interface ScatterFrame {
+  focus: HoverFocus | null;
+  x: number;
+  y: number;
+}
+
+const SCATTER_FRAMES = new WeakMap<Hover, ScatterFrame>();
+
 function scatterHitTest(state: ScatterState): (px: number, py: number) => Hover | null {
   return (px, py) => {
     const { model, xField, yField, sizeField, xFormat, yFormat, sizeFormat, multi, points, nearest } = state;
@@ -384,27 +494,55 @@ function scatterHitTest(state: ScatterState): (px: number, py: number) => Hover 
       });
     }
 
-    return {
+    // Multi-series scatters focus the hovered point's series.
+    const target: FocusTarget | null = multi ? { series: p.seriesKey } : null;
+    const hover: Hover = {
       key: `${best}`,
       anchorX: p.px,
       anchorY: p.py,
       content: { title: multi ? p.seriesLabel : undefined, rows },
-      draw: (ctx) => {
-        ctx.save();
-        ctx.beginPath();
-        ctx.strokeStyle = model.tokens.color.background;
-        ctx.lineWidth = 3;
-        ctx.arc(p.px, p.py, 8, 0, Math.PI * 2);
-        ctx.stroke();
-        ctx.beginPath();
-        ctx.strokeStyle = p.color;
-        ctx.lineWidth = 2;
-        ctx.arc(p.px, p.py, 8, 0, Math.PI * 2);
-        ctx.stroke();
-        ctx.restore();
-      },
+      paint: (ctx, paint) => paintScatterHover(model, hover, p, target, ctx, paint),
     };
+    hover.draw = (ctx) => paintScatterHover(model, hover, p, target, ctx, { focus: 1, glide: 1 });
+    return hover;
   };
+}
+
+function paintScatterHover(
+  model: CartesianModel,
+  hover: Hover,
+  p: ScatterPoint,
+  target: FocusTarget | null,
+  ctx: CanvasRenderingContext2D,
+  paint: HoverPaintState,
+): void {
+  let frame = SCATTER_FRAMES.get(hover);
+  if (!frame) {
+    frame = { focus: null, x: p.px, y: p.py };
+    SCATTER_FRAMES.set(hover, frame);
+  }
+  frame.focus = resolveFocus(model, target);
+  const prev = paint.from ? SCATTER_FRAMES.get(paint.from) : undefined;
+  paintFocus(ctx, model, frame.focus, prev?.focus, paint);
+  const cx = prev ? lerp(prev.x, p.px, paint.glide) : p.px;
+  const cy = prev ? lerp(prev.y, p.py, paint.glide) : p.py;
+  frame.x = cx;
+  frame.y = cy;
+  // The focus ring tightens onto the point as it fades in.
+  const radius = 8 + 4 * (1 - paint.focus);
+  ctx.save();
+  ctx.globalAlpha = paint.focus;
+  ctx.beginPath();
+  ctx.strokeStyle = model.tokens.color.background;
+  ctx.lineWidth = 3;
+  ctx.arc(cx, cy, radius, 0, Math.PI * 2);
+  ctx.stroke();
+  ctx.beginPath();
+  ctx.strokeStyle = p.color;
+  ctx.lineWidth = 2;
+  ctx.arc(cx, cy, radius, 0, Math.PI * 2);
+  ctx.stroke();
+  ctx.restore();
 }
 
 function scatterPick(state: ScatterState): (px: number, py: number) => SelectionValue | null {

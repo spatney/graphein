@@ -13,6 +13,8 @@ import type { Annotation, ChartSpec } from '../spec/types';
 import type { CartesianModel } from '../runtime/cartesian';
 import { fontString } from '../render/text';
 import { overlayTextToCanvasCmd, paintCanvasText } from '../render/overlayText';
+import { CHROME_VISIBLE, chromeEntrance, chromeMorph, revealAt, stashChrome, visibleItems } from '../render/chromeMotion';
+import { morphedModel } from '../axes/morph';
 import { autoInsightAnnotations } from '../analyze/autoInsights';
 import { crisp } from '../util/math';
 
@@ -22,6 +24,57 @@ type Kind = 'line' | 'band' | 'point';
 const DEFAULT_DASH = [5, 4];
 const DEFAULT_FILL_OPACITY = 0.12;
 const DEFAULT_MARKER_RADIUS = 3.5;
+const ANNOTATIONS = 'annotations';
+/** Stash name of the annotation labels (an entrance fades them in place; see chromeMotion's fadeChrome). */
+export const ANNOTATION_LABELS = `${ANNOTATIONS}:labels`;
+
+/** One annotation as drawn, and the opacity it was drawn at (for morphs). */
+interface DrawnAnnotation {
+  key: string;
+  ann: Annotation;
+  alpha: number;
+}
+
+/**
+ * The annotations a frame draws. Outside a morph that is the spec's list at
+ * full strength. While a morph is drawing, annotations present before and after
+ * (same definition) stay solid and glide with the blended scales, new ones fade
+ * in, and ones that are gone — including insight callouts that moved to a new
+ * extreme — fade out where they were. Mid-entrance the stash records how far
+ * each has revealed (`revealOf`), so an update that interrupts the entrance
+ * fades them on from there instead of popping them in.
+ */
+function drawnAnnotations(surface: Surface, list: readonly Annotation[], name: string, revealOf: (ann: Annotation) => number): DrawnAnnotation[] {
+  const current = list.map((ann) => ({ key: JSON.stringify(ann), ann, alpha: 1 }));
+  const morph = chromeMorph<DrawnAnnotation[]>(surface, name);
+  if (!morph) {
+    const entering = chromeEntrance(surface) != null;
+    stashChrome(surface, name, entering ? current.map((d) => ({ ...d, alpha: revealOf(d.ann) })) : current);
+    return current;
+  }
+  const { from, t } = morph;
+  const before = new Map(from.map((d) => [d.key, d]));
+  const now = new Set(current.map((d) => d.key));
+  const drawn = visibleItems([
+    ...from.filter((d) => !now.has(d.key)).map((d) => ({ ...d, alpha: d.alpha * (1 - t) })),
+    ...current.map((d) => ({ ...d, alpha: before.has(d.key) ? before.get(d.key)!.alpha + (1 - before.get(d.key)!.alpha) * t : t })),
+  ]);
+  stashChrome(surface, name, drawn);
+  return drawn;
+}
+
+/** Entrance timing: reference marks draw in once the data has mostly arrived. */
+function annotationReveal(surface: Surface, kind: Kind): number {
+  const t = chromeEntrance(surface);
+  if (t == null) return 1;
+  return kind === 'point' ? revealAt(t, 0.6, 1) : revealAt(t, 0.35, 0.9);
+}
+
+/** Entrance timing for annotation labels: they arrive last. */
+function labelReveal(surface: Surface): number {
+  const t = chromeEntrance(surface);
+  return t == null ? 1 : revealAt(t, 0.75, 1);
+}
 
 /** Resolve whether an annotation is a single line, a filled span, or a point. */
 function kindOf(ann: Annotation): Kind {
@@ -76,14 +129,18 @@ function annotationsOf(model: CartesianModel): Annotation[] {
 
 /**
  * Paint reference lines and band/zone fills on the marks canvas, clipped to the
- * plot. Call after the chart's data marks so reference lines sit on top.
+ * plot. Call after the chart's data marks so reference lines sit on top. While a
+ * morph is drawing they move with the axes (see axes/morph.ts); during an
+ * entrance rules draw across, bands open out from their middle, and points pop
+ * in once the marks have mostly arrived.
  */
 export function drawAnnotations(surface: Surface, model: CartesianModel): void {
-  const list = annotationsOf(model);
-  if (list.length === 0) return;
+  const drawn = drawnAnnotations(surface, annotationsOf(model), ANNOTATIONS, (ann) => annotationReveal(surface, kindOf(ann)));
+  if (drawn.length === 0) return;
 
+  const frame = morphedModel(surface, model);
   const ctx = surface.marks.ctx;
-  const { plot, tokens } = model;
+  const { plot, tokens } = frame;
   const x1 = plot.x + plot.width;
   const y1 = plot.y + plot.height;
 
@@ -92,20 +149,24 @@ export function drawAnnotations(surface: Surface, model: CartesianModel): void {
   ctx.rect(plot.x, plot.y, plot.width, plot.height);
   ctx.clip();
 
-  for (const ann of list) {
-    if (kindOf(ann) === 'point') {
-      const pt = pointPixels(model, ann);
+  for (const { ann, alpha } of drawn) {
+    const kind = kindOf(ann);
+    const reveal = annotationReveal(surface, kind);
+    const k = alpha * reveal;
+    if (!(k > CHROME_VISIBLE)) continue;
+    if (kind === 'point') {
+      const pt = pointPixels(frame, ann);
       if (!pt) continue;
-      const r = ann.markerRadius ?? DEFAULT_MARKER_RADIUS;
+      const r = (ann.markerRadius ?? DEFAULT_MARKER_RADIUS) * (reveal < 1 ? reveal : 1);
       const dot = ann.color ?? tokens.color.text;
       ctx.save();
       // A background halo keeps the marker legible over data marks.
       ctx.fillStyle = tokens.color.background;
-      ctx.globalAlpha = 0.9;
+      ctx.globalAlpha = 0.9 * k;
       ctx.beginPath();
       ctx.arc(pt.px, pt.py, r + 1.6, 0, Math.PI * 2);
       ctx.fill();
-      ctx.globalAlpha = 1;
+      ctx.globalAlpha = k;
       ctx.fillStyle = dot;
       ctx.beginPath();
       ctx.arc(pt.px, pt.py, r, 0, Math.PI * 2);
@@ -116,20 +177,26 @@ export function drawAnnotations(surface: Surface, model: CartesianModel): void {
 
     const axis: Axis = ann.axis === 'x' ? 'x' : 'y';
     const color = ann.color ?? tokens.color.textMuted;
-    const ruleHorizontal = drawsHorizontalRule(model, axis);
+    const ruleHorizontal = drawsHorizontalRule(frame, axis);
 
-    if (kindOf(ann) === 'line') {
-      const p = toPixel(model, axis, ann.value);
+    if (kind === 'line') {
+      const p = toPixel(frame, axis, ann.value);
       if (p === undefined) continue;
       ctx.save();
+      if (k !== 1) ctx.globalAlpha = k;
       ctx.strokeStyle = color;
       ctx.lineWidth = ann.strokeWidth ?? 1.5;
       ctx.setLineDash(ann.strokeDash ?? DEFAULT_DASH);
       ctx.beginPath();
+      // Entering rules draw across: left to right, or bottom to top.
       if (ruleHorizontal) {
         const y = crisp(p);
         ctx.moveTo(plot.x, y);
-        ctx.lineTo(x1, y);
+        ctx.lineTo(reveal < 1 ? plot.x + plot.width * reveal : x1, y);
+      } else if (reveal < 1) {
+        const x = crisp(p);
+        ctx.moveTo(x, y1);
+        ctx.lineTo(x, y1 - plot.height * reveal);
       } else {
         const x = crisp(p);
         ctx.moveTo(x, plot.y);
@@ -141,14 +208,20 @@ export function drawAnnotations(surface: Surface, model: CartesianModel): void {
     }
 
     // Band / zone: a filled span between `from` and `to`, with a faint border.
-    const a = toPixel(model, axis, ann.from);
-    const b = toPixel(model, axis, ann.to);
+    const a = toPixel(frame, axis, ann.from);
+    const b = toPixel(frame, axis, ann.to);
     if (a === undefined || b === undefined) continue;
-    const lo = Math.min(a, b);
-    const hi = Math.max(a, b);
+    let lo = Math.min(a, b);
+    let hi = Math.max(a, b);
+    if (reveal < 1) {
+      // Entering bands open out from their middle.
+      const mid = (lo + hi) / 2;
+      lo = mid + (lo - mid) * reveal;
+      hi = mid + (hi - mid) * reveal;
+    }
 
     ctx.save();
-    ctx.globalAlpha = ann.fillOpacity ?? DEFAULT_FILL_OPACITY;
+    ctx.globalAlpha = (ann.fillOpacity ?? DEFAULT_FILL_OPACITY) * k;
     ctx.fillStyle = color;
     if (ruleHorizontal) ctx.fillRect(plot.x, lo, plot.width, hi - lo);
     else ctx.fillRect(lo, plot.y, hi - lo, plot.height);
@@ -156,7 +229,7 @@ export function drawAnnotations(surface: Surface, model: CartesianModel): void {
 
     ctx.save();
     ctx.strokeStyle = color;
-    ctx.globalAlpha = 0.55;
+    ctx.globalAlpha = 0.55 * k;
     ctx.lineWidth = 1;
     ctx.setLineDash(ann.strokeDash ?? [4, 4]);
     ctx.beginPath();
@@ -219,36 +292,43 @@ function labelBox(
 
 /**
  * Append annotation labels to the HTML overlay. Call after `drawOverlay` so the
- * labels layer on top of axis text. No-op when there are no labeled annotations.
+ * labels layer on top of axis text. Returns the label elements (none when
+ * headless) so an entrance can hold them back until their marks have drawn in.
  */
-export function drawAnnotationLabels(surface: Surface, model: CartesianModel): void {
-  const list = annotationsOf(model);
-  if (list.length === 0) return;
+export function drawAnnotationLabels(surface: Surface, model: CartesianModel): HTMLElement[] {
+  const drawn = drawnAnnotations(surface, annotationsOf(model), ANNOTATION_LABELS, () => labelReveal(surface));
+  if (drawn.length === 0) return [];
 
+  const frame = morphedModel(surface, model);
   const overlay = surface.overlay;
-  const { tokens } = model;
+  const { tokens } = frame;
   const f = tokens.font;
   const font = fontString(f.size.small, f.family, f.weight.medium);
+  const reveal = labelReveal(surface);
+  const elements: HTMLElement[] = [];
 
-  for (const ann of list) {
+  for (const { ann, alpha } of drawn) {
     if (!ann.label) continue;
+    // Labels follow their marks: they fade with a morph, and arrive last on entrance.
+    const opacity = alpha * reveal;
+    if (!surface.headless && !(opacity > CHROME_VISIBLE)) continue;
 
     let box: LabelBox;
     if (kindOf(ann) === 'point') {
-      const pt = pointPixels(model, ann);
+      const pt = pointPixels(frame, ann);
       if (!pt) continue;
       const r = ann.markerRadius ?? DEFAULT_MARKER_RADIUS;
       const gap = r + 4;
       const textH = f.size.small;
       // Sit above the marker; flip below when that would clip the plot top.
       const aboveTop = pt.py - gap - textH;
-      const top = aboveTop < model.plot.y ? pt.py + gap : aboveTop;
+      const top = aboveTop < frame.plot.y ? pt.py + gap : aboveTop;
       box = { left: pt.px, top, align: 'center', transform: 'translateX(-50%)' };
     } else {
       const axis: Axis = ann.axis === 'x' ? 'x' : 'y';
-      const p = anchorPixel(model, ann, axis, kindOf(ann));
+      const p = anchorPixel(frame, ann, axis, kindOf(ann));
       if (p === undefined) continue;
-      box = labelBox(model, drawsHorizontalRule(model, axis), ann.labelPosition ?? 'end', p);
+      box = labelBox(frame, drawsHorizontalRule(frame, axis), ann.labelPosition ?? 'end', p);
     }
 
     const color = ann.color ?? tokens.color.text;
@@ -295,8 +375,11 @@ export function drawAnnotationLabels(surface: Surface, model: CartesianModel): v
     el.style.borderRadius = '3px';
     el.style.background = pill.background;
     el.style.pointerEvents = 'none';
+    if (opacity < 1) el.style.opacity = String(Math.max(0, opacity));
     overlay.appendChild(el);
+    elements.push(el);
   }
+  return elements;
 }
 
 /** Best-effort translucent background (handles #rgb/#rrggbb; falls back to the color). */

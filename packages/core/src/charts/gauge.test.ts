@@ -147,3 +147,86 @@ describe('drawGauge — smoke', () => {
     expect(surface.overlay.textContent ?? '').not.toContain('Actual');
   });
 });
+
+interface DialStroke {
+  arc: number[];
+  width: number;
+  cap: unknown;
+}
+
+/** Records each dial `arc` call with the stroke width/cap it was painted with. */
+function recordDial(spec: GaugeSpec, sweepProgress?: number) {
+  const strokes: DialStroke[] = [];
+  const dots: number[][] = [];
+  let pending: number[] | null = null;
+  const stub = createCanvasStub({
+    width: 600,
+    height: 400,
+    measure: (text) => String(text).length * 6,
+    onCall(name, args, state) {
+      if (name === 'beginPath') pending = null;
+      if (name === 'arc') pending = args as number[];
+      if (name === 'stroke' && pending) strokes.push({ arc: pending, width: Number(state.lineWidth), cap: state.lineCap });
+      if (name === 'fill' && pending) dots.push(pending);
+    },
+  });
+  drawGauge(makeSurface(stub.ctx), spec, resolveTheme('light'), { width: 600, height: 400 },
+    sweepProgress == null ? undefined : { sweepProgress });
+  return { strokes, dots, calls: stub.calls };
+}
+
+describe('drawGauge — dial geometry', () => {
+  it('strokes true circular arcs with round caps instead of faceted polylines', () => {
+    const { strokes, calls } = recordDial({ type: 'gauge', value: 72, max: 100 });
+
+    expect(strokes).toHaveLength(2);
+    expect(strokes.every((s) => s.cap === 'round')).toBe(true);
+    expect(calls.filter((c) => c.name === 'lineTo')).toHaveLength(0);
+  });
+
+  it('insets the round caps so the value arc ends exactly at the value angle', () => {
+    const { strokes } = recordDial({ type: 'gauge', value: 80, max: 100 });
+    const [track, value] = strokes;
+    const [cx, cy, r, start, end] = value.arc;
+    const capAngle = Math.asin(value.width / 2 / r);
+    // Canvas angles are the dial angle negated: π (left) → 0 (right).
+    expect(-start + capAngle).toBeCloseTo(Math.PI, 9);
+    expect(-end - capAngle).toBeCloseTo(Math.PI * 0.2, 9);
+    expect(track.arc.slice(0, 3)).toEqual([cx, cy, r]);
+    expect(-track.arc[4] - capAngle).toBeCloseTo(0, 9);
+    // The cap's outermost point is tangent to the radial line at the value angle.
+    const capCentre = { x: cx + r * Math.cos(end), y: cy + r * Math.sin(end) };
+    const radial = { x: Math.cos(-Math.PI * 0.2), y: Math.sin(-Math.PI * 0.2) };
+    const distance = Math.abs((capCentre.x - cx) * radial.y - (capCentre.y - cy) * radial.x);
+    expect(distance).toBeCloseTo(value.width / 2, 9);
+  });
+
+  it('draws a start-aligned dot rather than an inverted arc for a tiny value', () => {
+    const { strokes, dots } = recordDial({ type: 'gauge', value: 0.1, max: 100 });
+
+    expect(strokes).toHaveLength(1);
+    expect(dots).toHaveLength(1);
+    const [, , radius, from, to] = dots[0];
+    expect(radius).toBeCloseTo(strokes[0].width / 2, 9);
+    expect([from, to]).toEqual([0, Math.PI * 2]);
+  });
+
+  it('separates the comparison ring from the value ring with a clean gap', () => {
+    const { strokes } = recordDial({ type: 'gauge', value: 63, compare: 58, max: 100 });
+    const [outer, , inner] = strokes;
+    const gap = (outer.arc[2] - outer.width / 2) - (inner.arc[2] + inner.width / 2);
+    expect(gap).toBeGreaterThanOrEqual(3);
+  });
+
+  it('keeps sketch mode on the hand-drawn polyline path', () => {
+    const { calls } = recordDial({ type: 'gauge', value: 72, max: 100, sketch: true });
+
+    expect(calls.filter((c) => c.name === 'arc')).toHaveLength(0);
+    expect(calls.filter((c) => c.name === 'bezierCurveTo' || c.name === 'quadraticCurveTo').length).toBeGreaterThan(0);
+  });
+
+  it('paints the final sweep frame exactly like a static draw', () => {
+    const spec: GaugeSpec = { type: 'gauge', value: 63, compare: 58, target: 70, max: 100 };
+    expect(recordDial(spec, 1).calls).toEqual(recordDial(spec).calls);
+  });
+});

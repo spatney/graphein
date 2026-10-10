@@ -6,6 +6,9 @@ import { resolveTheme } from '../theme';
 import type { Surface } from '../render/surface';
 import type { RenderContext } from './index';
 import { renderToContext } from '../runtime/headless';
+import { EvidenceLedger } from '../render/evidence';
+import { LabelLedger } from '../render/labelLedger';
+import { composite, contrastRatio, parseColor } from '../color';
 import { drawTreemap, layoutTreemap } from './treemap';
 import { createCanvasStub, installCanvasStub, restoreCanvasStub } from '../test/canvasStub';
 
@@ -210,5 +213,144 @@ describe('drawTreemap — smoke', () => {
       }
     }
     expect(missing?.content.rows).toContainEqual(expect.objectContaining({ label: 'score', value: 'no data' }));
+  });
+});
+
+interface Box { x0: number; y0: number; x1: number; y1: number }
+
+/** Draw headlessly with real ledgers, collecting each filled path's bounding box. */
+function drawWithLedgers(spec: TreemapSpec, theme = 'light', width = 820, height = 460) {
+  const fills: Box[] = [];
+  let points: Array<[number, number]> = [];
+  const stub = createCanvasStub({
+    width,
+    height,
+    measure: (text) => String(text).length * 6,
+    onCall(name, args) {
+      const n = args as number[];
+      if (name === 'beginPath') points = [];
+      if (name === 'moveTo' || name === 'lineTo') points.push([n[0], n[1]]);
+      if (name === 'quadraticCurveTo') points.push([n[0], n[1]], [n[2], n[3]]);
+      if (name === 'fill' && points.length) {
+        fills.push({
+          x0: Math.min(...points.map((p) => p[0])), y0: Math.min(...points.map((p) => p[1])),
+          x1: Math.max(...points.map((p) => p[0])), y1: Math.max(...points.map((p) => p[1])),
+        });
+      }
+    },
+  });
+  const tokens = resolveTheme(theme);
+  const evidence = new EvidenceLedger();
+  evidence.reset({ width, height }, spec.data?.length ?? 0, tokens.color.background);
+  const labels = new LabelLedger();
+  const surface = {
+    headless: true, width, height, marks: { ctx: stub.ctx }, labels, evidence, overlay: document.createElement('div'),
+  } as unknown as Surface;
+  const model = drawTreemap(surface, spec, tokens, { width, height })!;
+  return { stub, fills, labels, evidence: evidence.snapshot(), model, tokens };
+}
+
+const cloud = treemapSpec({
+  data: [
+    { group: 'Compute', category: 'API workers', value: 148 },
+    { group: 'Compute', category: 'Batch jobs', value: 92 },
+    { group: 'Storage', category: 'Warehouse', value: 104 },
+    { group: 'Storage', category: 'Object store', value: 64 },
+    { group: 'Network', category: 'CDN', value: 58 },
+    { group: 'Observability', category: 'Logs', value: 46 },
+  ],
+});
+
+const revenue = treemapSpec({
+  data: [
+    { group: 'Core', category: 'Workflow automation', value: 420, growth: 18 },
+    { group: 'Core', category: 'Data sync', value: 310, growth: 11 },
+    { group: 'Core', category: 'Governance', value: 180, growth: 8 },
+    { group: 'AI', category: 'Assistant seats', value: 360, growth: 34 },
+    { group: 'Services', category: 'Enablement', value: 90, growth: 6 },
+  ],
+  encoding: {
+    group: { field: 'group' },
+    category: { field: 'category' },
+    value: { field: 'value' },
+    color: { field: 'growth', type: 'quantitative' },
+  },
+  scheme: 'teal',
+});
+
+describe('drawTreemap — modern tiles', () => {
+  it('paints rounded tiles separated by gutters, without grey borders', () => {
+    const { stub, fills, evidence } = drawWithLedgers(cloud);
+
+    expect(fills).toHaveLength(6);
+    expect(stub.methodCalls('strokeRect')).toBe(0);
+    expect(stub.methodCalls('stroke')).toBe(0);
+    expect(stub.methodCalls('quadraticCurveTo')).toBeGreaterThanOrEqual(6 * 4);
+    for (let i = 1; i < fills.length; i += 1) {
+      for (let j = 0; j < i; j += 1) {
+        const a = fills[i];
+        const b = fills[j];
+        const separation = Math.max(a.x0 - b.x1, b.x0 - a.x1, a.y0 - b.y1, b.y0 - a.y1);
+        expect(separation).toBeGreaterThanOrEqual(2 - 1e-6);
+      }
+    }
+    expect(evidence.colors.samples.some((paint) => paint.boundary)).toBe(false);
+    expect(evidence.marks.byKind.tile?.visible).toBe(6);
+  });
+
+  it('labels tiles directly in whichever ink contrasts with each tile', () => {
+    for (const theme of ['light', 'dark']) {
+      for (const spec of [cloud, revenue]) {
+        const { labels, fills } = drawWithLedgers(spec, theme);
+        // Only the tiles are filled: names and values carry no badges.
+        expect(fills).toHaveLength(spec.data!.length);
+        const onTiles = labels.byRole('data-label').filter((label) => label.background);
+        expect(onTiles.length).toBeGreaterThanOrEqual(spec.data!.length);
+        for (const label of onTiles) {
+          const bg = parseColor(label.background!)!;
+          const ink = parseColor(label.color!)!;
+          const ratio = contrastRatio(composite({ ...ink, a: ink.a * (label.opacity ?? 1) }, bg), bg);
+          expect(ratio).toBeGreaterThanOrEqual(4.5);
+        }
+      }
+    }
+  });
+
+  it('gives only pale quantitative tiles a tone-on-tone hairline', () => {
+    const { evidence, tokens } = drawWithLedgers(revenue);
+    const bg = parseColor(tokens.color.background)!;
+    const tiles = evidence.colors.samples;
+    expect(tiles.some((paint) => paint.boundary)).toBe(true);
+    expect(tiles.some((paint) => !paint.boundary)).toBe(true);
+    for (const paint of tiles) {
+      const fillRatio = contrastRatio(parseColor(paint.color)!, bg);
+      if (paint.boundary) {
+        expect(fillRatio).toBeLessThan(1.6);
+        expect(contrastRatio(parseColor(paint.boundary.color)!, bg)).toBeGreaterThanOrEqual(1.5);
+      } else {
+        expect(fillRatio).toBeGreaterThanOrEqual(1.6);
+      }
+    }
+  });
+
+  it('focuses the hovered tile: a cutout veil around its rounded geometry, then an outline', () => {
+    const { model } = drawWithLedgers(cloud);
+    const hover = model.hitTest(model.region.x + 40, model.region.y + 60);
+    expect(hover?.draw).toBeTypeOf('function');
+    const ictx = createCanvasStub();
+    hover!.draw!(ictx.ctx);
+    // One veil fill (with the tile's rounded rect cut out) plus the two-pass outline.
+    expect(ictx.methodCalls('fill')).toBe(1);
+    expect(ictx.methodCalls('stroke')).toBe(2);
+    expect(ictx.methodCalls('quadraticCurveTo')).toBe(12);
+  });
+
+  it('keeps just the outline when hover focus is opted out', () => {
+    const { model } = drawWithLedgers({ ...cloud, tooltip: { focus: false } });
+    const hover = model.hitTest(model.region.x + 40, model.region.y + 60);
+    const ictx = createCanvasStub();
+    hover!.draw!(ictx.ctx);
+    expect(ictx.methodCalls('fill')).toBe(0);
+    expect(ictx.methodCalls('quadraticCurveTo')).toBe(8);
   });
 });

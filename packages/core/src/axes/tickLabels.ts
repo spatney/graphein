@@ -39,6 +39,8 @@ export function thinGutterTicks<T extends { pos: number }>(ticks: T[], fontSize:
 
 interface PlacedLabel {
   text: string;
+  /** The tick value the label names (lets a morph re-project it through another scale). */
+  value: CartesianModel['xTicks'][number]['value'];
   pos: number;
   left: number;
   transform: string;
@@ -79,7 +81,7 @@ export function placeXLabels(
       br = hiEdge;
       bl = br - w;
     }
-    return { text: t.label, pos: t.pos, left, transform, bl, br };
+    return { text: t.label, value: t.value, pos: t.pos, left, transform, bl, br };
   });
   if (boxes.length <= 1) return boxes;
 
@@ -143,7 +145,7 @@ export function placeRotatedXLabels(model: CartesianModel, angle: number, font: 
       angle: geometry.angle,
     };
     if (previous && labelsOverlap(previous, record, 2)) continue;
-    placed.push({ text: tick.label, pos: tick.pos, left: tick.pos + shift, transform });
+    placed.push({ text: tick.label, value: tick.value, pos: tick.pos, left: tick.pos + shift, transform });
     previous = record;
   }
   return placed;

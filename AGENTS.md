@@ -115,6 +115,12 @@ The steps, when you want them individually:
 | Running total / bridge | `waterfall` | `stage`, `value` (signed deltas) |
 | Before / after across series | `slope` | `x`, `y`, `series` |
 | Gap between two groups | `dumbbell` | `category`, `value`, `group` |
+| Profile across several measures | `radar` | `category` (spokes), `value`, `series?` (+ `max?`) |
+| Schedule / timeline | `gantt` | `task`, `start`, `end` (+ `group?`, `progress?`) |
+| Nested part-to-whole in rings | `sunburst` | `value` (+ top-level `levels`) |
+| Price action (OHLC) | `candlestick` | `x`, `open`, `high`, `low`, `close` |
+| Sized points by coordinates | `bubbleMap` | `longitude`, `latitude` (+ `size?`, `color?`, `geo?`) |
+| Progress rings / polar area | `radialBar` | `category`, `value` (+ `max?`, `layout?`) |
 | Single number → headline scorecard | `kpi` | `value` (+ `label`, `delta`, `sparkline`, `comparisons`) |
 | Tabular detail | `table` | `columns` (+ optional totals, groups, conditional bars/icons/rules) |
 | Pivot / cross-tab | `matrix` | `rows`, `columns`, `values` (+ optional `showAs` percentages) |
@@ -212,6 +218,11 @@ spans, presets (`auto`, `kpi-first`, `sidebar`), and page chrome (`maxWidth`,
   tightens spacing without shrinking fonts.
 - `sankey` needs `source`/`target`/`value`; `choropleth` needs a top-level `geo`
   FeatureCollection plus `key`/`color` and a `featureId` naming the join property.
+- `sunburst` needs a top-level `levels` array (innermost ring first) plus `encoding.value`.
+  `bubbleMap` takes degrees in `longitude`/`latitude` — nothing is geocoded — with an
+  optional `geo` basemap and `projection` (`'albers'` suits the United States). `gantt`
+  annotations use `axis:'x'` for dates (a "Today" rule) and `axis:'y'` for task lanes;
+  `candlestick` uses `x` type `'ordinal'` for a gap-free trading-session axis.
 - Everything is JSON-serializable — no functions in a spec (selections are data too).
 - Cartesian channels plot rows as-is; `FieldDef.aggregate` is not a universal
   preparation step. **Pre-aggregate explicitly** (one row per bar), split with

@@ -1,4 +1,4 @@
-import { ordinalColorScale, parseColor, rgbaToCss } from '../color';
+import { interpolateRgb, ordinalColorScale, parseColor, rgbaToCss } from '../color';
 import { formatValue } from '../format';
 import type { Surface } from '../render/surface';
 import { arc } from '../shape';
@@ -9,8 +9,10 @@ import type { ThemeTokens } from '../theme';
 import type { RGBA, Size } from '../types';
 import { accessor, toKey, toNumber } from '../util/data';
 import { aggregateValues } from '../pivot';
-import type { InteractionModel } from '../interaction/types';
+import type { Hover, HoverPaintState, InteractionModel } from '../interaction/types';
+import { FOCUS_VEIL, hoverFocusEnabled, paintFocusVeil } from '../interaction/veil';
 import type { RenderContext } from './index';
+import { clearPieState, interpolatePieSlices, setPieState, type PieSliceState } from './pieState';
 import {
   addOverlayText,
   CHROME_PAD,
@@ -155,6 +157,22 @@ interface PieGeometry {
   total: number;
 }
 
+/**
+ * Gap and corner rounding shared by the slices and their hover wedge: a
+ * parallel-sided gap measured at the outer radius (2px from an 80px radius up,
+ * finer on tiny pies; none for a lone slice) and small rounded corners scaled
+ * to the ring thickness.
+ */
+function sliceShape(geometry: PieGeometry, sliceCount: number): { padAngle: number; padRadius: number; cornerRadius: number } {
+  const { innerRadius, outerRadius } = geometry;
+  const gap = clamp(outerRadius * 0.025, 1, 2);
+  return {
+    padAngle: sliceCount > 1 && outerRadius > 0 ? gap / outerRadius : 0,
+    padRadius: outerRadius,
+    cornerRadius: innerRadius > 0 ? Math.min(4, (outerRadius - innerRadius) * 0.12) : Math.min(3, outerRadius * 0.04),
+  };
+}
+
 /** Normalise `spec.labels` (boolean | PieLabels) into a config, or null to hide. */
 function resolvePieLabels(spec: PieSpec): ResolvedPieLabels | null {
   const l = spec.labels;
@@ -277,11 +295,11 @@ function drawPieSlices(
 ): void {
   const ctx = surface.marks.ctx;
   ctx.save();
-  ctx.lineWidth = 1.5;
-  ctx.strokeStyle = separator;
 
   const sketch = resolveSketch(spec);
   if (sketch) {
+    ctx.lineWidth = 1.5;
+    ctx.strokeStyle = separator;
     const pen = new RoughPen(ctx, sketch);
     for (const slice of frame.slices) {
       const end = Math.min(slice.endAngle, sweepEnd);
@@ -300,6 +318,9 @@ function drawPieSlices(
     return;
   }
 
+  // Real gaps (the background shows through) and softly rounded corners, rather
+  // than background-coloured separator strokes painted over the wedges.
+  const shape = sliceShape(geometry, frame.slices.length);
   for (const slice of frame.slices) {
     const end = Math.min(slice.endAngle, sweepEnd);
     if (end <= slice.startAngle) continue;
@@ -308,6 +329,7 @@ function drawPieSlices(
       outerRadius: geometry.outerRadius,
       startAngle: slice.startAngle,
       endAngle: end,
+      ...shape,
     });
     ctx.beginPath();
     wedge(ctx, geometry.cx, geometry.cy);
@@ -315,7 +337,6 @@ function drawPieSlices(
     ctx.globalAlpha = alpha;
     ctx.fillStyle = slice.color;
     ctx.fill();
-    ctx.stroke();
     surface.evidence?.mark('slice', geometry.cx - geometry.outerRadius, geometry.cy - geometry.outerRadius,
       geometry.outerRadius * 2, geometry.outerRadius * 2, slice.color, alpha, undefined, 1, undefined, alpha < 1);
     ctx.globalAlpha = 1;
@@ -402,15 +423,65 @@ function drawDonutCenter(surface: Surface, pie: PieSpec, tokens: ThemeTokens, ge
   });
 }
 
+/** How far (px) a hovered slice pulls out along its bisector. */
+const SLICE_LIFT = 7;
+
+interface PieHoverFrame {
+  slice: PieSlice;
+}
+
+const PIE_HOVERS = new WeakMap<object, PieHoverFrame>();
+
+/**
+ * Pull `slice` out of the ring by `pop` (0..1): erase its seat, then redraw it
+ * offset along its bisector with a soft shadow. At 0 nothing is drawn.
+ */
+function paintLiftedSlice(
+  ictx: CanvasRenderingContext2D,
+  slice: PieSlice,
+  geometry: PieGeometry,
+  shape: ReturnType<typeof sliceShape>,
+  veilColor: string,
+  dark: boolean,
+  pop: number,
+): void {
+  if (!(pop > 0)) return;
+  const seat = arc({ innerRadius: geometry.innerRadius, outerRadius: geometry.outerRadius, startAngle: slice.startAngle, endAngle: slice.endAngle, ...shape });
+  const mid = (slice.startAngle + slice.endAngle) / 2;
+  // Full rings (a lone slice) have no direction to pull toward.
+  const lift = slice.endAngle - slice.startAngle >= TAU - 1e-6 ? 0 : SLICE_LIFT * pop;
+  const dx = Math.sin(mid) * lift;
+  const dy = -Math.cos(mid) * lift;
+  ictx.save();
+  ictx.globalAlpha = pop;
+  ictx.fillStyle = veilColor;
+  ictx.beginPath();
+  seat(ictx, geometry.cx, geometry.cy);
+  ictx.fill();
+  ictx.shadowColor = dark ? 'rgba(0,0,0,0.5)' : 'rgba(15,23,42,0.22)';
+  ictx.shadowBlur = 14 * pop;
+  ictx.shadowOffsetY = 3 * pop;
+  ictx.fillStyle = slice.color;
+  ictx.beginPath();
+  seat(ictx, geometry.cx + dx, geometry.cy + dy);
+  ictx.fill();
+  ictx.restore();
+}
+
 function buildPieInteraction(
   pie: PieSpec,
   frame: PieFrame,
   geometry: PieGeometry,
   colorField: string,
-  separator: string,
+  tokens: ThemeTokens,
 ): InteractionModel {
   const measureLabel = pie.encoding.theta.title ?? pie.encoding.theta.field;
   const region = { x: frame.area.x, y: frame.area.y, width: frame.area.width, height: frame.area.height };
+  const shape = sliceShape(geometry, frame.slices.length);
+  const veilColor = pie.background ?? tokens.color.background;
+  const focusOn = hoverFocusEnabled(pie);
+  const reach = geometry.outerRadius + SLICE_LIFT + 16;
+  const pieBox = { x: geometry.cx - reach, y: geometry.cy - reach, width: reach * 2, height: reach * 2 };
   const sliceAt = (px: number, py: number): PieSlice | null => {
     const dx = px - geometry.cx;
     const dy = py - geometry.cy;
@@ -429,6 +500,28 @@ function buildPieInteraction(
     }
     return null;
   };
+  // Focus recedes the other slices while the hovered one lifts out; moving
+  // between slices hands the lift from one to the next. Hand-drawn pies keep the
+  // classic enlarged wedge (their rough seats can't be erased cleanly).
+  const sketched = Boolean(pie.sketch);
+  const paintHover = (ictx: CanvasRenderingContext2D, slice: PieSlice, state: HoverPaintState): void => {
+    if (sketched) {
+      const wedge = arc({ ...shape, innerRadius: geometry.innerRadius, outerRadius: geometry.outerRadius + 5, startAngle: slice.startAngle, endAngle: slice.endAngle });
+      ictx.save();
+      ictx.globalAlpha = state.focus;
+      ictx.beginPath();
+      wedge(ictx, geometry.cx, geometry.cy);
+      ictx.fillStyle = slice.color;
+      ictx.fill();
+      ictx.restore();
+      return;
+    }
+    if (focusOn) paintFocusVeil(ictx, pieBox, veilColor, FOCUS_VEIL * state.focus);
+    const prev = state.from ? PIE_HOVERS.get(state.from)?.slice : undefined;
+    const handoff = prev && prev.key !== slice.key && state.glide < 1;
+    if (handoff) paintLiftedSlice(ictx, prev, geometry, shape, veilColor, tokens.dark, state.focus * (1 - state.glide));
+    paintLiftedSlice(ictx, slice, geometry, shape, veilColor, tokens.dark, state.focus * (handoff ? state.glide : 1));
+  };
 
   return {
     region,
@@ -436,7 +529,7 @@ function buildPieInteraction(
       const slice = sliceAt(px, py);
       if (!slice) return null;
       const share = slice.value / geometry.total;
-      return {
+      const hover: Hover = {
         key: slice.key,
         anchorX: px,
         anchorY: py,
@@ -447,24 +540,11 @@ function buildPieInteraction(
             { label: 'Share', value: `${(share * 100).toFixed(1)}%`, muted: true },
           ],
         },
-        draw: (ictx) => {
-          const wedge = arc({
-            innerRadius: geometry.innerRadius,
-            outerRadius: geometry.outerRadius + 5,
-            startAngle: slice.startAngle,
-            endAngle: slice.endAngle,
-          });
-          ictx.save();
-          ictx.beginPath();
-          wedge(ictx, geometry.cx, geometry.cy);
-          ictx.fillStyle = slice.color;
-          ictx.fill();
-          ictx.lineWidth = 1.5;
-          ictx.strokeStyle = separator;
-          ictx.stroke();
-          ictx.restore();
-        },
+        paint: (ictx, state) => paintHover(ictx, slice, state),
+        draw: (ictx) => paintHover(ictx, slice, { focus: 1, glide: 1 }),
       };
+      PIE_HOVERS.set(hover, { slice });
+      return hover;
     },
     pick: (px, py) => {
       const slice = sliceAt(px, py);
@@ -497,6 +577,7 @@ export function drawPie(
   const separator = parseColor(tokens.color.background) ? tokens.color.background : tokens.color.border;
 
   if (frame.slices.length === 0 || geometry.total <= 0 || geometry.outerRadius <= 0) {
+    clearPieState(surface);
     drawEmptyPie(surface, tokens, frame.area);
     return;
   }
@@ -514,7 +595,12 @@ export function drawPie(
   surface.evidence?.data(frame.slices.reduce((n, s) => n + s.sourceRows, 0), 'aggregate');
   if (sweepT >= 1) recordPieLabels(surface, frame, geometry, labelPlan);
 
-  drawPieSlices(surface, spec, tokens, frame, geometry, sweepEnd, separator, sliceAlpha);
+  // Update morph: slices re-balance from the ones on screen toward the new
+  // shares, while labels and the total already sit at their final positions.
+  const morphT = context?.morphProgress ?? 1;
+  const drawn = context?.sliceFrom && morphT < 1 ? morphSlices(context.sliceFrom, frame.slices, morphT) : frame.slices;
+  setPieState(surface, drawn);
+  drawPieSlices(surface, spec, tokens, { ...frame, slices: drawn }, geometry, sweepEnd, separator, sliceAlpha);
 
   if (sweepT >= 1) {
     if (labelPlan) drawPieLabelPlan(surface, tokens, frame, labelPlan, sliceAlpha);
@@ -522,5 +608,20 @@ export function drawPie(
   }
 
   if (!pieTooltipEnabled(pie)) return;
-  return buildPieInteraction(pie, frame, geometry, colorField, separator);
+  return buildPieInteraction(pie, frame, geometry, colorField, tokens);
+}
+
+/** Slices mid-morph: drawable slices interpolated from what was on screen. */
+function morphSlices(from: readonly PieSliceState[], to: readonly PieSlice[], t: number): PieSlice[] {
+  const mix = (a: string, b: string, u: number): string => {
+    const ca = parseColor(a);
+    const cb = parseColor(b);
+    return ca && cb ? rgbaToCss(interpolateRgb(ca, cb)(u)) : u < 0.5 ? a : b;
+  };
+  return interpolatePieSlices(from, to, t, mix).map((slice): PieSlice => {
+    if ('rgba' in slice) return slice as PieSlice;
+    const rgba = parseColor(slice.color) ?? { r: 0, g: 0, b: 0, a: 1 };
+    // A slice that is leaving: keep its look while it closes.
+    return { ...slice, label: slice.key, rgba, category: slice.key, sourceRows: 0 };
+  });
 }

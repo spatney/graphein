@@ -21,17 +21,20 @@ const cases = {
     code: "import { parseColor } from 'graphein'; console.log(parseColor('#fff'));",
     budget: { min: 2239, gzip: 1031 },
   },
+  // Raised for six new chart types (radar, gantt, sunburst, candlestick, bubbleMap,
+  // radialBar): their validators (~+1 KB gzip here and in repairSpec/recommendChart)
+  // and their starter specs + capability metadata (~+2 KB gzip in listChartTypes).
   validateSpec: {
     code: "import { validateSpec } from 'graphein'; console.log(validateSpec({type:'bar',data:[],encoding:{x:{field:'a'},y:{field:'b'}}}).valid);",
-    budget: { min: 84864, gzip: 24933 },
+    budget: { min: 89023, gzip: 25964 },
   },
   repairSpec: {
     code: "import { repairSpec } from 'graphein'; console.log(repairSpec({type:'bart'}).spec.type);",
-    budget: { min: 108481, gzip: 32367 },
+    budget: { min: 112652, gzip: 33405 },
   },
   listChartTypesStarterSpec: {
     code: "import { listChartTypes, starterSpec } from 'graphein'; console.log(listChartTypes().length, starterSpec('bar').type);",
-    budget: { min: 26462, gzip: 7537 },
+    budget: { min: 35246, gzip: 9725 },
   },
   profileData: {
     code: "import { profileData } from 'graphein'; console.log(profileData([{a:1}]).rowCount);",
@@ -39,23 +42,33 @@ const cases = {
   },
   recommendChart: {
     code: "import { recommendChart } from 'graphein'; console.log(recommendChart([{a:'x',b:1}]).length);",
-    budget: { min: 104636, gzip: 31057 },
+    budget: { min: 108803, gzip: 32095 },
   },
+  // Raised for the motion & fidelity pass: geometry morphs on update/cross-filter,
+  // animated hover focus/glide, staggered entrances, rounded arcs and gradient
+  // sankey links (~+12 KB gzip across the render entry points), then again for
+  // keyed update morphs in every custom canvas chart (waterfall, funnel, treemap,
+  // heatmap, calendar, choropleth, sankey, slope, dumbbell, combo, histogram,
+  // bullet, box) so data changes travel instead of cross-fading (~+7 KB gzip).
+  // Raised again for six new chart types — radar, gantt, sunburst, candlestick,
+  // bubbleMap (with an Albers projection shared with choropleth) and radialBar —
+  // each a full renderer with layout, labels, hover, entrance and keyed morph
+  // (~+40 KB gzip), plus axis/gridline/annotation/trendline motion (~+6 KB gzip).
   render: {
     code: "import { render } from 'graphein'; console.log(typeof render);",
-    budget: { min: 508131, gzip: 176496 },
+    budget: { min: 689999, gzip: 243612 },
   },
   renderDashboard: {
     code: "import { renderDashboard } from 'graphein'; console.log(typeof renderDashboard);",
-    budget: { min: 535176, gzip: 185003 },
+    budget: { min: 717761, gzip: 252367 },
   },
   draft: {
     code: "import { draft } from 'graphein'; console.log(typeof draft);",
-    budget: { min: 586242, gzip: 201335 },
+    budget: { min: 768828, gzip: 268578 },
   },
   everything: {
     code: "import * as g from 'graphein'; console.log(Object.keys(g).length);",
-    budget: { min: 616710, gzip: 211508 },
+    budget: { min: 806390, gzip: 280941 },
   },
 };
 

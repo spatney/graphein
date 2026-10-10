@@ -12,6 +12,7 @@ import { ticks as numericTicks } from '../ticks';
 import { buildDumbbellModel, formatDumbbellValue, type DumbbellDot, type DumbbellGroup, type DumbbellModel, type DumbbellRow } from '../runtime/dumbbell';
 import { addOverlayText, CHROME_PAD, drawCategoricalLegend, drawTitleBlock, type LegendEntry } from './chrome';
 import { rowAlpha } from './emphasis';
+import { lerp, lerpValue, mixColor, morphInput, morphKeyed, stashMorphFrame, type MorphPlan } from './morphFrame';
 
 interface PixelDot extends DumbbellDot {
   x: number;
@@ -24,6 +25,63 @@ interface PixelRow extends DumbbellRow {
   y: number;
   pixelDots: PixelDot[];
 }
+
+/** A dot as drawn, keyed by group within its row. */
+interface DumbbellMorphDot {
+  key: string;
+  x: number;
+  color: string;
+  value: number;
+  /** Fade for a group arriving or leaving within a persisting row. */
+  alpha: number;
+}
+
+/** A row as drawn, keyed by category so an update carries it to its new slot and values. */
+interface DumbbellMorphRow {
+  key: string;
+  label: string;
+  y: number;
+  /** x-sorted. */
+  dots: DumbbellMorphDot[];
+  r: number;
+  connectorW: number;
+  /** Highlight alpha, carried so emphasis changes fade instead of snapping. */
+  emph: number;
+  /** Fade for rows arriving or leaving mid-morph. */
+  alpha: number;
+}
+
+/** One persisting row's dots at `t`: arrivals slide out of the old connector, leavers into the new one. */
+function morphDots(from: readonly DumbbellMorphDot[], to: readonly DumbbellMorphDot[], t: number): DumbbellMorphDot[] {
+  const onto = (dots: readonly DumbbellMorphDot[], x: number): number =>
+    dots.length > 0 ? clamp(x, dots[0].x, dots[dots.length - 1].x) : x;
+  const { items, exits } = morphKeyed(from, to, t, {
+    lerp: (a, b, k) => ({
+      ...b,
+      x: lerp(a.x, b.x, k),
+      color: mixColor(a.color, b.color, k),
+      value: lerpValue(a.value, b.value, k),
+      alpha: lerp(a.alpha, b.alpha, k),
+    }),
+    enter: (b, k) => ({ ...b, x: lerp(onto(from, b.x), b.x, k), alpha: k }),
+    exit: (a, k) => ({ ...a, x: lerp(a.x, onto(to, a.x), k), alpha: a.alpha * (1 - k) }),
+  });
+  return [...items, ...exits].sort((p, q) => p.x - q.x);
+}
+
+const DUMBBELL_MORPH: MorphPlan<DumbbellMorphRow> = {
+  lerp: (a, b, t) => ({
+    ...b,
+    y: lerp(a.y, b.y, t),
+    dots: morphDots(a.dots, b.dots, t),
+    r: lerp(a.r, b.r, t),
+    connectorW: lerp(a.connectorW, b.connectorW, t),
+    emph: lerp(a.emph, b.emph, t),
+    alpha: lerp(a.alpha, b.alpha, t),
+  }),
+  enter: (b, t) => ({ ...b, alpha: t }),
+  exit: (a, t) => ({ ...a, alpha: a.alpha * (1 - t) }),
+};
 
 function measureMax(labels: readonly string[], font: string): number {
   let max = 0;
@@ -191,16 +249,16 @@ interface DumbbellRowsContext {
   pen: RoughPen | null;
 }
 
-function addDumbbellRowLabels(ctx: DumbbellRowsContext, row: PixelRow, rowIndex: number, rowLabelEvery: number, labelFont: string): void {
+function addDumbbellRowLabels(ctx: DumbbellRowsContext, row: Pick<DumbbellMorphRow, 'label' | 'y'>, rowIndex: number, rowLabelEvery: number, labelFont: string): void {
   const { surface, tokens, content, leftGutter } = ctx;
   if (rowIndex % rowLabelEvery === 0) {
     const labelWidth = Math.max(0, leftGutter - tokens.spacing.sm);
-    if (labelWidth >= 12 && measureText(row.catLabel, labelFont).width <= labelWidth * 2) {
+    if (labelWidth >= 12 && measureText(row.label, labelFont).width <= labelWidth * 2) {
       addOverlayText(surface, tokens, {
         left: content.x,
         top: row.y,
         width: labelWidth,
-        text: row.catLabel,
+        text: row.label,
         color: tokens.color.text,
         size: tokens.font.size.small,
         align: 'right',
@@ -208,14 +266,14 @@ function addDumbbellRowLabels(ctx: DumbbellRowsContext, row: PixelRow, rowIndex:
         maxWidth: labelWidth,
       });
     } else {
-      surface.labels?.omit({ role: 'axis-label', reason: 'unreadable', required: true, example: row.catLabel, path: '/encoding/category' });
+      surface.labels?.omit({ role: 'axis-label', reason: 'unreadable', required: true, example: row.label, path: '/encoding/category' });
     }
   } else {
-    surface.labels?.omit({ role: 'axis-label', reason: 'collision', required: true, example: row.catLabel, path: '/encoding/category' });
+    surface.labels?.omit({ role: 'axis-label', reason: 'collision', required: true, example: row.label, path: '/encoding/category' });
   }
 }
 
-function addDumbbellValueLabels(ctx: DumbbellRowsContext, pixelDots: PixelDot[], cy: number, dotR: number): void {
+function addDumbbellValueLabels(ctx: DumbbellRowsContext, pixelDots: readonly Pick<PixelDot, 'x' | 'value'>[], cy: number, dotR: number): void {
   if (!ctx.dumbbell.labels) return;
   const labelGap = Math.round(dotR + 4);
   const valueFont = fontString(ctx.tokens.font.size.tiny, ctx.tokens.font.family, ctx.tokens.font.weight.normal);
@@ -246,15 +304,9 @@ function addDumbbellValueLabels(ctx: DumbbellRowsContext, pixelDots: PixelDot[],
   }
 }
 
-function drawDumbbellRows(ctx: DumbbellRowsContext): PixelRow[] {
+/** Lay rows out on the category bands (rows without a band or dots are skipped). */
+function layoutDumbbellRows(ctx: DumbbellRowsContext): PixelRow[] {
   const pixelRows: PixelRow[] = [];
-  const draw = ctx.surface.marks.ctx;
-  // Size dots (and their connector) to the row band so sparse, tall charts read
-  // as substantial rather than a few small dots lost in whitespace.
-  const dotR = Math.max(4, Math.min(13, ctx.yBand.bandwidth * 0.16));
-  const connectorW = Math.max(3, Math.min(9, dotR * 0.7));
-  const rowLabelEvery = Math.max(1, Math.ceil((ctx.tokens.font.size.small * 1.2 + 2) / Math.max(1, ctx.yBand.step)));
-  const labelFont = fontString(ctx.tokens.font.size.small, ctx.tokens.font.family, ctx.tokens.font.weight.normal);
   for (const row of ctx.model.rows) {
     const bandTop = ctx.yBand.map(row.catKey);
     if (bandTop === undefined) continue;
@@ -264,23 +316,80 @@ function drawDumbbellRows(ctx: DumbbellRowsContext): PixelRow[] {
       return { ...dot, x: ctx.x(dot.value), y: cy, color: group?.color ?? ctx.tokens.color.text, label: group?.label ?? dot.groupKey };
     }).sort((a, b) => a.x - b.x);
     if (pixelDots.length === 0) continue;
-
     pixelRows.push({ ...row, y: cy, pixelDots });
-    const alpha = rowAlpha(ctx.emphasis, { [ctx.categoryField]: row.catRawValue });
-    draw.globalAlpha = alpha;
-    drawConnector(draw, ctx.pen, pixelDots[0].x, pixelDots[pixelDots.length - 1].x, cy, connectorW, ctx.tokens);
-    for (const dot of pixelDots) {
-      drawDot(draw, ctx.pen, dot.x, cy, dotR, dot.color, ctx.tokens);
-      ctx.surface.evidence?.mark('point', dot.x - dotR, cy - dotR, dotR * 2, dotR * 2, dot.color, alpha, undefined, 1, undefined, alpha < 1);
-    }
-    if (pixelDots.length > 1) ctx.surface.evidence?.mark('comparison', pixelDots[0].x, cy - connectorW / 2,
-      pixelDots[pixelDots.length - 1].x - pixelDots[0].x, connectorW, undefined, alpha);
-    draw.globalAlpha = 1;
-
-    addDumbbellRowLabels(ctx, pixelRows[pixelRows.length - 1], pixelRows.length - 1, rowLabelEvery, labelFont);
-    addDumbbellValueLabels(ctx, pixelDots, cy, dotR);
   }
   return pixelRows;
+}
+
+/** One row's connector and dots, at its emphasis × fade (each dot also at its own fade). */
+function paintDumbbellRow(surface: Surface, pen: RoughPen | null, tokens: ThemeTokens, row: DumbbellMorphRow): void {
+  const draw = surface.marks.ctx;
+  const { dots, y, r, connectorW } = row;
+  const first = dots[0];
+  const last = dots[dots.length - 1];
+  if (!first || !last) return;
+  const alpha = row.emph * row.alpha;
+  draw.globalAlpha = alpha;
+  drawConnector(draw, pen, first.x, last.x, y, connectorW, tokens);
+  for (const dot of dots) {
+    if (dot.alpha !== 1) draw.globalAlpha = alpha * dot.alpha;
+    drawDot(draw, pen, dot.x, y, r, dot.color, tokens);
+    if (dot.alpha !== 1) draw.globalAlpha = alpha;
+    surface.evidence?.mark('point', dot.x - r, y - r, r * 2, r * 2, dot.color, alpha, undefined, 1, undefined, alpha < 1);
+  }
+  if (dots.length > 1) surface.evidence?.mark('comparison', first.x, y - connectorW / 2, last.x - first.x, connectorW, undefined, alpha);
+  draw.globalAlpha = 1;
+}
+
+function drawDumbbellRows(ctx: DumbbellRowsContext, context: RenderContext | undefined): PixelRow[] {
+  const pixelRows = layoutDumbbellRows(ctx);
+  // Size dots (and their connector) to the row band so sparse, tall charts read
+  // as substantial rather than a few small dots lost in whitespace.
+  const dotR = Math.max(4, Math.min(13, ctx.yBand.bandwidth * 0.16));
+  const connectorW = Math.max(3, Math.min(9, dotR * 0.7));
+  const rowLabelEvery = Math.max(1, Math.ceil((ctx.tokens.font.size.small * 1.2 + 2) / Math.max(1, ctx.yBand.step)));
+  const labelFont = fontString(ctx.tokens.font.size.small, ctx.tokens.font.family, ctx.tokens.font.weight.normal);
+  const finals = pixelRows.map((row): DumbbellMorphRow => ({
+    key: row.catKey,
+    label: row.catLabel,
+    y: row.y,
+    dots: row.pixelDots.map((dot) => ({ key: dot.groupKey, x: dot.x, color: dot.color, value: dot.value, alpha: 1 })),
+    r: dotR,
+    connectorW,
+    emph: rowAlpha(ctx.emphasis, { [ctx.categoryField]: row.catRawValue }),
+    alpha: 1,
+  }));
+  // Update morph: rows glide to their new slots and dots to their new values
+  // from the ones on screen; arriving rows/groups fade in, leaving ones fade out.
+  const morph = morphInput<DumbbellMorphRow[]>(context);
+  const moved = morph ? morphKeyed(morph.from, finals, morph.t, DUMBBELL_MORPH) : null;
+  const exits = moved?.exits ?? [];
+  const items = moved?.items ?? finals;
+  stashMorphFrame(ctx.surface, 'dumbbell', [...exits, ...items]);
+  // A row keeps its labels while at least half shown: arrivals gain theirs
+  // halfway in, leavers (unthinned rows only) hold theirs until half faded.
+  const label = (row: DumbbellMorphRow, index: number): void => {
+    if (row.alpha < 0.5) return;
+    addDumbbellRowLabels(ctx, row, index, rowLabelEvery, labelFont);
+    addDumbbellValueLabels(ctx, row.dots.filter((dot) => dot.alpha >= 0.5), row.y, row.r);
+  };
+  for (const row of exits) {
+    paintDumbbellRow(ctx.surface, ctx.pen, ctx.tokens, row);
+    if (rowLabelEvery === 1) label(row, 0);
+  }
+  items.forEach((row, index) => {
+    paintDumbbellRow(ctx.surface, ctx.pen, ctx.tokens, row);
+    label(row, index);
+  });
+  return pixelRows;
+}
+
+/** With no rows to draw, ones an update removed still fade out (and the stash empties). */
+function leaveDumbbellRows(surface: Surface, tokens: ThemeTokens, context: RenderContext | undefined): void {
+  const morph = morphInput<DumbbellMorphRow[]>(context);
+  const leaving = morph ? morphKeyed(morph.from, [], morph.t, DUMBBELL_MORPH).exits : [];
+  for (const row of leaving) paintDumbbellRow(surface, null, tokens, row);
+  stashMorphFrame(surface, 'dumbbell', leaving);
 }
 
 function nearestDumbbellDot(pixelRows: readonly PixelRow[], px: number, py: number): { row: PixelRow; dot: PixelDot; dist2: number } | null {
@@ -348,6 +457,7 @@ export function drawDumbbell(
 
   if (model.rows.length === 0 || model.groups.length === 0 || content.width <= 0 || content.height <= 0) {
     drawNoDumbbellValues(surface, tokens, content);
+    leaveDumbbellRows(surface, tokens, context);
     return;
   }
 
@@ -355,7 +465,10 @@ export function drawDumbbell(
   const widestCategory = measureMax(model.rows.map((row) => row.catLabel), labelFont);
   const valueReserve = valueReserveWidth(dumbbell, model, content, tokens);
   const { plot, leftGutter } = layoutPlot(content, widestCategory, valueReserve, tokens);
-  if (plot.width <= 8 || plot.height <= 8) return;
+  if (plot.width <= 8 || plot.height <= 8) {
+    leaveDumbbellRows(surface, tokens, context);
+    return;
+  }
 
   const xScale = linearScale({ domain: model.valueDomain, range: [plot.x, plot.x + plot.width] });
   const yBand = bandScale({ domain: model.categories, range: [plot.y, plot.y + plot.height], paddingInner: 0.45, paddingOuter: 0.25 });
@@ -366,7 +479,7 @@ export function drawDumbbell(
   const pixelRows = drawDumbbellRows({
     surface, dumbbell, model, tokens, size, content, plot, leftGutter,
     categoryField, emphasis, x: (value) => xScale.map(value), yBand, groupByKey, pen,
-  });
+  }, context);
 
   surface.evidence?.data(pixelRows.reduce((n, row) => n + row.pixelDots.length, 0));
   return buildDumbbellInteraction(plot, pixelRows, model, categoryField);

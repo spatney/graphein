@@ -22,6 +22,7 @@ import { drawScatter } from './scatter';
 import { drawBox, buildBoxInteraction } from './box';
 import { drawHeatmap } from './heatmap';
 import { drawPie } from './pie';
+import type { PieSliceState } from './pieState';
 import { drawFunnel } from './funnel';
 import { drawKpi } from './kpi';
 import { drawSankey } from './sankey';
@@ -38,9 +39,23 @@ import { drawCalendarHeatmap } from './calendarHeatmap';
 import { drawWaterfall } from './waterfall';
 import { drawSlope } from './slope';
 import { drawDumbbell } from './dumbbell';
+import { drawRadar } from './radar';
+import { drawGantt } from './gantt';
+import { drawSunburst } from './sunburst';
+import { drawCandlestick } from './candlestick';
+import { drawBubbleMap } from './bubbleMap';
+import { drawRadialBar } from './radialBar';
 
 export { drawAnnotations, drawAnnotationLabels } from './annotations';
 export { drawTrendlines, drawTrendlineLabels } from './trendline';
+export type { CartesianGeometry } from './geometry';
+export type { BarGeometry, BarMark } from './bar';
+export type { KeyedPoint, LineGeometry, LineMetrics, MarkerMode, SeriesPoints } from './line';
+export type { AreaGeometry, AreaMetrics, BandPoints, KeyedAreaPoint } from './area';
+export type { ScatterGeometry, ScatterPoint } from './scatter';
+export type { BoxGeometry, BoxMark } from './box';
+export type { PieSliceState } from './pieState';
+export type { SeriesEmphasisMode } from './emphasis';
 
 export type CartesianRenderer = (surface: Surface, model: CartesianModel) => void;
 export type CartesianInteractionBuilder = (model: CartesianModel) => InteractionModel | void;
@@ -100,6 +115,13 @@ export interface RenderContext {
    */
   sweepProgress?: number;
   /**
+   * Entrance progress (0..1) for custom charts whose marks grow in (radar
+   * polygons unfold from the center, gantt bars extend from their start, candles
+   * rise, bubbles pop). Absent or 1 means fully drawn — the static,
+   * pixel-identical state.
+   */
+  entranceProgress?: number;
+  /**
    * Value the number roll-up / arc sweep interpolates *from*. On entrance this is
    * unset (count-up starts at 0 / sweep at the gauge `min`). On a data `update()`
    * the runtime sets it to the previously-displayed value so the number/needle
@@ -120,6 +142,24 @@ export interface RenderContext {
    * entrance, where the line unfolds from a flat baseline instead.
    */
   sparklineFrom?: number[];
+  /**
+   * Update-morph progress (0..1) for custom charts that re-render each frame
+   * while their marks travel to the new data (pie slices re-balance; bars,
+   * tiles, cells, nodes and links glide from {@link morphFrom}). Unset or 1 is
+   * the static draw.
+   */
+  morphProgress?: number;
+  /**
+   * The slices on screen when a pie/donut update began, so slices can
+   * re-balance their angles from them (paired with {@link morphProgress}).
+   */
+  sliceFrom?: readonly PieSliceState[];
+  /**
+   * The keyed marks a custom chart last stashed (see `charts/morphFrame.ts`)
+   * when an update began; the renderer interpolates from them toward its new
+   * marks at {@link morphProgress}. Its shape is private to each renderer.
+   */
+  morphFrom?: unknown;
 }
 
 export type CustomRenderer = (
@@ -157,6 +197,12 @@ const chartRendererDefinitions = Object.freeze({
   box: { kind: 'cartesian', draw: drawBox, interaction: buildBoxInteraction },
   sankey: { kind: 'custom', draw: drawSankey },
   choropleth: { kind: 'custom', draw: drawChoropleth },
+  radar: { kind: 'custom', draw: drawRadar },
+  gantt: { kind: 'custom', draw: drawGantt },
+  sunburst: { kind: 'custom', draw: drawSunburst },
+  candlestick: { kind: 'custom', draw: drawCandlestick },
+  bubbleMap: { kind: 'custom', draw: drawBubbleMap },
+  radialBar: { kind: 'custom', draw: drawRadialBar },
   dropdown: { kind: 'custom', draw: drawDropdown },
   search: { kind: 'custom', draw: drawSearch },
   list: { kind: 'custom', draw: drawList },

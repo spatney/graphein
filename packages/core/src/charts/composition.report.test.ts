@@ -84,18 +84,15 @@ describe('compact composition allocation', () => {
   });
 
   it('uses interior badges to retain ordinary Sankey node identities at tile size', () => {
-    const { labels, report, strokes } = draw({ type: 'sankey', title: 'Traffic flow',
+    const { labels, report } = draw({ type: 'sankey', title: 'Traffic flow',
       data: [{ source: 'Visits', target: 'Signup', value: 100 }, { source: 'Signup', target: 'Trial', value: 60 }, { source: 'Trial', target: 'Paid', value: 25 }],
       encoding: { source: { field: 'source' }, target: { field: 'target' }, value: { field: 'value' } } });
     expect(labels.records.map((label) => label.fullText)).toEqual(expect.arrayContaining(['Visits', 'Signup', 'Trial', 'Paid']));
     expect(labels.suppressed.some((label) => label.required)).toBe(false);
-    const bounded = report.evidence?.colors.samples.filter((paint) => paint.boundary) ?? [];
-    expect(bounded).toHaveLength(3);
-    for (const paint of bounded) expect(strokes).toContainEqual({
-      color: paint.boundary!.color, opacity: paint.boundary!.opacity, width: paint.boundary!.width,
-    });
-    expect(report.diagnostics.some((d) => d.code === 'low-contrast-mark')).toBe(false);
-    expect(report.diagnostics.some((d) => d.code === 'low-contrast-fill' && d.severity === 'info')).toBe(true);
+    // Gradient links carry no outline: each link's own (contrast-lifted) fill identifies it.
+    expect(report.evidence?.colors.samples.some((paint) => paint.boundary)).toBe(false);
+    expect(report.evidence?.marks.byKind.link?.visible).toBe(3);
+    expect(report.diagnostics.some((d) => d.code === 'low-contrast-mark' || d.code === 'low-contrast-fill')).toBe(false);
   });
 
   it('prioritizes all ordinary slope names over secondary values when rows are crowded', () => {

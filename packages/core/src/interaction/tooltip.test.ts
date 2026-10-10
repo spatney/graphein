@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { beforeAll, afterAll, describe, expect, it } from 'vitest';
+import { beforeAll, afterAll, describe, expect, it, vi } from 'vitest';
 import { resolveTheme } from '../theme';
 import { Tooltip } from './tooltip';
 import { installCanvasStub, restoreCanvasStub } from '../test/canvasStub';
@@ -56,18 +56,46 @@ describe('Tooltip', () => {
   });
 
   it('hides, rethemes, and destroys its element', () => {
-    const r = root();
-    const t = new Tooltip(r, resolveTheme());
-    t.setContent({ rows: [{ label: 'A', value: '1' }] });
-    t.place(10, 10, 200, 100);
-    t.hide();
-    const card = r.querySelector('.graphein-tooltip') as HTMLElement;
-    expect(card.style.opacity).toBe('0');
-    expect(card.style.transform).toBe('translate(-9999px, -9999px)');
+    vi.useFakeTimers();
+    try {
+      const r = root();
+      const t = new Tooltip(r, resolveTheme());
+      t.setContent({ rows: [{ label: 'A', value: '1' }] });
+      t.place(10, 10, 200, 100);
+      t.hide();
+      const card = r.querySelector('.graphein-tooltip') as HTMLElement;
+      expect(card.style.opacity).toBe('0');
+      // The card fades out in place, then parks off-surface.
+      expect(card.style.transform).not.toBe('translate(-9999px, -9999px)');
+      vi.advanceTimersByTime(300);
+      expect(card.style.transform).toBe('translate(-9999px, -9999px)');
 
-    t.setTokens(resolveTheme('dark'));
-    expect(card.style.boxShadow).toContain('rgba(0,0,0');
-    t.destroy();
-    expect(r.querySelector('.graphein-tooltip')).toBeNull();
+      t.setTokens(resolveTheme('dark'));
+      expect(card.style.boxShadow).toContain('rgba(0,0,0');
+      t.destroy();
+      expect(r.querySelector('.graphein-tooltip')).toBeNull();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('cancels parking when shown again before the fade completes', () => {
+    vi.useFakeTimers();
+    try {
+      const r = root();
+      const t = new Tooltip(r, resolveTheme());
+      t.setContent({ rows: [{ label: 'A', value: '1' }] });
+      const card = r.querySelector('.graphein-tooltip') as HTMLElement;
+      Object.defineProperty(card, 'offsetWidth', { configurable: true, value: 90 });
+      Object.defineProperty(card, 'offsetHeight', { configurable: true, value: 40 });
+      t.place(40, 30, 300, 180);
+      t.hide();
+      t.place(40, 30, 300, 180);
+      vi.advanceTimersByTime(300);
+      expect(card.style.opacity).toBe('1');
+      expect(card.style.transform).toBe('translate(54px, 44px)');
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });

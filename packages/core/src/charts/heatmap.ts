@@ -17,6 +17,7 @@ import { addOverlayText, CHROME_PAD, drawTitleBlock } from './chrome';
 import { drawCellBoundary } from './boundary';
 import { drawNoData } from './noData';
 import { drawColorRampLegend, readableWithin } from './colorRamp';
+import { lerp, lerpRect, mixFill, morphInput, morphKeyed, rampAt, stashMorphFrame, type MorphPlan, type RampFill } from './morphFrame';
 
 const MIN_GRID_SIZE = 8;
 /** Above this cell count, sketch mode keeps clean cells (rough fills get too dense/slow). */
@@ -88,8 +89,29 @@ interface HeatmapCellValue {
   fill: string;
 }
 
-interface HeatmapPaintArgs {
-  surface: Surface;
+/** A cell as drawn, keyed by its x/y categories so an update can carry it to its new place and color. */
+interface HeatmapMorphCell extends RampFill {
+  key: string;
+  rect: Rect;
+  /** Highlight alpha, carried so emphasis changes fade instead of snapping. */
+  emph: number;
+  /** Fade for cells arriving or leaving mid-morph. */
+  alpha: number;
+}
+
+const HEATMAP_MORPH: MorphPlan<HeatmapMorphCell> = {
+  lerp: (a, b, t) => ({
+    key: b.key,
+    rect: lerpRect(a.rect, b.rect, t),
+    ...mixFill(a, b, t),
+    emph: lerp(a.emph, b.emph, t),
+    alpha: lerp(a.alpha, b.alpha, t),
+  }),
+  enter: (b, t) => ({ ...b, alpha: t }),
+  exit: (a, t) => ({ ...a, alpha: a.alpha * (1 - t) }),
+};
+
+interface HeatmapLayoutArgs {
   rows: readonly Datum[];
   readX: (row: Datum) => unknown;
   readY: (row: Datum) => unknown;
@@ -97,23 +119,15 @@ interface HeatmapPaintArgs {
   xScale: BandScaleModel;
   yScale: BandScaleModel;
   cscale: HeatmapColorScale;
-  grid: Rect;
-  cellRadius: number;
-  tokens: ThemeTokens;
+  colorDomain: [number, number];
+  scheme: string;
   emphasis: RenderContext['emphasis'] | null;
-  pen: RoughPen | null;
 }
 
-function paintHeatmapCells(args: HeatmapPaintArgs): Map<string, HeatmapCellValue> {
-  const { surface, rows, readX, readY, readColor, xScale, yScale, cscale, grid, cellRadius, tokens, emphasis, pen } = args;
-  const ctx = surface.marks.ctx;
+function layoutHeatmapCells(args: HeatmapLayoutArgs): { cells: HeatmapMorphCell[]; cellValue: Map<string, HeatmapCellValue> } {
+  const { rows, readX, readY, readColor, xScale, yScale, cscale, colorDomain, scheme, emphasis } = args;
+  const cells: HeatmapMorphCell[] = [];
   const cellValue = new Map<string, HeatmapCellValue>();
-  let represented = 0;
-
-  ctx.save();
-  ctx.beginPath();
-  ctx.rect(grid.x, grid.y, grid.width, grid.height);
-  ctx.clip();
 
   for (const row of rows) {
     const value = toNumber(readColor(row));
@@ -127,48 +141,55 @@ function paintHeatmapCells(args: HeatmapPaintArgs): Map<string, HeatmapCellValue
     const sy = yScale.map(yk);
     if (sx === undefined || sy === undefined) continue;
 
+    const key = `${xk}\u0000${yk}`;
     const fill = rgbaToCss(cscale.map(value));
-    cellValue.set(`${xk}\u0000${yk}`, { value, xRaw: rawX, yRaw: rawY, fill });
-    const alpha = rowAlpha(emphasis, row);
-    represented++;
+    cellValue.set(key, { value, xRaw: rawX, yRaw: rawY, fill });
+    const rect = { x: sx, y: sy, width: xScale.bandwidth, height: yScale.bandwidth };
+    const ramp = { scheme, at: rampAt(colorDomain, value) };
+    cells.push({ key, rect, fill, ramp, emph: rowAlpha(emphasis, row), alpha: 1 });
+  }
+  return { cells, cellValue };
+}
+
+/** Paint cells at their highlight × fade alpha, clipped to `clip`. */
+function paintHeatmapCells(
+  surface: Surface,
+  cells: readonly HeatmapMorphCell[],
+  clip: Rect,
+  cellRadius: number,
+  tokens: ThemeTokens,
+  pen: RoughPen | null,
+): void {
+  const ctx = surface.marks.ctx;
+  ctx.save();
+  ctx.beginPath();
+  ctx.rect(clip.x, clip.y, clip.width, clip.height);
+  ctx.clip();
+
+  for (const cell of cells) {
+    const { x, y, width, height } = cell.rect;
+    const alpha = cell.emph * cell.alpha;
     ctx.globalAlpha = alpha;
     if (pen) {
-      pen.rect(sx, sy, xScale.bandwidth, yScale.bandwidth, { fill, fillStyle: 'solid' });
+      pen.rect(x, y, width, height, { fill: cell.fill, fillStyle: 'solid' });
     } else {
-      ctx.fillStyle = fill;
-      drawRoundedCell(ctx, sx, sy, xScale.bandwidth, yScale.bandwidth, cellRadius);
+      ctx.fillStyle = cell.fill;
+      drawRoundedCell(ctx, x, y, width, height, cellRadius);
     }
-    const boundary = drawCellBoundary(
-      ctx,
-      sx,
-      sy,
-      xScale.bandwidth,
-      yScale.bandwidth,
-      cellRadius,
-      tokens,
-      alpha,
-      pen,
-    );
-    surface.evidence?.mark(
-      'cell',
-      sx,
-      sy,
-      xScale.bandwidth,
-      yScale.bandwidth,
-      fill,
-      alpha,
-      grid,
-      1,
-      undefined,
-      alpha < 1,
-      boundary,
-    );
+    const boundary = drawCellBoundary(ctx, x, y, width, height, cellRadius, tokens, alpha, pen);
+    surface.evidence?.mark('cell', x, y, width, height, cell.fill, alpha, clip, 1, undefined, alpha < 1, boundary);
     ctx.globalAlpha = 1;
   }
 
   ctx.restore();
-  surface.evidence?.data(represented);
-  return cellValue;
+}
+
+/** No grid to draw: cells on screen fade out, and a later update fades its cells in. */
+function drawLeavingCells(surface: Surface, tokens: ThemeTokens, size: Size, context?: RenderContext): void {
+  const morph = morphInput<HeatmapMorphCell[]>(context);
+  const leaving = morph ? morphKeyed(morph.from, [], morph.t, HEATMAP_MORPH).exits : [];
+  stashMorphFrame(surface, 'heatmap', leaving);
+  if (leaving.length) paintHeatmapCells(surface, leaving, { x: 0, y: 0, ...size }, Math.min(2, tokens.radius.sm), tokens, null);
 }
 
 function drawHeatmapFrame(
@@ -408,6 +429,7 @@ export function drawHeatmap(
     content.width <= 0 ||
     content.height <= 0
   ) {
+    drawLeavingCells(surface, tokens, size, context);
     drawNoData(surface, tokens, content);
     return;
   }
@@ -431,7 +453,10 @@ export function drawHeatmap(
     ),
   };
 
-  if (grid.width < MIN_GRID_SIZE || grid.height < MIN_GRID_SIZE) return;
+  if (grid.width < MIN_GRID_SIZE || grid.height < MIN_GRID_SIZE) {
+    drawLeavingCells(surface, tokens, size, context);
+    return;
+  }
 
   const xScale = bandScale({
     domain: xCats.map((cat) => cat.key),
@@ -455,21 +480,18 @@ export function drawHeatmap(
   const sketch = resolveSketch(spec);
   const pen =
     sketch && xCats.length * yCats.length <= MAX_ROUGH_CELLS ? new RoughPen(ctx, sketch) : null;
-  const cellValue = paintHeatmapCells({
-    surface,
-    rows,
-    readX,
-    readY,
-    readColor,
-    xScale,
-    yScale,
-    cscale,
-    grid,
-    cellRadius,
-    tokens,
-    emphasis,
-    pen,
+  const { cells, cellValue } = layoutHeatmapCells({
+    rows, readX, readY, readColor, xScale, yScale, cscale, colorDomain, scheme: heatmap.scheme ?? 'teal', emphasis,
   });
+  // Update morph: cells recolor (and glide when categories change) from the ones
+  // on screen, new cells fade in, removed ones fade out, and a changed highlight
+  // fades rather than snapping. Axes and the legend are the final frame's.
+  const morph = morphInput<HeatmapMorphCell[]>(context);
+  const moved = morph && morphKeyed(morph.from, cells, morph.t, HEATMAP_MORPH);
+  const frame = moved ? [...moved.exits, ...moved.items] : cells;
+  stashMorphFrame(surface, 'heatmap', frame);
+  paintHeatmapCells(surface, frame, grid, cellRadius, tokens, pen);
+  surface.evidence?.data(cells.length);
 
   drawHeatmapFrame(surface, tokens, grid, pen, sketch?.roughness ?? null);
   const labelArgs = { surface, tokens, content, grid, size, xCats, yCats, xScale, yScale, labelSize, labelFont, leftGutter };

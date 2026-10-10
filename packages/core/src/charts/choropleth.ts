@@ -3,13 +3,7 @@ import { formatValue } from '../format';
 import type { Surface } from '../render/surface';
 import { RoughPen } from '../rough';
 import { resolveSketch } from '../spec/sketch';
-import type {
-  ChartSpec,
-  ChoroplethSpec,
-  GeoFeature,
-  GeoPosition,
-  MapProjection,
-} from '../spec/types';
+import type { ChartSpec, ChoroplethSpec, GeoFeature } from '../spec/types';
 import type { ThemeTokens } from '../theme';
 import type { Datum, Rect, Size } from '../types';
 import { accessor, toKey, toNumber } from '../util/data';
@@ -20,8 +14,8 @@ import { rowAlpha } from './emphasis';
 import { dataBoundary } from './boundary';
 import { drawNoData } from './noData';
 import { drawColorRampLegend } from './colorRamp';
-
-type Ring = GeoPosition[];
+import { featureProjector, fitBounds, polygonsOf, type Ring } from './geo';
+import { lerp, mixFill, morphInput, morphKeyed, rampAt, stashMorphFrame, type MorphPlan, type RampStop } from './morphFrame';
 
 interface ProjectedFeature {
   key: string;
@@ -46,8 +40,6 @@ interface ScreenFeature {
   cy: number;
 }
 
-const clamp = (v: number, lo: number, hi: number): number => (v < lo ? lo : v > hi ? hi : v);
-
 interface ProjectedFeatures {
   projected: ProjectedFeature[];
   minX: number;
@@ -57,60 +49,6 @@ interface ProjectedFeatures {
   vMin: number;
   vMax: number;
   flipY: boolean;
-}
-
-/**
- * Pick a central meridian so geometry that straddles the ±180° antimeridian
- * (e.g. Alaska's Aleutian islands) doesn't blow the longitude span out to ~360°.
- * We find the widest empty longitude gap and center the map on its antipode.
- */
-function centralMeridian(features: GeoFeature[]): number {
-  const lons: number[] = [];
-  for (const feature of features) {
-    for (const polygon of polygonsOf(feature)) {
-      for (const ring of polygon) {
-        for (const pos of ring) {
-          if (Number.isFinite(pos[0])) lons.push(pos[0]);
-        }
-      }
-    }
-  }
-  if (lons.length === 0) return 0;
-  lons.sort((a, b) => a - b);
-  // Widest gap, including the wrap-around from the last point back to the first.
-  let gapStart = lons[lons.length - 1];
-  let gapEnd = lons[0] + 360;
-  let maxGap = gapEnd - gapStart;
-  for (let i = 1; i < lons.length; i += 1) {
-    const g = lons[i] - lons[i - 1];
-    if (g > maxGap) {
-      maxGap = g;
-      gapStart = lons[i - 1];
-      gapEnd = lons[i];
-    }
-  }
-  // Data is centered opposite the empty gap.
-  return (gapStart + gapEnd) / 2 + 180;
-}
-
-function projector(kind: MapProjection, lon0: number): (pos: GeoPosition) => [number, number] {
-  if (kind === 'identity') {
-    return ([x, y]) => [x, y];
-  }
-  const wrapLon = (lon: number): number => {
-    let d = lon - lon0;
-    while (d > 180) d -= 360;
-    while (d < -180) d += 360;
-    return lon0 + d;
-  };
-  if (kind === 'equirectangular') {
-    return ([lon, lat]) => [wrapLon(lon), lat];
-  }
-  // Web Mercator (north-up); latitude clamped to the standard cutoff.
-  return ([lon, lat]) => {
-    const phi = (clamp(lat, -85.0511, 85.0511) * Math.PI) / 180;
-    return [wrapLon(lon), (Math.log(Math.tan(Math.PI / 4 + phi / 2)) * 180) / Math.PI];
-  };
 }
 
 function featureKey(feature: GeoFeature, featureId: string | undefined): string {
@@ -131,14 +69,6 @@ function featureName(feature: GeoFeature, key: string): string {
   const props = feature.properties ?? {};
   if (typeof props.name === 'string') return props.name;
   return key;
-}
-
-function polygonsOf(feature: GeoFeature): Ring[][] {
-  const geom = feature.geometry;
-  if (!geom) return [];
-  if (geom.type === 'Polygon') return [geom.coordinates];
-  if (geom.type === 'MultiPolygon') return geom.coordinates;
-  return [];
 }
 
 function pointInRing(x: number, y: number, ring: number[][]): boolean {
@@ -181,7 +111,7 @@ function projectFeatures(
   joined: ReturnType<typeof joinedRows>,
 ): ProjectedFeatures {
   const projection = spec.projection ?? 'mercator';
-  const project = projector(projection, projection === 'identity' ? 0 : centralMeridian(features));
+  const project = featureProjector(projection, features);
   const projected: ProjectedFeature[] = [];
   let minX = Infinity;
   let maxX = -Infinity;
@@ -235,16 +165,9 @@ function screenFeatures(
   mapRect: Rect,
   colorOf: (value: number | null) => string,
 ): ScreenFeature[] {
-  const spanX = bounds.maxX - bounds.minX;
-  const spanY = bounds.maxY - bounds.minY;
-  const scale = Math.min(mapRect.width / spanX, mapRect.height / spanY);
-  const drawW = spanX * scale;
-  const drawH = spanY * scale;
-  const offsetX = mapRect.x + (mapRect.width - drawW) / 2;
-  const offsetY = mapRect.y + (mapRect.height - drawH) / 2;
-  const sx = (x: number): number => offsetX + (x - bounds.minX) * scale;
-  const sy = (y: number): number =>
-    bounds.flipY ? offsetY + (bounds.maxY - y) * scale : offsetY + (y - bounds.minY) * scale;
+  const fit = fitBounds(bounds, mapRect, bounds.flipY);
+  const sx = fit.x;
+  const sy = fit.y;
 
   return projected.map((pf) => {
     let cx = 0;
@@ -292,12 +215,39 @@ function featureBounds(feature: ScreenFeature): Rect | null {
   return left === Infinity ? null : { x: left, y: top, width: right - left, height: bottom - top };
 }
 
+/** A region as drawn, keyed by its feature so an update can recolor it from the one on screen. */
+interface ChoroplethMorphRegion {
+  key: string;
+  feature: ScreenFeature;
+  /** Where a region's value sits on the color ramp (no-data regions have none). */
+  ramp?: RampStop;
+  /** Highlight alpha, carried so emphasis changes fade instead of snapping. */
+  emph: number;
+  /** Fade for regions arriving or leaving mid-morph. */
+  alpha: number;
+}
+
+// Regions keep their final geometry (data updates don't move the map); only
+// their fills travel between the two color scales.
+const CHOROPLETH_MORPH: MorphPlan<ChoroplethMorphRegion> = {
+  lerp: (a, b, t) => {
+    const { fill, ramp } = mixFill({ fill: a.feature.color, ramp: a.ramp }, { fill: b.feature.color, ramp: b.ramp }, t);
+    return {
+      key: b.key,
+      feature: { ...b.feature, color: fill },
+      ramp,
+      emph: lerp(a.emph, b.emph, t),
+      alpha: lerp(a.alpha, b.alpha, t),
+    };
+  },
+  enter: (b, t) => ({ ...b, alpha: t }),
+  exit: (a, t) => ({ ...a, alpha: a.alpha * (1 - t) }),
+};
+
 function paintChoroplethRegions(
   surface: Surface,
-  spec: ChoroplethSpec,
   tokens: ThemeTokens,
-  screen: readonly ScreenFeature[],
-  emphasis: RenderContext['emphasis'] | null,
+  regions: readonly ChoroplethMorphRegion[],
   pen: RoughPen | null,
 ): number {
   const ctx = surface.marks.ctx;
@@ -305,8 +255,8 @@ function paintChoroplethRegions(
   ctx.save();
   ctx.lineJoin = 'round';
   ctx.setLineDash([]);
-  for (const f of screen) {
-    const alpha = rowAlpha(emphasis, f.row ?? { [spec.encoding.key.field]: f.key });
+  for (const { feature: f, emph, alpha: fade } of regions) {
+    const alpha = emph * fade;
     const boundary = dataBoundary(tokens, alpha);
     ctx.strokeStyle = boundary.color;
     ctx.lineWidth = boundary.width;
@@ -328,7 +278,8 @@ function paintChoroplethRegions(
     // Hand-drawn region outlines: the rough offset auto-scales with segment
     // length, so fine coastline detail stays crisp while broad borders wobble.
     if (pen) drawRoughOutlines(ctx, pen, f, boundary);
-    const bounds = f.value == null ? null : featureBounds(f);
+    // Tween frames have no ledger, so they skip the bounds pass.
+    const bounds = f.value == null || !surface.evidence ? null : featureBounds(f);
     if (bounds) {
       surface.evidence?.mark(
         'region',
@@ -350,6 +301,14 @@ function paintChoroplethRegions(
   }
   ctx.restore();
   return representedRows.size;
+}
+
+/** No map to draw: regions on screen fade out, and a later update fades its regions in. */
+function drawLeavingRegions(surface: Surface, tokens: ThemeTokens, context?: RenderContext): void {
+  const morph = morphInput<ChoroplethMorphRegion[]>(context);
+  const leaving = morph ? morphKeyed(morph.from, [], morph.t, CHOROPLETH_MORPH).exits : [];
+  stashMorphFrame(surface, 'choropleth', leaving);
+  if (leaving.length) paintChoroplethRegions(surface, tokens, leaving, null);
 }
 
 function drawRoughOutlines(
@@ -447,6 +406,7 @@ export function drawChoropleth(
   const content = drawTitleBlock(surface, tokens, size, choropleth.title);
   const features = choropleth.geo?.features ?? [];
   if (features.length === 0 || content.width <= 0 || content.height <= 0) {
+    drawLeavingRegions(surface, tokens, context);
     drawNoData(surface, tokens, content);
     return;
   }
@@ -455,6 +415,7 @@ export function drawChoropleth(
   const spanX = projected.maxX - projected.minX;
   const spanY = projected.maxY - projected.minY;
   if (!(spanX > 0) || !(spanY > 0)) {
+    drawLeavingRegions(surface, tokens, context);
     drawNoData(surface, tokens, content);
     return;
   }
@@ -483,7 +444,23 @@ export function drawChoropleth(
   );
   const sketch = resolveSketch(spec);
   const pen = sketch ? new RoughPen(surface.marks.ctx, sketch) : null;
-  const represented = paintChoroplethRegions(surface, choropleth, tokens, screen, emphasis, pen);
+  const keyField = choropleth.encoding.key.field;
+  const scheme = choropleth.scheme ?? 'teal';
+  const regions = screen.map((feature): ChoroplethMorphRegion => ({
+    key: feature.key,
+    feature,
+    ramp: feature.value == null ? undefined : { scheme, at: rampAt(domain, feature.value) },
+    emph: rowAlpha(emphasis, feature.row ?? { [keyField]: feature.key }),
+    alpha: 1,
+  }));
+  // Update morph: regions recolor from the ones on screen, regions entering or
+  // leaving the map fade, and a changed highlight fades rather than snapping.
+  // The legend is the final frame's.
+  const morph = morphInput<ChoroplethMorphRegion[]>(context);
+  const moved = morph && morphKeyed(morph.from, regions, morph.t, CHOROPLETH_MORPH);
+  const frame = moved ? [...moved.exits, ...moved.items] : regions;
+  stashMorphFrame(surface, 'choropleth', frame);
+  const represented = paintChoroplethRegions(surface, tokens, frame, pen);
   surface.evidence?.data(represented);
 
   if (legendHeight > 0) {

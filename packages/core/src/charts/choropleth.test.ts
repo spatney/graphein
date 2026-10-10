@@ -174,3 +174,71 @@ describe('choropleth explicit featureId joins', () => {
     expect(codes).not.toContain('label-collision');
   });
 });
+
+describe('choropleth albers projection', () => {
+  /** A lon/lat band with finely sampled edges, so curved parallels show. */
+  const band = (id: string, lat0: number, lat1: number): GeoFeatureCollection['features'][number] => {
+    const west = -125;
+    const east = -67;
+    const steps = 24;
+    const south = Array.from({ length: steps + 1 }, (_, i): [number, number] => [west + ((east - west) * i) / steps, lat0]);
+    const north = Array.from({ length: steps + 1 }, (_, i): [number, number] => [east - ((east - west) * i) / steps, lat1]);
+    return { type: 'Feature', properties: { id }, geometry: { type: 'Polygon', coordinates: [[...south, ...north, south[0]]] } };
+  };
+  const bands: ChoroplethSpec = {
+    type: 'choropleth',
+    geo: { type: 'FeatureCollection', features: [band('north', 45, 49), band('south', 25, 29)] },
+    data: [{ id: 'north', v: 1 }, { id: 'south', v: 2 }],
+    encoding: { key: { field: 'id' }, color: { field: 'v' } },
+    featureId: 'id',
+    projection: 'albers',
+  };
+
+  /** Each filled region's screen x-extent and the y of its western and middle southern-edge vertices. */
+  function regions(spec: ChoroplethSpec) {
+    const out: Array<{ x0: number; x1: number; points: number[][] }> = [];
+    let points: number[][] = [];
+    const stub = createCanvasStub({
+      width: 640,
+      height: 400,
+      measure: (text) => String(text).length * 6,
+      onCall(name, args) {
+        if (name === 'beginPath') points = [];
+        if (name === 'moveTo' || name === 'lineTo') points.push([Number(args[0]), Number(args[1])]);
+        if (name === 'fill' && points.length > 3) {
+          const xs = points.map(([x]) => x);
+          out.push({ x0: Math.min(...xs), x1: Math.max(...xs), points });
+        }
+      },
+    });
+    const surface = { marks: { ctx: stub.ctx }, overlay: document.createElement('div'), width: 640, height: 400 } as unknown as Surface;
+    drawChoropleth(surface, spec, resolveTheme('light'), { width: 640, height: 400 });
+    return out;
+  }
+
+  it('validates and draws lon/lat features on an equal-area cone that narrows northward', () => {
+    expect(validateSpec(bands).errors).toEqual([]);
+    const [north, south] = regions(bands);
+    expect(north.x1 - north.x0).toBeLessThan(south.x1 - south.x0);
+    // Parallels are arcs around the cone's apex: the middle of the southern edge
+    // sits lower on screen than its ends.
+    const edge = south.points.slice(0, 25);
+    expect(edge[12][1]).toBeGreaterThan(edge[0][1]);
+    expect(edge[12][1]).toBeGreaterThan(edge[24][1]);
+    // Equal area: the two bands' screen areas keep the ratio of their areas on the sphere.
+    const area = (pts: number[][]) => Math.abs(pts.reduce((sum, [x, y], i) => {
+      const [nx, ny] = pts[(i + 1) % pts.length];
+      return sum + x * ny - nx * y;
+    }, 0)) / 2;
+    const rad = Math.PI / 180;
+    const sphere = (lat0: number, lat1: number) => Math.sin(lat1 * rad) - Math.sin(lat0 * rad);
+    expect(area(north.points) / area(south.points)).toBeCloseTo(sphere(45, 49) / sphere(25, 29), 2);
+  });
+
+  it('differs from the cylindrical projections, which keep every band the same width', () => {
+    for (const projection of ['mercator', 'equirectangular'] as const) {
+      const [north, south] = regions({ ...bands, projection });
+      expect(north.x1 - north.x0).toBeCloseTo(south.x1 - south.x0, 6);
+    }
+  });
+});

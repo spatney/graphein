@@ -51,7 +51,17 @@ import {
   SWEEP_TYPES,
   type LegendSelectionConfig,
 } from './runtimeShared';
-import { runCartesianEntrance, runCustomRendererProgress, runFadeEntrance, runUpdateCrossfade, snapshotLayer } from './chartAnimation';
+import { runCartesianEntrance, runCartesianMorph, runCustomRendererProgress, runFadeEntrance, runUpdateCrossfade, snapshotLayer } from './chartAnimation';
+import { planGeometryMorph, type GeometryMorph } from './morph';
+import type { CartesianGeometry } from '../charts/geometry';
+import { pieStateOf, type PieSliceState } from '../charts/pieState';
+import { clearMorphFrame, morphFrameOf } from '../charts/morphFrame';
+import { captureChrome, clearChrome, setChromeEntrance, type ChromeSnapshot } from '../render/chromeMotion';
+
+/** Chart types whose update transitions morph mark geometry instead of cross-fading. */
+const MORPH_TYPES: ReadonlySet<ChartSpec['type']> = new Set<ChartSpec['type']>(['bar', 'line', 'area', 'scatter', 'box']);
+/** Above this many rows a custom chart's update cross-fades instead of re-rendering per frame. */
+const CUSTOM_MORPH_ROW_LIMIT = 5000;
 
 interface FrameState {
   tokens: ThemeTokens;
@@ -85,6 +95,22 @@ export class ChartRuntime {
   private interaction?: InteractionController;
   private entrance?: AnimationHandle;
   private updateTransition?: AnimationHandle;
+  // The cartesian model behind the frame on screen; its `geometry` is where an
+  // update morph starts from. Cleared whenever a non-cartesian frame is drawn.
+  private lastModel?: CartesianModel;
+  // The in-flight update morph and its latest eased progress, so an update that
+  // interrupts it morphs onward from what is actually on screen.
+  private morphState?: { morph: GeometryMorph; t: number };
+  // Outgoing geometry handed from update()/selection redraws to the next draw.
+  private pendingMorph?: CartesianGeometry;
+  // Outgoing pie/donut slices handed to the next draw so slices re-balance.
+  private pendingSliceMorph?: readonly PieSliceState[];
+  // Outgoing keyed marks (see charts/morphFrame) a custom renderer stashed,
+  // handed to the next draw so its marks travel instead of cross-fading.
+  private pendingCustomMorph?: unknown;
+  // The axes, annotations and trendlines on screen when an update began, so a
+  // morph moves them with the marks (see render/chromeMotion).
+  private pendingChrome?: ChromeSnapshot;
   // The nested chart instance backing the debug view's live preview (when
   // spec.debug is set). Destroyed and recreated on every draw() so it never
   // leaks observers/rAF when the overlay is cleared.
@@ -243,6 +269,8 @@ export class ChartRuntime {
     this.entrance = undefined;
     this.updateTransition?.cancel();
     this.updateTransition = undefined;
+    this.morphState = undefined;
+    setChromeEntrance(this.surface, null);
     this.preview?.destroy();
     this.preview = undefined;
   }
@@ -302,6 +330,11 @@ export class ChartRuntime {
   ): DispatchResult {
     // Debug and faceting are runtime-level compositions rather than leaf
     // renderers, so they short-circuit the normal cartesian/custom dispatch.
+    this.lastModel = undefined;
+    // Morph sources were captured before this draw; a renderer that can morph
+    // re-stashes the marks it paints now, so nothing stale outlives the frame.
+    clearMorphFrame(this.surface);
+    clearChrome(this.surface);
     const facet = !this.currentSpec.debug && isFaceted(prepared.effectiveSpec)
       ? buildFacetModels(prepared.effectiveSpec, frame.tokens, frame.size, prepared.colorDomain) : null;
     if (this.currentSpec.debug) return this.dispatchDebug(frame, prepared);
@@ -344,14 +377,58 @@ export class ChartRuntime {
       drawAnnotations(this.surface, model);
     }
     drawOverlay(this.surface, model);
-    drawAnnotationLabels(this.surface, model);
-    drawTrendlineLabels(this.surface, model);
+    const lateLabels = [...drawAnnotationLabels(this.surface, model), ...drawTrendlineLabels(this.surface, model)];
     const override = cartesianInteractionBuilders[prepared.type];
     const interactionModel = override ? (override(model) ?? null) : buildCartesianInteraction(model);
     if (frame.anim.enabled && renderer) this.entrance = runCartesianEntrance(this.surface, model, renderer,
       frame.tokens, this.currentSpec.background, frame.anim, () => this.finishEntrance(),
-      chartDefinition(prepared.type).entrance === 'grow' ? 'grow' : 'wipe');
+      chartDefinition(prepared.type).entrance === 'grow' ? 'grow' : 'wipe', lateLabels);
+    this.lastModel = model;
+    const morphFrom = this.pendingMorph;
+    this.pendingMorph = undefined;
+    if (morphFrom && !frame.anim.enabled) this.startMorph(frame, model, morphFrom);
     return { interactionModel, reportModel: model, legendSelect };
+  }
+
+  /**
+   * Start an update morph from `from` (the outgoing frame's geometry) to the
+   * frame just drawn statically. A no-op when the pair can't be morphed, which
+   * leaves update() free to fall back to its cross-fade.
+   */
+  private startMorph(frame: FrameState, model: CartesianModel, from: CartesianGeometry): void {
+    const to = model.geometry;
+    const anim = this.updateMotion(this.currentSpec);
+    if (!to || !anim.enabled) return;
+    const morph = planGeometryMorph(from, to);
+    if (!morph) return;
+    const timing = morph.durationScale ? { ...anim, duration: anim.duration * morph.durationScale } : anim;
+    this.updateTransition = runCartesianMorph(this.surface, model, morph, frame.tokens, this.currentSpec.background, timing,
+      (t) => { this.morphState = { morph, t }; },
+      () => { this.morphState = undefined; this.updateTransition = undefined; this.interaction?.refresh(); },
+      this.pendingChrome);
+  }
+
+  /** Update-transition timing for `spec` under the current motion environment. */
+  private updateMotion(spec: ChartSpec): ResolvedEntrance {
+    return resolveUpdate(spec.animation, {
+      reducedMotion: prefersReducedMotion(),
+      disabled: this.options.synchronous === true || globalThis.__GRAPHEIN_DISABLE_ANIM === true,
+    });
+  }
+
+  /**
+   * The geometry an update from `prev` to `next` should morph from — what is on
+   * screen right now, including a partially-played morph — or undefined when the
+   * transition shouldn't morph (different or non-cartesian types, sketch/facet/
+   * debug compositions, or motion disabled).
+   */
+  private morphSource(prev: ChartSpec, next: ChartSpec): CartesianGeometry | undefined {
+    if (prev.type !== next.type || !MORPH_TYPES.has(next.type)) return undefined;
+    if (prev.debug || next.debug || isFaceted(prev) || isFaceted(next)) return undefined;
+    if (resolveSketch(prev) || resolveSketch(next)) return undefined;
+    if (!this.updateMotion(next).enabled) return undefined;
+    if (this.morphState) return this.morphState.morph.at(this.morphState.t);
+    return this.lastModel?.geometry;
   }
 
   private dispatchCustom(
@@ -365,9 +442,81 @@ export class ChartRuntime {
     if (!renderer) return this.dispatchPlaceholder(frame, prepared.type);
     const ctx = this.customContext(frame, prepared);
     const interactionModel = renderer(this.surface, prepared.effectiveSpec, frame.tokens, frame.size, ctx) ?? null;
+    const sliceFrom = this.pendingSliceMorph;
+    this.pendingSliceMorph = undefined;
+    const morphFrom = this.pendingCustomMorph;
+    this.pendingCustomMorph = undefined;
     if (frame.anim.enabled) this.startCustomEntrance(frame, prepared, renderer, ctx);
-    else this.startValueTween(frame, prepared, renderer, ctx, valueFrom, compareFrom, sparklineFrom);
+    else if (sliceFrom && prepared.type === 'pie') this.startSliceMorph(frame, prepared, renderer, ctx, sliceFrom);
+    else if (morphFrom !== undefined && morphFrameOf(this.surface, prepared.type) !== undefined) {
+      this.startCustomMorph(frame, prepared, renderer, ctx, morphFrom);
+    } else this.startValueTween(frame, prepared, renderer, ctx, valueFrom, compareFrom, sparklineFrom);
     return { interactionModel };
+  }
+
+  /**
+   * Custom-chart update morph: the renderer re-runs each frame with the marks
+   * that were on screen (`morphFrom`) and a morph progress, so bars, tiles,
+   * cells, nodes and links travel to the new data. The static draw above is
+   * the final frame; tween frames are transient, so reports stay on it.
+   */
+  private startCustomMorph(
+    frame: FrameState,
+    prepared: PreparedFrame,
+    renderer: NonNullable<typeof customRenderers[ChartSpec['type']]>,
+    ctx: RenderContext,
+    morphFrom: unknown,
+  ): void {
+    const tween = this.updateMotion(this.currentSpec);
+    if (!tween.enabled) return;
+    this.entrance = runCustomRendererProgress(this.surface, renderer, prepared.effectiveSpec, frame.tokens, frame.size, {
+      anim: tween, onDone: () => this.finishEntrance(), dataLength: prepared.filtered.length,
+      background: this.currentSpec.background, context: ctx, progressKey: 'morphProgress',
+      extraContext: { morphFrom }, transient: true, paintInitial: true, chrome: this.pendingChrome,
+    });
+  }
+
+  /**
+   * The marks a custom chart's update from `prev` to `next` should travel from
+   * (including a partially-played morph), or undefined when it can't morph:
+   * a type change, pie (which re-balances slices instead), sketch/debug, or
+   * motion disabled. Renderers opt in by stashing their marks.
+   */
+  private customMorphSource(prev: ChartSpec, next: ChartSpec): unknown {
+    if (prev.type !== next.type || next.type === 'pie' || CARTESIAN_TYPES.has(next.type)) return undefined;
+    if (prev.debug || next.debug || resolveSketch(prev) || resolveSketch(next)) return undefined;
+    // Morph frames re-run the whole renderer over both datasets' marks; large ones cross-fade.
+    if ((prev.data?.length ?? 0) > CUSTOM_MORPH_ROW_LIMIT || (next.data?.length ?? 0) > CUSTOM_MORPH_ROW_LIMIT) return undefined;
+    if (!this.updateMotion(next).enabled) return undefined;
+    return morphFrameOf(this.surface, next.type);
+  }
+
+  /**
+   * Re-balance pie/donut slices from the ones on screen: the renderer re-runs
+   * each frame with a morph progress (the static draw above is the final frame).
+   */
+  private startSliceMorph(
+    frame: FrameState,
+    prepared: PreparedFrame,
+    renderer: NonNullable<typeof customRenderers[ChartSpec['type']]>,
+    ctx: RenderContext,
+    sliceFrom: readonly PieSliceState[],
+  ): void {
+    const tween = this.updateMotion(this.currentSpec);
+    if (!tween.enabled) return;
+    this.entrance = runCustomRendererProgress(this.surface, renderer, prepared.effectiveSpec, frame.tokens, frame.size, {
+      anim: tween, onDone: () => this.finishEntrance(), dataLength: prepared.filtered.length,
+      background: this.currentSpec.background, context: ctx, progressKey: 'morphProgress',
+      extraContext: { sliceFrom }, transient: true, paintInitial: true,
+    });
+  }
+
+  /** The pie/donut slices an update from `prev` to `next` should re-balance from. */
+  private sliceMorphSource(prev: ChartSpec, next: ChartSpec): readonly PieSliceState[] | undefined {
+    if (prev.type !== 'pie' || next.type !== 'pie' || prev.debug || next.debug) return undefined;
+    if (resolveSketch(prev) || resolveSketch(next) || !this.updateMotion(next).enabled) return undefined;
+    const slices = pieStateOf(this.surface);
+    return slices?.length ? slices : undefined;
   }
 
   private dispatchPlaceholder(frame: FrameState, type: ChartSpec['type']): DispatchResult {
@@ -390,17 +539,19 @@ export class ChartRuntime {
   }
 
   private startCustomEntrance(frame: FrameState, prepared: PreparedFrame, renderer: NonNullable<typeof customRenderers[ChartSpec['type']]>, ctx: RenderContext): void {
-    if (!COUNT_UP_TYPES.has(prepared.type) && !SWEEP_TYPES.has(prepared.type)) {
+    // Re-run the renderer each frame with an interpolation progress mixed into
+    // its context (number roll-up / arc sweep / marks growing in). The final
+    // frame is pixel-identical to the static draw above.
+    const key = COUNT_UP_TYPES.has(prepared.type) ? 'valueProgress'
+      : SWEEP_TYPES.has(prepared.type) ? 'sweepProgress'
+        : chartDefinition(prepared.type).entrance === 'grow' ? 'entranceProgress' : null;
+    if (!key) {
       this.entrance = runFadeEntrance(this.surface, frame.anim, () => this.finishEntrance());
       return;
     }
-    // Re-run the renderer each frame with an interpolation progress mixed into
-    // its context (number roll-up / arc sweep). The final frame is pixel-identical
-    // to the static draw above.
-    const key = COUNT_UP_TYPES.has(prepared.type) ? 'valueProgress' : 'sweepProgress';
     this.entrance = runCustomRendererProgress(this.surface, renderer, prepared.effectiveSpec, frame.tokens, frame.size, {
       anim: frame.anim, onDone: () => this.finishEntrance(), dataLength: prepared.filtered.length,
-      background: this.currentSpec.background, context: ctx, progressKey: key,
+      background: this.currentSpec.background, context: ctx, progressKey: key, entranceChrome: true,
     });
   }
 
@@ -420,10 +571,7 @@ export class ChartRuntime {
     // count-up/sweep loop. The synchronous draw already painted the final value
     // (so SSR/no-rAF/test reads stay final); the first rAF frame rolls back to
     // ~the old value and animates forward.
-    const tween = resolveUpdate(this.currentSpec.animation, {
-      reducedMotion: prefersReducedMotion(),
-      disabled: this.options.synchronous === true || globalThis.__GRAPHEIN_DISABLE_ANIM === true,
-    });
+    const tween = this.updateMotion(this.currentSpec);
     if (!tween.enabled) return;
     const key = COUNT_UP_TYPES.has(prepared.type) ? 'valueProgress' : 'sweepProgress';
     this.entrance = runCustomRendererProgress(this.surface, renderer, prepared.effectiveSpec, frame.tokens, frame.size, {
@@ -478,6 +626,7 @@ export class ChartRuntime {
     // was deferred so it wouldn't interrupt the animation.
     if (this.refreshReport) this.lastReport = this.refreshReport();
     signalReady(this.surface);
+    this.interaction?.refresh();
     if (this.pendingFontRefresh && !this.destroyed) {
       this.pendingFontRefresh = false;
       this.draw(false);
@@ -558,11 +707,19 @@ export class ChartRuntime {
     this.selectionRedrawQueued = false;
     this.invalidateTransforms();
     this.seedParams(next);
-    // Decide whether to cross-fade the marks layer: both the outgoing and
-    // incoming chart must be canvas-mark kinds, motion must be enabled, and
-    // the surface size must be unchanged (a dimension change is a resize, not
-    // a data morph — those snap to avoid a stretched bitmap).
+    // Marks morph from what is on screen: cartesian bars grow and slide, lines
+    // reshape and points glide; pie slices re-balance; custom charts that stash
+    // keyed marks (funnel stages, waterfall bars, treemap tiles, heatmap cells,
+    // sankey nodes and links, …) travel to their new geometry and colors.
+    // Anything that can't morph falls back to a cross-fade of the marks layer:
+    // both the outgoing and incoming chart must be canvas-mark kinds, motion
+    // must be enabled, and the surface size must be unchanged (a dimension
+    // change is a resize, not a data morph — those snap to avoid a stretched
+    // bitmap).
     const prevType = this.currentSpec.type;
+    const morphFrom = this.morphSource(this.currentSpec, next);
+    const sliceFrom = this.sliceMorphSource(this.currentSpec, next);
+    const customFrom = this.customMorphSource(this.currentSpec, next);
     const before = this.updateSnapshot(prevType, next);
     const prevW = this.surface.width;
     const prevH = this.surface.height;
@@ -578,29 +735,33 @@ export class ChartRuntime {
     // value itself is unavailable (shows "—"), so drive that off the previous
     // series independently of the value roll-up.
     const wantSparkline = prevType === next.type && next.type === 'kpi' && !!prev.sparkline?.length;
-    this.draw(false, wantValue ? (prev.value ?? undefined) : undefined,
-      wantValue ? (prev.compare ?? undefined) : undefined,
-      wantValue || wantSparkline ? (prev.sparkline ?? undefined) : undefined);
-    this.startUpdateCrossfade(before, prevW, prevH, next);
+    this.pendingMorph = morphFrom;
+    this.pendingSliceMorph = sliceFrom;
+    this.pendingCustomMorph = customFrom;
+    this.pendingChrome = captureChrome(this.surface);
+    try {
+      this.draw(false, wantValue ? (prev.value ?? undefined) : undefined,
+        wantValue ? (prev.compare ?? undefined) : undefined,
+        wantValue || wantSparkline ? (prev.sparkline ?? undefined) : undefined);
+    } finally {
+      this.pendingMorph = undefined;
+      this.pendingSliceMorph = undefined;
+      this.pendingCustomMorph = undefined;
+      this.pendingChrome = undefined;
+    }
+    // A morph, slice re-balance or custom-mark morph replaces the cross-fade.
+    if (!this.morphState && !this.entrance) this.startUpdateCrossfade(before, prevW, prevH, next);
   }
 
   private updateSnapshot(prevType: ChartSpec['type'], next: ChartSpec): HTMLCanvasElement | undefined {
-    const anim = resolveUpdate(next.animation, {
-      reducedMotion: prefersReducedMotion(),
-      disabled: this.options.synchronous === true || globalThis.__GRAPHEIN_DISABLE_ANIM === true,
-    });
-    const wantFade = anim.enabled && CANVAS_MARK_TYPES.has(prevType) && CANVAS_MARK_TYPES.has(next.type);
+    const wantFade = this.updateMotion(next).enabled && CANVAS_MARK_TYPES.has(prevType) && CANVAS_MARK_TYPES.has(next.type);
     return wantFade ? snapshotLayer(this.surface.marks) : undefined;
   }
 
   private startUpdateCrossfade(before: HTMLCanvasElement | undefined, prevW: number, prevH: number, next: ChartSpec): void {
     if (!before || this.surface.width !== prevW || this.surface.height !== prevH ||
         this.surface.marks.canvas.width !== before.width || this.surface.marks.canvas.height !== before.height) return;
-    const anim = resolveUpdate(next.animation, {
-      reducedMotion: prefersReducedMotion(),
-      disabled: this.options.synchronous === true || globalThis.__GRAPHEIN_DISABLE_ANIM === true,
-    });
-    this.updateTransition = runUpdateCrossfade(this.surface, before, anim);
+    this.updateTransition = runUpdateCrossfade(this.surface, before, this.updateMotion(next));
   }
 
   resize(): void {
@@ -665,7 +826,20 @@ export class ChartRuntime {
     if (!this.pendingSelectionRedraw || this.destroyed) return;
     this.pendingSelectionRedraw = false;
     this.selectionRedrawQueued = false;
-    this.draw(false);
+    // Cross-filters, highlights and legend toggles morph from what's on screen,
+    // so dashboards re-flow fluidly instead of snapping.
+    this.pendingMorph = this.morphSource(this.currentSpec, this.currentSpec);
+    this.pendingSliceMorph = this.sliceMorphSource(this.currentSpec, this.currentSpec);
+    this.pendingCustomMorph = this.customMorphSource(this.currentSpec, this.currentSpec);
+    this.pendingChrome = captureChrome(this.surface);
+    try {
+      this.draw(false);
+    } finally {
+      this.pendingMorph = undefined;
+      this.pendingSliceMorph = undefined;
+      this.pendingCustomMorph = undefined;
+      this.pendingChrome = undefined;
+    }
   }
 
   private applyExternalEdit(config: Record<string, unknown>): void {

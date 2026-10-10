@@ -1,19 +1,49 @@
-import type { ChartSpec } from '../spec/types';
+import type { ChartSpec, CurveType } from '../spec/types';
 import type { Size } from '../types';
-import { drawAxesUnderlay } from '../axes';
-import { drawAnnotations, drawTrendlines, type CartesianRenderer, type CustomRenderer, type RenderContext } from '../charts';
+import { drawAxesUnderlay, drawOverlay } from '../axes';
+import {
+  drawAnnotationLabels,
+  drawAnnotations,
+  drawTrendlineLabels,
+  drawTrendlines,
+  type CartesianRenderer,
+  type CustomRenderer,
+  type RenderContext,
+} from '../charts';
+import { paintGeometry, transientSurface } from '../charts/geometry';
 import type { CanvasLayer } from '../render/canvasLayer';
+import { CHROME_IN_FLIGHT, fadeChrome, revealAt, setChromeEntrance, setChromeMorph, type ChromeSnapshot } from '../render/chromeMotion';
+import { ANNOTATION_LABELS } from '../charts/annotations';
+import { TREND_LABELS } from '../charts/trendline';
+import { PathSampler } from '../render/pathSample';
 import type { Surface } from '../render/surface';
+import { line } from '../shape';
 import type { ThemeTokens } from '../theme';
-import { animate, type AnimationHandle, type ResolvedEntrance } from '../animation';
-import type { CartesianModel } from './cartesian';
+import { withAlpha } from '../color';
+import { animate, linear, type AnimationHandle, type ResolvedEntrance } from '../animation';
+import { resolveCurve, type CartesianModel } from './cartesian';
+import type { GeometryMorph } from './morph';
 import { paintBackground } from './runtimeShared';
 
+/** Label stashes an entrance fades in place (their DOM is drawn once, then faded). */
+const LATE_LABEL_STASHES = [ANNOTATION_LABELS, TREND_LABELS];
+
+/** Fraction of a staggered entrance spread across marks as a wave. */
+const ENTRANCE_STAGGER = 0.4;
+/** Staggered entrances run a little longer so each mark keeps a full ease. */
+const STAGGER_STRETCH = 1.35;
+
 /**
- * Cartesian entrance. Two modes: a left-to-right `wipe` with a brief fade
- * (line/area/scatter/box), or `grow` where the renderer re-runs each frame with
- * an `entranceProgress` so bars rise out of the value baseline. Gridlines + axis
- * baselines stay fully drawn throughout; the final frame is pixel-identical to a
+ * Cartesian entrance. Two modes:
+ * - `wipe`: a left-to-right reveal. Lines and areas draw on at full strength
+ *   with a glowing head riding each series' leading edge; other charts (box)
+ *   reveal with a brief fade.
+ * - `grow`: the renderer re-runs each frame with an `entranceProgress`, so bars
+ *   rise out of the value baseline and scatter points pop in — staggered as a
+ *   left-to-right wave, each mark easing on its own schedule.
+ * Gridlines + axis baselines stay fully drawn throughout. Reference lines,
+ * bands and trendlines draw in once the marks have mostly arrived, and their
+ * labels (`lateLabels`) fade in last. The final frame is pixel-identical to a
  * static draw.
  */
 export function runCartesianEntrance(
@@ -25,11 +55,23 @@ export function runCartesianEntrance(
   anim: ResolvedEntrance,
   onDone: () => void,
   mode: 'wipe' | 'grow' = 'wipe',
+  lateLabels: readonly HTMLElement[] = [],
 ): AnimationHandle {
   const ctx = surface.marks.ctx;
   const { plot } = model;
   const bg = background ?? tokens.color.background;
-  const paintFrame = (t: number): void => {
+  const drawOn = model.spec.type === 'line' || model.spec.type === 'area';
+  const staggered = mode === 'grow' && staggerable(model);
+  // Chrome timing only moves forward and finishes with the entrance, so an
+  // overshooting easing (backOut, elasticOut) can't flicker reference lines or labels.
+  let shown = 0;
+  const paintFrame = (t: number, done = false): void => {
+    shown = done ? 1 : Math.min(CHROME_IN_FLIGHT, Math.max(shown, t));
+    setChromeEntrance(surface, done ? null : shown);
+    const labelReveal = done ? 1 : revealAt(shown, 0.78, 1);
+    for (const el of lateLabels) el.style.opacity = done ? '' : String(labelReveal);
+    // The late labels fade in place; an update that interrupts captures them as shown.
+    for (const name of LATE_LABEL_STASHES) fadeChrome(surface, name, labelReveal);
     surface.marks.clear();
     surface.evidence.reset({ width: surface.width, height: surface.height }, model.spec.data?.length ?? 0, bg);
     ctx.save();
@@ -37,31 +79,106 @@ export function runCartesianEntrance(
     ctx.fillRect(0, 0, surface.width, surface.height);
     ctx.restore();
     drawAxesUnderlay(surface, model);
-    if (mode === 'grow') return paintGrowFrame(surface, model, renderer, t);
+    if (mode === 'grow') return paintGrowFrame(surface, model, renderer, t, staggered ? anim.easing : undefined);
     if (t <= 0) return;
     ctx.save();
-    ctx.globalAlpha = Math.min(1, 0.2 + 0.8 * t);
+    ctx.globalAlpha = drawOn ? 1 : Math.min(1, 0.2 + 0.8 * t);
     ctx.beginPath();
     ctx.rect(plot.x, plot.y, plot.width * t, plot.height + 1);
     ctx.clip();
     renderer(surface, model);
     ctx.restore();
+    if (drawOn) paintDrawOnHeads(ctx, model, bg, t);
     drawTrendlines(surface, model);
     drawAnnotations(surface, model);
   };
   paintFrame(0);
-  return animate({ duration: anim.duration, easing: anim.easing, onUpdate: paintFrame,
-    onComplete: () => { paintFrame(1); onDone(); } });
+  // A staggered grow runs on a linear clock; each mark applies the easing itself.
+  return animate({
+    duration: staggered ? anim.duration * STAGGER_STRETCH : anim.duration,
+    easing: staggered ? linear : anim.easing,
+    onUpdate: (t, raw) => paintFrame(t, raw >= 1),
+    onComplete: () => { paintFrame(1, true); onDone(); },
+  });
 }
 
-function paintGrowFrame(surface: Surface, model: CartesianModel, renderer: CartesianRenderer, t: number): void {
+/** Staggering needs a few marks to read as a wave (and never applies to sketches). */
+function staggerable(model: CartesianModel): boolean {
+  if (model.sketch) return false;
+  if (model.spec.type === 'scatter') return true;
+  return (model.x.categories?.length ?? 0) >= 3;
+}
+
+function paintGrowFrame(
+  surface: Surface,
+  model: CartesianModel,
+  renderer: CartesianRenderer,
+  t: number,
+  staggerEase?: (t: number) => number,
+): void {
   // Marks grow from the baseline; leave the shared model clean afterwards so
   // interaction/report code always sees the fully-drawn state.
   model.entranceProgress = t;
-  renderer(surface, model);
-  model.entranceProgress = undefined;
+  if (staggerEase) {
+    model.entranceStagger = ENTRANCE_STAGGER;
+    model.entranceEase = staggerEase;
+  }
+  try {
+    renderer(surface, model);
+  } finally {
+    model.entranceProgress = undefined;
+    model.entranceStagger = undefined;
+    model.entranceEase = undefined;
+  }
   drawTrendlines(surface, model);
   drawAnnotations(surface, model);
+}
+
+/**
+ * Glowing heads that ride each line/area series' leading edge during the
+ * draw-on reveal. They sit exactly on the stroke (sampled from the same curve
+ * the renderer drew) and fade out before the final frame, which stays the
+ * static draw.
+ */
+function paintDrawOnHeads(ctx: CanvasRenderingContext2D, model: CartesianModel, background: string, t: number): void {
+  const geometry = model.geometry;
+  if (!geometry || (geometry.kind !== 'line' && geometry.kind !== 'area') || model.sketch) return;
+  const fade = t < 0.72 ? 1 : Math.max(0, (1 - t) / 0.28);
+  if (!(fade > 0)) return;
+  const x = model.plot.x + model.plot.width * t;
+  const path = line({ curve: resolveCurve((model.spec as { curve?: CurveType }).curve) });
+  const strokeWidth = geometry.metrics.strokeWidth;
+  const tracks =
+    geometry.kind === 'line'
+      ? geometry.series.map((s) => ({ color: s.series.color, alpha: s.alpha, points: s.points }))
+      : geometry.bands.map((b) => ({ color: b.series.color, alpha: b.alpha, points: b.points.map((p) => ({ x: p.x, y: p.y1 })) }));
+  ctx.save();
+  for (const track of tracks) {
+    const sampler = new PathSampler();
+    path(track.points, sampler);
+    const y = sampler.yAt(x);
+    if (y === undefined || !Number.isFinite(y)) continue;
+    const alpha = fade * track.alpha;
+    const glow = strokeWidth * 5;
+    const halo = ctx.createRadialGradient(x, y, 0, x, y, glow);
+    halo.addColorStop(0, withAlpha(track.color, 0.45 * alpha));
+    halo.addColorStop(1, withAlpha(track.color, 0));
+    ctx.fillStyle = halo;
+    ctx.beginPath();
+    ctx.arc(x, y, glow, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.globalAlpha = alpha;
+    ctx.beginPath();
+    ctx.arc(x, y, strokeWidth * 1.6, 0, Math.PI * 2);
+    ctx.fillStyle = background;
+    ctx.fill();
+    ctx.beginPath();
+    ctx.arc(x, y, strokeWidth * 1.05, 0, Math.PI * 2);
+    ctx.fillStyle = track.color;
+    ctx.fill();
+    ctx.globalAlpha = 1;
+  }
+  ctx.restore();
 }
 
 /**
@@ -76,15 +193,6 @@ function paintGrowFrame(surface: Surface, model: CartesianModel, renderer: Carte
  * flash). This keeps the synchronous DOM — and thus SSR / no-rAF / test reads —
  * showing the final value rather than 0.
  */
-function runCustomProgress(
-  anim: ResolvedEntrance,
-  onDone: () => void,
-  paint: (t: number) => void,
-): AnimationHandle {
-  return animate({ duration: anim.duration, easing: anim.easing, onUpdate: paint,
-    onComplete: () => { paint(1); onDone(); } });
-}
-
 export function runCustomRendererProgress(
   surface: Surface,
   renderer: CustomRenderer,
@@ -97,18 +205,45 @@ export function runCustomRendererProgress(
     dataLength: number;
     background?: string;
     context: RenderContext;
-    progressKey: 'valueProgress' | 'sweepProgress';
+    progressKey: 'valueProgress' | 'sweepProgress' | 'morphProgress' | 'entranceProgress';
     extraContext?: Partial<RenderContext>;
+    /**
+     * Paint frames on a transient view so they never reach the evidence ledger
+     * (update transitions, whose static final frame was already drawn and reported).
+     */
+    transient?: boolean;
+    /**
+     * Paint the t = 0 frame synchronously, replacing the static final frame
+     * before the browser can present it (update morphs start from what was on
+     * screen, so showing the destination for a frame would flash).
+     */
+    paintInitial?: boolean;
+    /** The chrome on screen when an update morph began, so axes and annotations glide too. */
+    chrome?: ChromeSnapshot;
+    /** An entrance: reference lines, trendlines and their labels draw in after the marks. */
+    entranceChrome?: boolean;
   },
 ): AnimationHandle {
-  return runCustomProgress(options.anim, options.onDone, (t) => {
+  const target = options.transient ? transientSurface(surface) : surface;
+  let shown = 0;
+  const paint = (t: number, done = false): void => {
+    // Chrome stays mid-morph / mid-entrance until the animation completes, even
+    // when an overshooting easing passes 1 on the way.
+    if (options.chrome) setChromeMorph(target, options.chrome, done ? 1 : Math.min(CHROME_IN_FLIGHT, t));
+    if (options.entranceChrome) {
+      shown = done ? 1 : Math.min(CHROME_IN_FLIGHT, Math.max(shown, t));
+      setChromeEntrance(surface, done ? null : shown);
+    }
     surface.overlay.replaceChildren();
     surface.marks.clear();
-    surface.labels.clear();
-    surface.evidence.reset(size, options.dataLength, options.background ?? tokens.color.background);
+    target.labels.clear();
+    if (!options.transient) surface.evidence.reset(size, options.dataLength, options.background ?? tokens.color.background);
     paintBackground(surface, tokens, options.background);
-    renderer(surface, spec, tokens, size, { ...options.context, ...options.extraContext, [options.progressKey]: t });
-  });
+    renderer(target, spec, tokens, size, { ...options.context, ...options.extraContext, [options.progressKey]: t });
+  };
+  if (options.paintInitial) paint(0);
+  return animate({ duration: options.anim.duration, easing: options.anim.easing, onUpdate: (t, raw) => paint(t, raw >= 1),
+    onComplete: () => { paint(1, true); options.onDone(); } });
 }
 
 /**
@@ -126,6 +261,58 @@ export function runFadeEntrance(surface: Surface, anim: ResolvedEntrance, onDone
   apply(0);
   return animate({ duration: anim.duration, easing: anim.easing, onUpdate: apply,
     onComplete: () => { surface.root.style.opacity = ''; surface.root.style.transform = ''; onDone(); } });
+}
+
+/**
+ * Update morph: repaint the marks layer each frame with geometry interpolated
+ * from the outgoing frame to the incoming one. With the outgoing frame's
+ * `chrome`, the axes, gridlines, tick labels, annotations and trendlines glide
+ * from where they were too (the overlay text is rebuilt each frame); without it
+ * they sit at the incoming frame's positions. The incoming frame has already
+ * been drawn statically (so reports, SSR and test reads see the final state),
+ * and the transient surface keeps tween frames out of the render-evidence
+ * ledger. The last frame repaints the incoming frame itself, so it is the
+ * static draw.
+ */
+export function runCartesianMorph(
+  surface: Surface,
+  model: CartesianModel,
+  morph: GeometryMorph,
+  tokens: ThemeTokens,
+  background: string | undefined,
+  anim: ResolvedEntrance,
+  onFrame: (t: number) => void,
+  onDone: () => void,
+  chrome?: ChromeSnapshot,
+): AnimationHandle {
+  const ctx = surface.marks.ctx;
+  const bg = background ?? tokens.color.background;
+  const transient = transientSurface(surface);
+  const moveChrome = !!chrome && chrome.size > 0;
+  const paint = (t: number, done = false): void => {
+    onFrame(t);
+    // Chrome stays mid-morph until the animation completes, even when an
+    // overshooting easing passes 1 on the way; the final paint is the static chrome.
+    setChromeMorph(transient, chrome, done ? 1 : Math.min(CHROME_IN_FLIGHT, t));
+    surface.marks.clear();
+    ctx.save();
+    ctx.fillStyle = bg;
+    ctx.fillRect(0, 0, surface.width, surface.height);
+    ctx.restore();
+    drawAxesUnderlay(transient, model);
+    paintGeometry(transient, model, morph.at(t));
+    drawTrendlines(transient, model);
+    drawAnnotations(transient, model);
+    if (!moveChrome) return;
+    surface.overlay.replaceChildren();
+    transient.labels.clear();
+    drawOverlay(transient, model);
+    drawAnnotationLabels(transient, model);
+    drawTrendlineLabels(transient, model);
+  };
+  paint(0);
+  return animate({ duration: anim.duration, easing: anim.easing, onUpdate: (t, raw) => paint(t, raw >= 1),
+    onComplete: () => { paint(1, true); onDone(); } });
 }
 
 /**

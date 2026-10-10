@@ -33,6 +33,12 @@ renderDashboard('#app', dashboard);
 | [box.json](./box.json) | box (distribution) | — |
 | [sankey.json](./sankey.json) | sankey (flow) | — |
 | [choropleth.json](./choropleth.json) | choropleth (map) | — |
+| [radar.json](./radar.json) | radar (spider profile, several series) | — |
+| [gantt.json](./gantt.json) | gantt (tasks, progress, milestones) | — |
+| [sunburst.json](./sunburst.json) | sunburst (multi-level rings) | — |
+| [candlestick.json](./candlestick.json) | candlestick (OHLC + support/resistance) | — |
+| [bubble-map.json](./bubble-map.json) | bubbleMap (sized points over a basemap) | — |
+| [radial-bar.json](./radial-bar.json) | radialBar (progress rings) | — |
 | [bar-sketch.json](./bar-sketch.json) | bar + hand-drawn `sketch` mode | — |
 | [slicer-dropdown.json](./slicer-dropdown.json) | dropdown slicer | — |
 | [dashboard.json](./dashboard.json) | dashboard (auto cross-filter + highlight) | — |

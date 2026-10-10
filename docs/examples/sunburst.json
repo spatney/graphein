@@ -1,0 +1,24 @@
+{
+  "type": "sunburst",
+  "title": { "text": "Quarterly revenue", "subtitle": "Region › country › product line" },
+  "data": [
+    { "region": "Americas", "country": "United States", "product": "Cloud", "revenue": 420 },
+    { "region": "Americas", "country": "United States", "product": "Devices", "revenue": 260 },
+    { "region": "Americas", "country": "United States", "product": "Services", "revenue": 150 },
+    { "region": "Americas", "country": "Canada", "product": "Cloud", "revenue": 110 },
+    { "region": "Americas", "country": "Canada", "product": "Devices", "revenue": 70 },
+    { "region": "Europe", "country": "Germany", "product": "Cloud", "revenue": 190 },
+    { "region": "Europe", "country": "Germany", "product": "Devices", "revenue": 120 },
+    { "region": "Europe", "country": "France", "product": "Cloud", "revenue": 120 },
+    { "region": "Europe", "country": "France", "product": "Services", "revenue": 45 },
+    { "region": "Asia Pacific", "country": "Japan", "product": "Cloud", "revenue": 160 },
+    { "region": "Asia Pacific", "country": "Japan", "product": "Devices", "revenue": 150 },
+    { "region": "Asia Pacific", "country": "India", "product": "Cloud", "revenue": 90 }
+  ],
+  "levels": ["region", "country", "product"],
+  "encoding": {
+    "value": { "field": "revenue", "title": "Revenue ($k)" }
+  },
+  "format": "$,.0f",
+  "innerRadius": 0.32
+}

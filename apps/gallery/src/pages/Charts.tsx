@@ -13,14 +13,15 @@ interface Intent {
 }
 
 const INTENTS: Intent[] = [
-  { title: 'Trends over time', blurb: 'Plot a measure across temporal or ordered rows.', types: ['line', 'area', 'combo'] },
-  { title: 'Comparison', blurb: 'Compare categories by value, rank, or gap.', types: ['bar', 'dumbbell', 'slope', 'bullet'] },
+  { title: 'Trends over time', blurb: 'Plot a measure across temporal or ordered rows.', types: ['line', 'area', 'combo', 'candlestick'] },
+  { title: 'Comparison', blurb: 'Compare categories by value, rank, gap, or multi-measure profile.', types: ['bar', 'dumbbell', 'slope', 'bullet', 'radar'] },
   { title: 'Distribution', blurb: 'Show spread, bins, quartiles, or x/y relationships.', types: ['histogram', 'box', 'scatter'] },
   { title: 'Part-to-whole', blurb: 'Split a total into slices, rectangles, stages, or deltas.', types: ['pie', 'treemap', 'funnel', 'waterfall'] },
-  { title: 'Flow & hierarchy', blurb: 'Trace weighted links between source and target nodes.', types: ['sankey'] },
+  { title: 'Flow & hierarchy', blurb: 'Trace weighted links, or nest a total into rings.', types: ['sankey', 'sunburst'] },
+  { title: 'Schedules', blurb: 'Lay tasks and milestones out along time.', types: ['gantt'] },
   { title: 'Density', blurb: 'Encode a measure across two categorical or temporal axes.', types: ['heatmap', 'calendarHeatmap'] },
-  { title: 'Geographic', blurb: 'Join metric rows to GeoJSON regions.', types: ['choropleth'] },
-  { title: 'KPI & status', blurb: 'Show one value with target, range, or sparkline context.', types: ['kpi', 'gauge'] },
+  { title: 'Geographic', blurb: 'Join metric rows to GeoJSON regions, or place sized points by coordinates.', types: ['choropleth', 'bubbleMap'] },
+  { title: 'KPI & status', blurb: 'Show one value with target, range, or progress context.', types: ['kpi', 'gauge', 'radialBar'] },
   { title: 'Tabular', blurb: 'Render records, pivots, totals, and conditional formatting.', types: ['table', 'matrix'] },
 ];
 

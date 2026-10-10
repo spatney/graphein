@@ -223,6 +223,12 @@ Text diagnostics come from a ledger of what each renderer actually drew, so `tex
 | `waterfall` | Running total from signed deltas | `encoding.stage`, `encoding.value`, optional `showTotal` |
 | `slope` | Before/after or ordered change by series | `encoding.x`, `encoding.y`, `encoding.series` |
 | `dumbbell` | Gap between groups per category | `encoding.category`, `encoding.value`, `encoding.group` |
+| `radar` | Several measures compared across series (spider chart) | `encoding.category`, `encoding.value`, optional `series`, `max`, `grid` |
+| `gantt` | Tasks and milestones laid out along time | `encoding.task`, `encoding.start`, `encoding.end`, optional `group`, `progress` |
+| `sunburst` | Multi-level part-to-whole as concentric rings | `levels`, `encoding.value` |
+| `candlestick` | Open/high/low/close price action per period | `encoding.x`, `encoding.open`, `encoding.high`, `encoding.low`, `encoding.close`, optional `style` |
+| `bubbleMap` | Sized points at longitude/latitude over an optional basemap | `encoding.longitude`, `encoding.latitude`, optional `size`, `color`, `geo`, `projection` |
+| `radialBar` | Progress rings, or a polar-area rose with `layout: 'polar'` | `encoding.category`, `encoding.value`, optional `max`, `layout` |
 | `kpi` | Single-number tile — degrades to a plain card, or grows into a scorecard with delta, sparkline, and comparison rows | `value`, optional `label`, `delta`, `sparkline`, `comparisons` |
 | `table` | Tabular detail with sorting, totals, and conditional formatting | `columns` |
 | `matrix` | Pivot or cross-tab with aggregates | `rows`, `columns`, `values` |
@@ -276,7 +282,9 @@ Dashboard layout supports sectioned layouts, per-view titles and subtitles, card
 
 Graphein uses Canvas2D for data marks and gridlines, with an HTML/SVG overlay for text, legends, titles, tooltips, KPI cards, and accessibility attributes. Interaction state paints on a separate canvas so hover does not require a full redraw. When rendering settles, the root gets `data-graphein-ready="true"` and `window.__GRAPHEIN_READY` increments for automation.
 
-`@graphein/node` renders canvas-backed charts to PNG with `@napi-rs/canvas` and returns the same `RenderReport` shape as the browser API. It renders every chart type — line, area, bar, scatter, box, pie, heatmap, sankey, choropleth, combo, histogram, funnel, treemap, gauge, bullet, calendarHeatmap, waterfall, slope, dumbbell, plus the formerly DOM-only `kpi`, `table`, `matrix`, slicers, and dashboards, which paint to a static canvas headlessly.
+Motion is built in and data-aware. Lines draw on with a glowing leading edge, bars rise and scatter points pop in as a staggered wave, and arcs sweep; reference lines, bands, and trendlines draw in after the data, with their labels last. When data changes (`update()`, a cross-filter, a highlight, or a legend toggle), marks travel from what is on screen to the new values instead of redrawing: bars grow and slide, stacks open and close around entering series, lines reshape vertex by vertex, points glide, box plots reshape, pie slices re-balance, and every other canvas chart's marks move and recolor while their labels count to the new numbers. Axes move with them — gridlines and tick labels glide to the new scale, new ticks slide in from where their value sat on the old one, and annotations and trendlines ride along. Dashboards update their views in place, so a data change never replays the entrance. Hover focuses the marks under the pointer while the rest recede, and the crosshair, markers, and tooltip glide between positions. Every final frame matches a static draw, and `prefers-reduced-motion` (or `animation: false`) turns motion off.
+
+`@graphein/node` renders canvas-backed charts to PNG with `@napi-rs/canvas` and returns the same `RenderReport` shape as the browser API. It renders every chart type — line, area, bar, scatter, box, pie, heatmap, sankey, choropleth, combo, histogram, funnel, treemap, gauge, bullet, calendarHeatmap, waterfall, slope, dumbbell, radar, gantt, sunburst, candlestick, bubbleMap, radialBar, plus the formerly DOM-only `kpi`, `table`, `matrix`, slicers, and dashboards, which paint to a static canvas headlessly.
 
 Sketch mode is part of the spec. Set `sketch: true` for default hand-drawn strokes, hachure fills, and font handling, or pass `SketchConfig` to tune roughness, bowing, fill style, stroke width, and seed.
 

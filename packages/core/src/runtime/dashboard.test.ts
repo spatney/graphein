@@ -3,6 +3,7 @@ import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import type { DashboardSpec } from '../spec/dashboard';
+import type { ChartSpec } from '../spec/types';
 import { validateSpec } from '../spec/validate';
 import { placeViews, renderDashboard, resolveDashboardLayout, resolveDashboardSections } from './dashboard';
 import { installCanvasStub, restoreCanvasStub } from '../test/canvasStub';
@@ -347,5 +348,89 @@ describe('renderDashboard', () => {
       }
     }
     expect(JSON.stringify(spec)).toBe(before);
+  });
+});
+
+describe('dashboard updates', () => {
+  const mount = () => {
+    const c = document.createElement('div');
+    Object.defineProperty(c, 'clientWidth', { configurable: true, value: 900 });
+    Object.defineProperty(c, 'clientHeight', { configurable: true, value: 520 });
+    document.body.appendChild(c);
+    return c;
+  };
+  const page = (sales: number[], extraView = false): DashboardSpec => ({
+    type: 'dashboard',
+    data: ['West', 'East', 'North'].map((region, i) => ({ region, sales: sales[i] })),
+    views: [
+      { id: 'total', title: 'Total', spec: { type: 'kpi', value: { field: 'sales', aggregate: 'sum' } }, w: 4, h: 2 },
+      { id: 'bars', spec: { type: 'bar', encoding: { x: { field: 'region' }, y: { field: 'sales' } } }, w: 8, h: 3 },
+      ...(extraView ? [{ id: 'extra', spec: { type: 'kpi' as const, value: 1 }, w: 4, h: 2 }] : []),
+    ],
+  });
+
+  it('re-renders the live views in place when only data changes', () => {
+    const c = mount();
+    const d = renderDashboard(c, page([1, 2, 3]));
+    try {
+      const before = [...d.views];
+      const roots = before.map((view) => view.surface.root);
+      d.update(page([4, 5, 6]));
+      // Same instances and DOM — the views morph/roll instead of re-mounting.
+      expect(d.views).toEqual(before);
+      expect(d.views.map((view) => view.surface.root)).toEqual(roots);
+      expect(d.views[1].spec.data?.map((row) => row.sales)).toEqual([4, 5, 6]);
+      expect(c.querySelectorAll('.graphein-root')).toHaveLength(2);
+    } finally {
+      d.destroy();
+      c.remove();
+    }
+  });
+
+  it('rebuilds the page when its structure changes', () => {
+    const c = mount();
+    const d = renderDashboard(c, page([1, 2, 3]));
+    try {
+      const first = d.views[0];
+      d.update(page([1, 2, 3], true));
+      expect(d.views).toHaveLength(3);
+      expect(d.views[0]).not.toBe(first);
+    } finally {
+      d.destroy();
+      c.remove();
+    }
+  });
+
+  it('re-renders views whose rows were edited in place', () => {
+    const c = mount();
+    const spec = page([1, 2, 3]);
+    const d = renderDashboard(c, spec);
+    try {
+      spec.data!.push({ region: 'South', sales: 30 });
+      d.update(spec);
+      expect(d.views[0].surface.root.textContent).toContain('36');
+      const bars = d.views[1].report().evidence?.marks;
+      const reference = renderDashboard(mount(), { ...spec, data: [...spec.data!] });
+      expect(bars).toEqual(reference.views[1].report().evidence?.marks);
+      reference.destroy();
+    } finally {
+      d.destroy();
+      c.remove();
+    }
+  });
+
+  it('falls back to a rebuild that reports a view failing to update', () => {
+    const c = mount();
+    const d = renderDashboard(c, page([1, 2, 3]));
+    try {
+      const next = page([4, 5, 6]);
+      next.views[1] = { ...next.views[1], spec: { ...next.views[1].spec, palette: ['notacolor'] } as ChartSpec };
+      expect(() => d.update(next)).not.toThrow();
+      expect(d.report().diagnostics.some((item) => item.code === 'view-render-error' && item.viewId === 'bars')).toBe(true);
+      expect(d.views[0].surface.root.textContent).toContain('15');
+    } finally {
+      d.destroy();
+      c.remove();
+    }
   });
 });

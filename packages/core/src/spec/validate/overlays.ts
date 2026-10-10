@@ -4,7 +4,7 @@ import { enumRepair, isObject, type Reporter } from './common';
 
 const ANNOTATION_TYPES = ['line', 'band', 'zone', 'point'];
 const LABEL_POSITIONS = ['start', 'middle', 'end'];
-const ANNOTATABLE_TYPES = ['line', 'area', 'bar', 'scatter', 'box'];
+const ANNOTATABLE_TYPES = ['line', 'area', 'bar', 'scatter', 'box', 'gantt', 'candlestick'];
 const INSIGHTABLE_TYPES = ['line', 'area', 'bar'];
 const TRENDABLE_TYPES = ['scatter', 'line', 'area'];
 const TRENDLINE_METHODS = ['linear'];
@@ -84,7 +84,7 @@ export function validateAnnotations(annotations: unknown, chartType: ChartType, 
     return;
   }
   if (!ANNOTATABLE_TYPES.includes(chartType)) {
-    warn('annotations', `Annotations are only drawn on cartesian charts (line/area/bar/scatter/box); ignored for "${chartType}".`);
+    warn('annotations', `Annotations are only drawn on cartesian, gantt and candlestick charts; ignored for "${chartType}".`);
     return;
   }
   annotations.forEach((ann, i) => validateAnnotation(`annotations[${i}]`, ann, err, warn));

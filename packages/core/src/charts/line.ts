@@ -6,7 +6,7 @@
 import type { Surface } from '../render/surface';
 import type { LineSpec } from '../spec/types';
 import type { Point } from '../types';
-import { accessor, toNumber } from '../util/data';
+import { accessor, toKey, toNumber } from '../util/data';
 import { line, area } from '../shape';
 import { decimate } from '../decimate';
 import { resolveCurve, type CartesianModel, type ResolvedSeries } from '../runtime/cartesian';
@@ -27,9 +27,15 @@ function maxSeriesLength(allSeries: SeriesPoints[]): number {
   return n;
 }
 
-interface SeriesPoints {
+/** A pixel-space vertex that remembers which datum (x key) it came from. */
+export type KeyedPoint = Point & { key?: string };
+
+/** Which vertices get point markers: none, every vertex, or only isolated ones. */
+export type MarkerMode = 'none' | 'all' | 'isolated';
+
+export interface SeriesPoints {
   series: ResolvedSeries;
-  points: Point[];
+  points: KeyedPoint[];
   markers: Point[];
   alpha: number;
   mode: SeriesEmphasisMode;
@@ -37,20 +43,47 @@ interface SeriesPoints {
   usableRows: number;
 }
 
-interface LineGeometry {
+export interface LineMetrics {
   strokeWidth: number;
   markerR: number;
   markerSW: number;
   showPoints: boolean;
 }
 
+/** Resolved pixel geometry for a line chart (one entry per series, paint order). */
+export interface LineGeometry {
+  kind: 'line';
+  series: SeriesPoints[];
+  metrics: LineMetrics;
+  markerMode: MarkerMode;
+}
+
+function finitePoint(point: Point): boolean {
+  return Number.isFinite(point.x) && Number.isFinite(point.y);
+}
+
+/** Marker vertices for a series under the chart's marker mode. */
+export function lineMarkers(mode: MarkerMode, points: readonly Point[]): Point[] {
+  if (mode === 'none') return [];
+  if (mode === 'all') return points.filter(finitePoint);
+  return isolatedPoints(points, finitePoint);
+}
+
+/** Stable per-series vertex keys: the x key, plus an ordinal for repeated x values. */
+export function vertexKey(seen: Map<string, number>, xKey: string): string {
+  const n = seen.get(xKey) ?? 0;
+  seen.set(xKey, n + 1);
+  return n === 0 ? xKey : `${xKey}\u0001${n}`;
+}
+
 function buildSeriesPoints(
   model: CartesianModel,
   s: ResolvedSeries,
-): { points: Point[]; usableRows: number } {
+): { points: KeyedPoint[]; usableRows: number } {
   const readX = accessor(model.x.field);
   const readY = accessor(model.y.field ?? '');
-  const pts: Array<Point & { sortKey: number }> = [];
+  const pts: Array<KeyedPoint & { sortKey: number }> = [];
+  const seen = new Map<string, number>();
   let usableRows = 0;
   for (const d of s.rows) {
     const xv = readX(d);
@@ -62,11 +95,12 @@ function buildSeriesPoints(
     pts.push({
       x: px == null ? NaN : px,
       y: Number.isNaN(toNumber(yRaw)) ? NaN : py,
+      key: vertexKey(seen, toKey(xv)),
       sortKey: px == null ? Number.POSITIVE_INFINITY : px,
     });
   }
   pts.sort((a, b) => a.sortKey - b.sortKey);
-  const points: Point[] = pts.map(({ x, y }) => ({ x, y }));
+  const points: KeyedPoint[] = pts.map(({ x, y, key }) => ({ x, y, key }));
   const threshold = Math.max(2, Math.round(model.plot.width));
   return {
     usableRows,
@@ -97,20 +131,19 @@ function matchPointPixels(model: CartesianModel, s: ResolvedSeries): Point[] {
   return out;
 }
 
+function markerModeOf(spec: LineSpec): MarkerMode {
+  return spec.points === false ? 'none' : spec.points ? 'all' : 'isolated';
+}
+
 function buildAllSeries(model: CartesianModel, spec: LineSpec): SeriesPoints[] {
+  const markerMode = markerModeOf(spec);
   return model.series.map((s) => {
     const mode = seriesEmphasisMode(model.emphasis, s);
     const resolved = buildSeriesPoints(model, s);
-    const defined = (point: Point) => Number.isFinite(point.x) && Number.isFinite(point.y);
     return {
       series: s,
       ...resolved,
-      markers:
-        spec.points === false
-          ? []
-          : spec.points
-            ? resolved.points.filter(defined)
-            : isolatedPoints(resolved.points, defined),
+      markers: lineMarkers(markerMode, resolved.points),
       alpha: mode === 'all' ? 1 : (model.emphasis?.dim ?? 1),
       mode,
       matchPoints: matchPointPixels(model, s),
@@ -118,7 +151,7 @@ function buildAllSeries(model: CartesianModel, spec: LineSpec): SeriesPoints[] {
   });
 }
 
-function lineGeometry(model: CartesianModel, allSeries: SeriesPoints[]): LineGeometry {
+function lineMetrics(model: CartesianModel, allSeries: SeriesPoints[]): LineMetrics {
   const { plot, tokens } = model;
   const markerR = markerRadius(plot, maxSeriesLength(allSeries));
   return {
@@ -134,7 +167,7 @@ function recordLineEvidence(
   model: CartesianModel,
   spec: LineSpec,
   allSeries: SeriesPoints[],
-  geometry: LineGeometry,
+  geometry: LineMetrics,
 ): void {
   let represented = 0;
   let reduced = 0;
@@ -278,7 +311,7 @@ function drawLineNormal(
   ctx: CanvasRenderingContext2D,
   model: CartesianModel,
   allSeries: SeriesPoints[],
-  geometry: LineGeometry,
+  geometry: LineMetrics,
   lineGen: ReturnType<typeof line>,
   areaGen: ReturnType<typeof area> | null,
 ): void {
@@ -323,19 +356,25 @@ function drawLineNormal(
   drawMatchedPointMarkers(ctx, tokens, allSeries, geometry);
 }
 
-export function drawLine(surface: Surface, model: CartesianModel): void {
-  surface.evidence?.begin('rows');
+/** Resolve every series' pixel vertices and adaptive metrics without drawing. */
+export function layoutLine(model: CartesianModel): LineGeometry {
+  const spec = model.spec as LineSpec;
+  const series = buildAllSeries(model, spec);
+  // Adaptive geometry: line weight grows with plot size; markers grow with size
+  // but shrink as points get denser, so the same spec reads well at any extent.
+  return { kind: 'line', series, metrics: lineMetrics(model, series), markerMode: markerModeOf(spec) };
+}
+
+/** Paint resolved line geometry onto the marks layer, clipped to the plot. */
+export function paintLine(surface: Surface, model: CartesianModel, geometry: LineGeometry): void {
   const ctx = surface.marks.ctx;
   const spec = model.spec as LineSpec;
   const curve = resolveCurve(spec.curve);
   const lineGen = line({ curve });
   const areaGen = spec.area ? area({ curve }) : null;
-  const allSeries = buildAllSeries(model, spec);
-
-  // Adaptive geometry: line weight grows with plot size; markers grow with size
-  // but shrink as points get denser, so the same spec reads well at any extent.
-  const geometry = lineGeometry(model, allSeries);
-  recordLineEvidence(surface, model, spec, allSeries, geometry);
+  const allSeries = geometry.series;
+  const metrics = geometry.metrics;
+  recordLineEvidence(surface, model, spec, allSeries, metrics);
 
   ctx.save();
   clipPlot(ctx, model);
@@ -347,15 +386,22 @@ export function drawLine(surface: Surface, model: CartesianModel): void {
       allSeries,
       new RoughPen(ctx, model.sketch),
       Boolean(areaGen),
-      geometry.showPoints,
-      geometry.strokeWidth,
-      geometry.markerR,
-      geometry.markerSW,
+      metrics.showPoints,
+      metrics.strokeWidth,
+      metrics.markerR,
+      metrics.markerSW,
     );
     ctx.restore();
     return;
   }
 
-  drawLineNormal(ctx, model, allSeries, geometry, lineGen, areaGen);
+  drawLineNormal(ctx, model, allSeries, metrics, lineGen, areaGen);
   ctx.restore();
+}
+
+export function drawLine(surface: Surface, model: CartesianModel): void {
+  surface.evidence?.begin('rows');
+  const geometry = layoutLine(model);
+  model.geometry = geometry;
+  paintLine(surface, model, geometry);
 }

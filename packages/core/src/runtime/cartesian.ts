@@ -62,6 +62,7 @@ import { measureText, fontString } from '../render/text';
 import { autoInsightAnnotations } from '../analyze/autoInsights';
 import type { Annotation, ChartSpec } from '../spec/types';
 import type { Emphasis, LegendHitRegion } from '../interaction/types';
+import type { CartesianGeometry } from '../charts/geometry';
 import { categoryRecords, resolvePalette, type CategoryRecord } from './categories';
 import { resolveContinuousDomain } from './resolve';
 
@@ -146,11 +147,21 @@ export interface CartesianModel {
    */
   emphasis?: Emphasis | null;
   /**
-   * Entrance animation progress (0..1) for mark-aware entrances. Only `bar`
-   * consumes it — bars grow from the value baseline. Absent or 1 means fully
-   * drawn (the static, pixel-identical state).
+   * Entrance animation progress (0..1) for mark-aware entrances: bars grow from
+   * the value baseline and scatter points pop in. Absent or 1 means fully drawn
+   * (the static, pixel-identical state). With {@link entranceStagger} set, this
+   * is the raw (linear) clock and each mark eases on its own staggered schedule.
    */
   entranceProgress?: number;
+  /** Fraction (0..1) of the entrance spread across marks as a wave. */
+  entranceStagger?: number;
+  /** Per-mark easing for staggered entrances. */
+  entranceEase?: (t: number) => number;
+  /**
+   * Pixel geometry from the last draw, stashed by the cartesian renderers so the
+   * runtime can morph updates and repaint focused marks for hover emphasis.
+   */
+  geometry?: CartesianGeometry;
   /** Interactive legend swatch hit targets; only present when legend.interactive is true. */
   legendHits?: LegendHitRegion[];
   /** Draw-side mark counts for render diagnostics; semantic markCount stays data-based. */

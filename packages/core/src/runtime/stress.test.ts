@@ -111,7 +111,7 @@ describe('stress matrix', () => {
     }
     for (const type of types) {
       const profile = typeCoverage(type);
-      const roles = [...profile.numeric, ...profile.nominal, ...profile.temporal];
+      const roles = [...profile.numeric, ...profile.nominal, ...profile.temporal, ...(profile.fixed ?? [])];
       const fields = new Set(starterSpec(type).data?.flatMap((row) => Object.keys(row)) ?? []);
       expect(new Set(roles), `${type}: every starter field has a declared role`).toEqual(fields);
       expect(new Set(roles).size, `${type}: field roles are disjoint`).toBe(roles.length);

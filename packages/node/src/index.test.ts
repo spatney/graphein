@@ -1,4 +1,5 @@
 import { describe, it, expect } from 'vitest';
+import { createCanvas, loadImage } from '@napi-rs/canvas';
 import type { ChartSpec, DashboardSpec } from 'graphein';
 import { renderChart, renderToPNG, validateRenderImageOptions, VERSION } from './index';
 import pkg from '../package.json';
@@ -225,6 +226,25 @@ describe('@graphein/node — renderToPNG', () => {
     const png = renderToPNG(SPECS.pie, { width: 500, height: 400 });
     expect(Buffer.isBuffer(png)).toBe(true);
     expect(isPng(png)).toBe(true);
+  });
+
+  it('paints full-turn arcs (a single-slice pie) instead of dropping them', async () => {
+    const png = renderToPNG({
+      type: 'pie',
+      data: [{ channel: 'Only', share: 10 }],
+      encoding: { theta: { field: 'share' }, color: { field: 'channel' } },
+      legend: false,
+    }, { width: 300, height: 200, dpr: 1 });
+    const image = await loadImage(png);
+    const ctx = createCanvas(image.width, image.height).getContext('2d');
+    ctx.drawImage(image, 0, 0);
+    const pixels = ctx.getImageData(0, 0, image.width, image.height).data;
+    let saturated = 0;
+    for (let i = 0; i < pixels.length; i += 4) {
+      if (Math.max(pixels[i], pixels[i + 1], pixels[i + 2]) - Math.min(pixels[i], pixels[i + 1], pixels[i + 2]) > 60) saturated += 1;
+    }
+    // The 100% wedge covers thousands of pixels; a dropped full-turn arc leaves almost none.
+    expect(saturated).toBeGreaterThan(5000);
   });
 });
 

@@ -24,6 +24,8 @@ export interface TextOptions {
   role?: LabelRole;
   axis?: 'x' | 'y';
   path?: string;
+  /** Opacity while chrome glides between frames (unset for static text). */
+  opacity?: number;
 }
 
 export function addText(surface: Surface, font: string, o: TextOptions): void {
@@ -85,6 +87,7 @@ export function addText(surface: Surface, font: string, o: TextOptions): void {
   }
   if (o.transform) el.style.transform = o.transform;
   if (o.transformOrigin) el.style.transformOrigin = o.transformOrigin;
+  if (o.opacity != null && o.opacity < 1) el.style.opacity = String(Math.max(0, o.opacity));
   el.style.pointerEvents = 'none';
   overlay.appendChild(el);
 }

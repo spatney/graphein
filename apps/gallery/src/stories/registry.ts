@@ -1,8 +1,22 @@
 import { chartStories } from './charts';
+import { radarStories } from './radar';
+import { ganttStories } from './gantt';
+import { sunburstStories } from './sunburst';
+import { candlestickStories } from './candlestick';
+import { bubbleMapStories } from './bubbleMap';
+import { radialBarStories } from './radialBar';
 import type { Story, StoryGroup } from './types';
 
 /** Every chart story, in declaration order. */
-export const allStories: Story[] = [...chartStories];
+export const allStories: Story[] = [
+  ...chartStories,
+  ...radarStories,
+  ...ganttStories,
+  ...sunburstStories,
+  ...candlestickStories,
+  ...bubbleMapStories,
+  ...radialBarStories,
+];
 
 export function storyById(id: string): Story | undefined {
   return allStories.find((s) => s.id === id);

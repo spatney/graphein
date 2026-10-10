@@ -8,14 +8,14 @@ import { CHART_DEFINITIONS, chartDefinition, chartTypesWhere } from './chartDefi
 const oldCanvasMarkTypes: readonly ChartType[] = [
   'line', 'area', 'bar', 'scatter', 'box', 'pie', 'heatmap', 'sankey', 'choropleth',
   'combo', 'histogram', 'funnel', 'treemap', 'waterfall', 'calendarHeatmap', 'slope',
-  'dumbbell', 'bullet',
+  'dumbbell', 'bullet', 'radar', 'gantt', 'sunburst', 'candlestick', 'bubbleMap', 'radialBar',
 ];
 const oldCountUpTypes: readonly ChartType[] = ['kpi'];
-const oldSweepTypes: readonly ChartType[] = ['pie', 'gauge'];
+const oldSweepTypes: readonly ChartType[] = ['pie', 'gauge', 'sunburst', 'radialBar'];
 const oldValueChartTypes: readonly ChartType[] = ['kpi', 'gauge', 'bullet'];
-const oldContinuousColorTypes: readonly ChartType[] = ['heatmap', 'choropleth', 'calendarHeatmap'];
+const oldContinuousColorTypes: readonly ChartType[] = ['heatmap', 'choropleth', 'calendarHeatmap', 'bubbleMap'];
 const oldSeriesInsightTypes: readonly ChartType[] = ['line', 'area', 'slope', 'waterfall'];
-const oldCategoryInsightTypes: readonly ChartType[] = ['pie', 'funnel', 'treemap'];
+const oldCategoryInsightTypes: readonly ChartType[] = ['pie', 'funnel', 'treemap', 'radialBar'];
 const oldFacetableTypes: readonly ChartType[] = ['line', 'area', 'bar', 'scatter'];
 const oldCartesianTypes: readonly ChartType[] = ['line', 'area', 'bar', 'scatter', 'box'];
 const oldRequiredEncodingChannels = {
@@ -24,6 +24,8 @@ const oldRequiredEncodingChannels = {
   sankey: ['source', 'target', 'value'], choropleth: ['key', 'color'], treemap: ['category', 'value'],
   calendarHeatmap: ['date', 'color'], waterfall: ['stage', 'value'], slope: ['x', 'y', 'series'],
   dumbbell: ['category', 'value', 'group'], gauge: [], bullet: [], kpi: [], table: [], matrix: [],
+  radar: ['category', 'value'], gantt: ['task', 'start', 'end'], sunburst: ['value'],
+  candlestick: ['x', 'open', 'high', 'low', 'close'], bubbleMap: ['longitude', 'latitude'], radialBar: ['category', 'value'],
   dropdown: [], search: [], list: [], range: [], dateRange: [],
 } satisfies Record<ChartType, readonly string[]>;
 

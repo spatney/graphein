@@ -35,7 +35,117 @@ const CHART_VALIDATORS: Partial<Record<ChartType, (spec: Record<string, unknown>
   choropleth: validateChoropleth,
   combo: validateCombo,
   histogram: validateHistogram,
+  radar: validateRadar,
+  gantt: validateGantt,
+  sunburst: validateSunburst,
+  candlestick: validateCandlestick,
+  bubbleMap: validateBubbleMap,
+  radialBar: validateRadialBar,
 };
+
+/** `key` must be a boolean when present. */
+function checkBoolean(spec: Record<string, unknown>, key: string, err: ChartValidationContext['err']): void {
+  if (spec[key] !== undefined && typeof spec[key] !== 'boolean') err(key, `"${key}" must be a boolean.`);
+}
+
+/** `key` must be one of `values` when present (with a "did you mean" repair). */
+function checkEnum(spec: Record<string, unknown>, key: string, values: string[], err: ChartValidationContext['err']): void {
+  if (spec[key] === undefined || values.includes(spec[key] as string)) return;
+  err(key, `Expected ${values.map((v) => `"${v}"`).join(', ')}.`, enumRepair(key, spec[key], values));
+}
+
+/** `key` must be a finite number within [min, max] when present. */
+function checkNumber(spec: Record<string, unknown>, key: string, err: ChartValidationContext['err'], min = -Infinity, max = Infinity): void {
+  const value = spec[key];
+  if (value === undefined) return;
+  if (typeof value !== 'number' || !Number.isFinite(value) || value < min || value > max) {
+    const range = min > -Infinity && max < Infinity ? ` between ${min} and ${max}` : min > -Infinity ? ` ≥ ${min}` : '';
+    err(key, `"${key}" must be a finite number${range}.`);
+  }
+}
+
+/** A top-level `format` must be a number format string when present. */
+function checkFormat(spec: Record<string, unknown>, err: ChartValidationContext['err']): void {
+  if (spec.format !== undefined && typeof spec.format !== 'string') err('format', '"format" must be a number format string.');
+}
+
+function validateRadar(spec: Record<string, unknown>, ctx: ChartValidationContext): void {
+  const { err } = ctx;
+  checkNumber(spec, 'min', err);
+  checkNumber(spec, 'max', err);
+  if (typeof spec.min === 'number' && typeof spec.max === 'number' && spec.max <= spec.min) {
+    err('max', '"max" must be greater than "min".');
+  }
+  checkNumber(spec, 'levels', err, 1, 12);
+  checkEnum(spec, 'grid', ['polygon', 'circle'], err);
+  checkBoolean(spec, 'fill', err);
+  checkBoolean(spec, 'points', err);
+  checkFormat(spec, err);
+}
+
+function validateGantt(spec: Record<string, unknown>, ctx: ChartValidationContext): void {
+  const { err } = ctx;
+  checkEnum(spec, 'sort', ['data', 'start', 'end', 'duration'], err);
+  checkBoolean(spec, 'labels', err);
+  checkNumber(spec, 'cornerRadius', err, 0);
+}
+
+function validateSunburst(spec: Record<string, unknown>, ctx: ChartValidationContext): void {
+  const { checkField, err } = ctx;
+  const levels = spec.levels;
+  if (levels === undefined) {
+    err('levels', '"sunburst" requires "levels": the hierarchy fields from the innermost ring outward.');
+  } else if (!Array.isArray(levels) || levels.length === 0) {
+    err('levels', '"levels" must be a non-empty array of field names.');
+  } else {
+    levels.forEach((field, i) => checkField(`levels[${i}]`, field));
+  }
+  checkNumber(spec, 'innerRadius', err, 0, 0.9);
+  checkBoolean(spec, 'labels', err);
+  checkEnum(spec, 'sort', ['value', 'data'], err);
+  checkFormat(spec, err);
+}
+
+function validateCandlestick(spec: Record<string, unknown>, ctx: ChartValidationContext): void {
+  const { err } = ctx;
+  checkEnum(spec, 'style', ['candle', 'ohlc'], err);
+  for (const key of ['increaseColor', 'decreaseColor'] as const) {
+    const value = spec[key];
+    if (value !== undefined && (typeof value !== 'string' || value.trim() === '')) err(key, `"${key}" must be a CSS color string.`);
+  }
+  checkFormat(spec, err);
+}
+
+function validateBubbleMap(spec: Record<string, unknown>, ctx: ChartValidationContext): void {
+  const { err, warn } = ctx;
+  const geo = spec.geo as { type?: unknown; features?: unknown } | undefined;
+  if (geo !== undefined) {
+    if (!isObject(geo) || geo.type !== 'FeatureCollection' || !Array.isArray(geo.features)) {
+      err('geo', '"geo" must be a GeoJSON FeatureCollection with a "features" array.');
+    } else if (geo.features.length === 0) {
+      warn('geo', '"geo.features" is empty — bubbles render without a basemap.');
+    }
+  }
+  checkEnum(spec, 'projection', ['mercator', 'equirectangular', 'albers', 'identity'], err);
+  checkNumber(spec, 'maxRadius', err, 1);
+  checkBoolean(spec, 'labels', err);
+  const encoding = spec.encoding as { label?: unknown } | undefined;
+  if (spec.labels === true && !(isObject(encoding) && isObject(encoding.label))) {
+    warn('labels', '"labels" names bubbles by "encoding.label" — add a label field, or nothing is labeled.');
+  }
+}
+
+function validateRadialBar(spec: Record<string, unknown>, ctx: ChartValidationContext): void {
+  const { err } = ctx;
+  checkEnum(spec, 'layout', ['radial', 'polar'], err);
+  checkNumber(spec, 'max', err);
+  if (typeof spec.max === 'number' && spec.max <= 0) err('max', '"max" must be greater than 0.');
+  checkNumber(spec, 'sweep', err, 30, 360);
+  checkNumber(spec, 'innerRadius', err, 0, 0.9);
+  checkBoolean(spec, 'labels', err);
+  checkBoolean(spec, 'track', err);
+  if (spec.format !== undefined && typeof spec.format !== 'string') err('format', '"format" must be a string (a number format such as ",.0f" or ".0%").');
+}
 
 function validateKpi(spec: Record<string, unknown>, ctx: ChartValidationContext): void {
   const { checkField, checkValueRef, err, warn } = ctx;

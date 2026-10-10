@@ -13,6 +13,7 @@ import type { InteractionModel, TooltipRow } from '../interaction/types';
 import type { RenderContext } from './index';
 import { addOverlayText, drawTitleBlock } from './chrome';
 import { drawNoData } from './noData';
+import { lerp, lerpRect, lerpValue, mixColor, morphInput, morphKeyed, stashMorphFrame, type MorphPlan } from './morphFrame';
 
 function clamp(value: number, min: number, max: number): number {
   return Math.max(min, Math.min(max, value));
@@ -68,9 +69,7 @@ function niceTicks(min: number, max: number): number[] {
   return [min, mid, max];
 }
 
-interface BulletPaintArgs {
-  ctx: CanvasRenderingContext2D;
-  pen: RoughPen | null;
+interface BulletLayout {
   tokens: ThemeTokens;
   finiteRanges: number[];
   track: Rect;
@@ -85,35 +84,107 @@ interface BulletPaintArgs {
   barH: number;
 }
 
-function paintBulletTrack(args: BulletPaintArgs): void {
-  const { ctx, pen, tokens, finiteRanges, track, min, max, value, target, xOf, mixGrey, accentCss, barY, barH } = args;
-  ctx.save();
+/**
+ * A mark as drawn — a qualitative band (`range:<i>`), the measure bar (`value`)
+ * or the target tick (`target`) — keyed so an update can carry it to its new
+ * extent, color and value.
+ */
+interface BulletMark {
+  key: string;
+  /** Pixel extent; the target tick is a zero-width rect spanning the track. */
+  rect: Rect;
+  color: string;
+  /** Pixel x the mark grows out of when it arrives and collapses onto when it leaves. */
+  anchor: number;
+  /** The value the mark encodes (the measure counts through a morph on its label). */
+  value: number;
+  /** Fade for marks arriving or leaving mid-morph. */
+  alpha: number;
+}
+
+function bulletMarks(layout: BulletLayout): BulletMark[] {
+  const { tokens, finiteRanges, track, min, max, value, target, xOf, mixGrey, accentCss, barY, barH } = layout;
+  // New bands open out of (and surplus ones close into) the track's far end, so
+  // the bands keep tiling the track while their count changes.
+  const end = track.x + track.width;
+  const marks: BulletMark[] = [];
   const bounds = [min, ...finiteRanges.filter((r) => r > min && r < max), max];
   if (bounds.length <= 2 && finiteRanges.length === 0) {
-    if (pen) pen.rect(track.x, track.y, track.width, track.height, { fill: mixGrey(0.15), stroke: tokens.color.border });
-    else fillRect(ctx, track.x, track.y, track.width, track.height, mixGrey(0.15));
+    marks.push({ key: 'range:0', rect: track, color: mixGrey(0.15), anchor: end, value: max, alpha: 1 });
   } else {
     for (let i = 0; i < bounds.length - 1; i++) {
       const x0 = xOf(bounds[i]);
       const x1 = xOf(bounds[i + 1]);
       const fill = mixGrey(bounds.length === 2 ? 0.15 : 0.15 + (i / Math.max(1, bounds.length - 2)) * 0.65);
-      if (pen) pen.rect(x0, track.y, x1 - x0, track.height, { fill, stroke: fill });
-      else fillRect(ctx, x0, track.y, x1 - x0, track.height, fill);
+      const rect = { x: x0, y: track.y, width: x1 - x0, height: track.height };
+      marks.push({ key: `range:${i}`, rect, color: fill, anchor: end, value: bounds[i + 1], alpha: 1 });
     }
   }
 
   const barX = Math.min(xOf(min), xOf(value));
   const barW = Math.max(0, Math.abs(xOf(value) - xOf(min)));
-  if (pen) pen.rect(barX, barY, barW, barH, { fill: accentCss, stroke: accentCss });
-  else fillRect(ctx, barX, barY, barW, barH, accentCss);
+  const bar = { x: barX, y: barY, width: barW, height: barH };
+  marks.push({ key: 'value', rect: bar, color: accentCss, anchor: xOf(min), value, alpha: 1 });
 
   if (target != null && Number.isFinite(target)) {
     const tx = xOf(target);
-    if (pen) pen.polyline([{ x: tx, y: track.y - 1 }, { x: tx, y: track.y + track.height + 1 }], { stroke: tokens.color.text, strokeWidth: 3 });
-    else drawLine(ctx, tx, track.y - 1, tx, track.y + track.height + 1, tokens.color.text, 3);
+    const tick = { x: tx, y: track.y, width: 0, height: track.height };
+    marks.push({ key: 'target', rect: tick, color: tokens.color.text, anchor: tx, value: target, alpha: 1 });
+  }
+  return marks;
+}
+
+/** `mark` grown to fraction `k` of its width, out of its anchor. */
+function grownMark(mark: BulletMark, k: number, alpha: number): BulletMark {
+  return { ...mark, rect: { ...mark.rect, x: lerp(mark.anchor, mark.rect.x, k), width: mark.rect.width * k }, alpha };
+}
+
+const BULLET_MORPH: MorphPlan<BulletMark> = {
+  lerp: (a, b, t) => ({
+    key: b.key,
+    rect: lerpRect(a.rect, b.rect, t),
+    color: mixColor(a.color, b.color, t),
+    anchor: lerp(a.anchor, b.anchor, t),
+    value: lerpValue(a.value, b.value, t),
+    alpha: lerp(a.alpha, b.alpha, t),
+  }),
+  enter: (b, t) => grownMark(b, t, t),
+  exit: (a, t) => grownMark(a, 1 - t, a.alpha * (1 - t)),
+};
+
+const PAINT_LAYER: Record<string, number> = { value: 1, target: 2 };
+
+/** Marks in paint order (bands, then the measure bar, then the target tick), leaving marks first. */
+function layered(marks: BulletMark[]): BulletMark[] {
+  return marks.sort((a, b) => (PAINT_LAYER[a.key] ?? 0) - (PAINT_LAYER[b.key] ?? 0));
+}
+
+/** Paint bands, measure bar and target tick; `track` (when set) gets its border on top. */
+function paintBulletMarks(
+  ctx: CanvasRenderingContext2D,
+  pen: RoughPen | null,
+  tokens: ThemeTokens,
+  track: Rect | null,
+  marks: readonly BulletMark[],
+  plainTrack: boolean,
+): void {
+  ctx.save();
+  for (const { key, rect, color, alpha } of marks) {
+    if (alpha !== 1) ctx.globalAlpha = alpha;
+    if (key === 'target') {
+      const top = rect.y - 1;
+      const bottom = rect.y + rect.height + 1;
+      if (pen) pen.polyline([{ x: rect.x, y: top }, { x: rect.x, y: bottom }], { stroke: color, strokeWidth: 3 });
+      else drawLine(ctx, rect.x, top, rect.x, bottom, color, 3);
+    } else if (pen) {
+      // A plain (range-less) sketched track keeps a border-colored outline.
+      const stroke = plainTrack && key !== 'value' ? tokens.color.border : color;
+      pen.rect(rect.x, rect.y, rect.width, rect.height, { fill: color, stroke });
+    } else fillRect(ctx, rect.x, rect.y, rect.width, rect.height, color);
+    if (alpha !== 1) ctx.globalAlpha = 1;
   }
 
-  if (!pen) {
+  if (!pen && track) {
     ctx.strokeStyle = tokens.color.border;
     ctx.lineWidth = 1;
     ctx.strokeRect(track.x, track.y, track.width, track.height);
@@ -121,34 +192,42 @@ function paintBulletTrack(args: BulletPaintArgs): void {
   ctx.restore();
 }
 
+/** The measure label as shown: its (possibly mid-morph) value, anchor x, bar top and fade. */
+interface BulletValueLabel {
+  value: number;
+  x: number;
+  barY: number;
+  opacity?: number;
+}
+
 function addBulletValueAndTicks(
   surface: Surface,
   tokens: ThemeTokens,
   content: Rect,
   track: Rect,
-  value: number,
+  label: BulletValueLabel,
   min: number,
   max: number,
   fmt: string | undefined,
   valueTextColor: string,
   accentCss: string,
-  barY: number,
   xOf: (v: number) => number,
-): string {
+): void {
   const valueFont = fontString(tokens.font.size.small, tokens.font.family, tokens.font.weight.normal);
-  const valueText = formatValue(value, fmt);
+  const valueText = formatValue(label.value, fmt);
   const valueLabelW = measureText(valueText, valueFont).width + 14;
-  const valueLeft = clamp(xOf(value) - valueLabelW / 2, content.x, content.x + content.width - valueLabelW);
-  surface.evidence?.mark('value', valueLeft, Math.max(content.y, barY - tokens.font.size.small - 6),
+  const valueLeft = clamp(label.x - valueLabelW / 2, content.x, content.x + content.width - valueLabelW);
+  surface.evidence?.mark('value', valueLeft, Math.max(content.y, label.barY - tokens.font.size.small - 6),
     valueLabelW, tokens.font.size.small + 4, accentCss);
   addOverlayText(surface, tokens, {
     left: valueLeft,
-    top: Math.max(content.y, barY - tokens.font.size.small - 6),
+    top: Math.max(content.y, label.barY - tokens.font.size.small - 6),
     text: valueText,
     color: valueTextColor,
     size: tokens.font.size.small,
     weight: tokens.font.weight.bold,
     pill: { background: accentCss, padX: 6, padY: 2 },
+    opacity: label.opacity,
   });
 
   for (const tick of niceTicks(min, max)) {
@@ -164,7 +243,6 @@ function addBulletValueAndTicks(
       size: tokens.font.size.tiny,
     });
   }
-  return valueText;
 }
 
 function buildBulletInteraction(
@@ -213,7 +291,6 @@ export function drawBullet(
   size: Size,
   context?: RenderContext,
 ): InteractionModel | void {
-  void context;
   const bullet = spec as BulletSpec;
   surface.evidence?.begin(typeof bullet.value === 'number' ? 'literal' : 'aggregate');
   if (typeof bullet.value === 'number') surface.evidence?.data(0, 'literal');
@@ -232,8 +309,14 @@ export function drawBullet(
     const span = Math.max(1, Math.abs(value - min));
     max = min + span;
   }
+  // Update morph: the bands, measure bar and target tick travel from the marks
+  // on screen while the value label counts; caption and ticks are the new frame's.
+  const morph = morphInput<BulletMark[]>(context);
 
   if (value == null || !Number.isFinite(min) || !Number.isFinite(max) || max <= min || content.width <= 0 || content.height <= 0) {
+    const leaving = morph ? layered(morphKeyed(morph.from, [], morph.t, BULLET_MORPH).exits) : [];
+    if (leaving.length) paintBulletMarks(ctx, null, tokens, null, leaving, false);
+    stashMorphFrame(surface, 'bullet', leaving);
     drawNoData(surface, tokens, content, 'No value', typeof bullet.value === 'number' ? 'literal' : 'aggregate');
     return;
   }
@@ -277,27 +360,18 @@ export function drawBullet(
     weight: tokens.font.weight.bold,
   });
 
-  paintBulletTrack({
-    ctx,
-    pen,
-    tokens,
-    finiteRanges,
-    track,
-    min,
-    max,
-    value,
-    target,
-    xOf,
-    mixGrey,
-    accentCss,
-    barY,
-    barH,
-  });
+  const finalMarks = bulletMarks({ tokens, finiteRanges, track, min, max, value, target, xOf, mixGrey, accentCss, barY, barH });
+  const moved = morph ? morphKeyed(morph.from, finalMarks, morph.t, BULLET_MORPH) : null;
+  const marks = moved ? layered([...moved.exits, ...moved.items]) : finalMarks;
+  stashMorphFrame(surface, 'bullet', marks);
+  paintBulletMarks(ctx, pen, tokens, track, marks, finiteRanges.length === 0);
 
-  const valueText = addBulletValueAndTicks(
-    surface, tokens, content, track, value, min, max, fmt, valueTextColor, accentCss, barY, xOf,
-  );
+  const shown = moved?.items.find((mark) => mark.key === 'value');
+  const label: BulletValueLabel = shown
+    ? { value: shown.value, x: shown.rect.x + shown.rect.width, barY: shown.rect.y, opacity: shown.alpha }
+    : { value, x: xOf(value), barY };
+  addBulletValueAndTicks(surface, tokens, content, track, label, min, max, fmt, valueTextColor, accentCss, xOf);
 
   const measureLabel = valueField(bullet.value) ?? caption;
-  return buildBulletInteraction(content, track, caption, measureLabel, accentCss, valueText, target, fmt);
+  return buildBulletInteraction(content, track, caption, measureLabel, accentCss, formatValue(value, fmt), target, fmt);
 }

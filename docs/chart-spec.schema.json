@@ -75,6 +75,24 @@
       "$ref": "#/$defs/ChoroplethSpec"
     },
     {
+      "$ref": "#/$defs/RadarSpec"
+    },
+    {
+      "$ref": "#/$defs/GanttSpec"
+    },
+    {
+      "$ref": "#/$defs/SunburstSpec"
+    },
+    {
+      "$ref": "#/$defs/CandlestickSpec"
+    },
+    {
+      "$ref": "#/$defs/BubbleMapSpec"
+    },
+    {
+      "$ref": "#/$defs/RadialBarSpec"
+    },
+    {
       "$ref": "#/$defs/DropdownSlicerSpec"
     },
     {
@@ -1149,6 +1167,249 @@
       ],
       "additionalProperties": false
     },
+    "BubbleMapSpec": {
+      "type": "object",
+      "properties": {
+        "data": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/Datum"
+          },
+          "description": "Row-oriented (tidy) data. Required for all charts/tables."
+        },
+        "transform": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/Transform"
+          },
+          "description": "Declarative data transforms applied to `data` (in order) before the chart is built — aggregate, bin, filter, fold, timeUnit. Reshape data *inside* the spec instead of pre-massaging the array, so encodings can reference fields the pipeline produces. Pure JSON; see Transform."
+        },
+        "theme": {
+          "$ref": "#/$defs/ThemeInput",
+          "description": "Theme name ('light' | 'dark') or a partial override object."
+        },
+        "palette": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "array",
+              "items": {
+                "type": "string"
+              }
+            }
+          ],
+          "description": "Named categorical palette ('graphein'|'colorblind'|'bright'|'muted') or an explicit array of series colors."
+        },
+        "dimensions": {
+          "$ref": "#/$defs/Dimensions"
+        },
+        "title": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "$ref": "#/$defs/TitleConfig"
+            }
+          ]
+        },
+        "description": {
+          "type": "string",
+          "description": "Accessible description (alt text) for the chart. Used verbatim as the chart's `aria-label`; when omitted, a concise label is synthesized from the type, title, and data. Agents should set this to convey the chart's intent."
+        },
+        "legend": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/LegendConfig"
+            },
+            {
+              "type": "boolean"
+            }
+          ]
+        },
+        "tooltip": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/TooltipConfig"
+            },
+            {
+              "type": "boolean"
+            }
+          ]
+        },
+        "axes": {
+          "$ref": "#/$defs/AxesConfig"
+        },
+        "animation": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/AnimationConfig"
+            },
+            {
+              "type": "boolean"
+            }
+          ]
+        },
+        "padding": {
+          "$ref": "#/$defs/Insets",
+          "description": "Extra padding around the plot area."
+        },
+        "background": {
+          "type": "string",
+          "description": "Background override (defaults to the theme background)."
+        },
+        "sketch": {
+          "anyOf": [
+            {
+              "type": "boolean"
+            },
+            {
+              "$ref": "#/$defs/SketchConfig"
+            }
+          ],
+          "description": "Render the chart in a hand-drawn (\"sketch\") style — wobbly outlines, hachure fills, and a handwriting font. `true` uses the defaults; pass a `SketchConfig` to tune it. Omit (or `false`) for the default clean rendering."
+        },
+        "debug": {
+          "anyOf": [
+            {
+              "type": "boolean"
+            },
+            {
+              "$ref": "#/$defs/DebugConfig"
+            }
+          ],
+          "description": "Replace the chart with an interactive **debug view** — a live preview of the real chart alongside the resolved spec (JSON), a sample of the data (with inferred column types and row count), validation errors/warnings, render-report diagnostics, and the plain-English summary. `true` shows every panel; pass a DebugConfig to select panels or cap the data sample. Omit (or `false`) to render normally. The original `type` is preserved, so clearing the flag restores the chart. Rich HTML view in the browser; headless PNG export (`@graphein/node`) gets a simple text fallback."
+        },
+        "params": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/SelectionParam"
+          },
+          "description": "Named selections this visual publishes. Clicking marks, brushing, or changing a slicer updates the param's value on the shared selection store, which other visuals can consume via BaseSpec.highlight or BaseSpec.filter. Pure data — no callbacks."
+        },
+        "highlight": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/HighlightConfig"
+            },
+            {
+              "type": "array",
+              "items": {
+                "$ref": "#/$defs/HighlightConfig"
+              }
+            }
+          ],
+          "description": "Emphasize rows matching a selection and dim the rest. References a param by name (typically published by another visual for cross-highlighting). An array unions several sources: a row is emphasized if it matches *any* active one."
+        },
+        "filter": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/FilterClause"
+          },
+          "description": "Subset this visual's rows to those matching every clause (logical AND). Each clause is a named param (cross-filter) or a literal predicate."
+        },
+        "type": {
+          "type": "string",
+          "const": "bubbleMap"
+        },
+        "encoding": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "longitude": {
+              "$ref": "#/$defs/FieldDef",
+              "description": "Longitude in degrees (−180…180)."
+            },
+            "latitude": {
+              "$ref": "#/$defs/FieldDef",
+              "description": "Latitude in degrees (−90…90)."
+            },
+            "size": {
+              "$ref": "#/$defs/FieldDef",
+              "description": "Size channel (bubble radius)."
+            },
+            "color": {
+              "$ref": "#/$defs/FieldDef",
+              "description": "Color channel (series color or continuous color)."
+            },
+            "label": {
+              "$ref": "#/$defs/FieldDef",
+              "description": "Text/label channel."
+            },
+            "x": {
+              "$ref": "#/$defs/FieldDef"
+            },
+            "y": {
+              "$ref": "#/$defs/FieldDef"
+            },
+            "y2": {
+              "$ref": "#/$defs/FieldDef",
+              "description": "Upper bound for ranged area / band marks."
+            },
+            "series": {
+              "$ref": "#/$defs/FieldDef",
+              "description": "Splits data into multiple series (multi-line, grouped/stacked bars)."
+            },
+            "theta": {
+              "$ref": "#/$defs/FieldDef",
+              "description": "Pie/donut angular measure."
+            },
+            "source": {
+              "$ref": "#/$defs/FieldDef",
+              "description": "Sankey link source node."
+            },
+            "target": {
+              "$ref": "#/$defs/FieldDef",
+              "description": "Sankey link target node."
+            },
+            "value": {
+              "$ref": "#/$defs/FieldDef",
+              "description": "Magnitude channel (Sankey link value / generic measure)."
+            },
+            "key": {
+              "$ref": "#/$defs/FieldDef",
+              "description": "Geographic key matching a GeoJSON feature (choropleth)."
+            },
+            "stage": {
+              "$ref": "#/$defs/FieldDef",
+              "description": "Funnel stage (ordered category, one bar per stage)."
+            }
+          },
+          "required": [
+            "latitude",
+            "longitude"
+          ]
+        },
+        "geo": {
+          "$ref": "#/$defs/GeoFeatureCollection",
+          "description": "Basemap outlines (a GeoJSON FeatureCollection); the map fits it when given."
+        },
+        "projection": {
+          "$ref": "#/$defs/MapProjection",
+          "description": "Geographic projection (default 'mercator'; 'albers' suits the United States)."
+        },
+        "scheme": {
+          "type": "string",
+          "description": "Sequential color scheme for a numeric `color` field (default 'teal')."
+        },
+        "maxRadius": {
+          "type": "number",
+          "description": "Largest bubble radius in pixels (default: scales with the map size)."
+        },
+        "labels": {
+          "type": "boolean",
+          "description": "Label the largest bubbles with their `label` (default false)."
+        }
+      },
+      "required": [
+        "type",
+        "encoding"
+      ],
+      "additionalProperties": false,
+      "description": "Bubble map — one circle per row placed at its `longitude`/`latitude`, sized by `size` (area ∝ value) and optionally colored by `color`, over an optional GeoJSON basemap, so where values concentrate reads at a glance. Pass tidy rows of `{ longitude, latitude, size?, color?, label? }`."
+    },
     "BulletSpec": {
       "type": "object",
       "properties": {
@@ -1575,6 +1836,267 @@
       "additionalProperties": false,
       "description": "Calendar heatmap — a GitHub-contributions-style grid of one cell per day, colored by a value via a sequential scale, with weekday rows and month labels. Pass tidy rows of `{ date, value }`; dates may be `Date` objects or ISO strings."
     },
+    "CandlestickSpec": {
+      "type": "object",
+      "properties": {
+        "data": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/Datum"
+          },
+          "description": "Row-oriented (tidy) data. Required for all charts/tables."
+        },
+        "transform": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/Transform"
+          },
+          "description": "Declarative data transforms applied to `data` (in order) before the chart is built — aggregate, bin, filter, fold, timeUnit. Reshape data *inside* the spec instead of pre-massaging the array, so encodings can reference fields the pipeline produces. Pure JSON; see Transform."
+        },
+        "theme": {
+          "$ref": "#/$defs/ThemeInput",
+          "description": "Theme name ('light' | 'dark') or a partial override object."
+        },
+        "palette": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "array",
+              "items": {
+                "type": "string"
+              }
+            }
+          ],
+          "description": "Named categorical palette ('graphein'|'colorblind'|'bright'|'muted') or an explicit array of series colors."
+        },
+        "dimensions": {
+          "$ref": "#/$defs/Dimensions"
+        },
+        "title": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "$ref": "#/$defs/TitleConfig"
+            }
+          ]
+        },
+        "description": {
+          "type": "string",
+          "description": "Accessible description (alt text) for the chart. Used verbatim as the chart's `aria-label`; when omitted, a concise label is synthesized from the type, title, and data. Agents should set this to convey the chart's intent."
+        },
+        "legend": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/LegendConfig"
+            },
+            {
+              "type": "boolean"
+            }
+          ]
+        },
+        "tooltip": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/TooltipConfig"
+            },
+            {
+              "type": "boolean"
+            }
+          ]
+        },
+        "axes": {
+          "$ref": "#/$defs/AxesConfig"
+        },
+        "animation": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/AnimationConfig"
+            },
+            {
+              "type": "boolean"
+            }
+          ]
+        },
+        "padding": {
+          "$ref": "#/$defs/Insets",
+          "description": "Extra padding around the plot area."
+        },
+        "background": {
+          "type": "string",
+          "description": "Background override (defaults to the theme background)."
+        },
+        "sketch": {
+          "anyOf": [
+            {
+              "type": "boolean"
+            },
+            {
+              "$ref": "#/$defs/SketchConfig"
+            }
+          ],
+          "description": "Render the chart in a hand-drawn (\"sketch\") style — wobbly outlines, hachure fills, and a handwriting font. `true` uses the defaults; pass a `SketchConfig` to tune it. Omit (or `false`) for the default clean rendering."
+        },
+        "debug": {
+          "anyOf": [
+            {
+              "type": "boolean"
+            },
+            {
+              "$ref": "#/$defs/DebugConfig"
+            }
+          ],
+          "description": "Replace the chart with an interactive **debug view** — a live preview of the real chart alongside the resolved spec (JSON), a sample of the data (with inferred column types and row count), validation errors/warnings, render-report diagnostics, and the plain-English summary. `true` shows every panel; pass a DebugConfig to select panels or cap the data sample. Omit (or `false`) to render normally. The original `type` is preserved, so clearing the flag restores the chart. Rich HTML view in the browser; headless PNG export (`@graphein/node`) gets a simple text fallback."
+        },
+        "params": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/SelectionParam"
+          },
+          "description": "Named selections this visual publishes. Clicking marks, brushing, or changing a slicer updates the param's value on the shared selection store, which other visuals can consume via BaseSpec.highlight or BaseSpec.filter. Pure data — no callbacks."
+        },
+        "highlight": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/HighlightConfig"
+            },
+            {
+              "type": "array",
+              "items": {
+                "$ref": "#/$defs/HighlightConfig"
+              }
+            }
+          ],
+          "description": "Emphasize rows matching a selection and dim the rest. References a param by name (typically published by another visual for cross-highlighting). An array unions several sources: a row is emphasized if it matches *any* active one."
+        },
+        "filter": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/FilterClause"
+          },
+          "description": "Subset this visual's rows to those matching every clause (logical AND). Each clause is a named param (cross-filter) or a literal predicate."
+        },
+        "type": {
+          "type": "string",
+          "const": "candlestick"
+        },
+        "encoding": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "x": {
+              "$ref": "#/$defs/FieldDef"
+            },
+            "open": {
+              "$ref": "#/$defs/FieldDef",
+              "description": "Opening value."
+            },
+            "high": {
+              "$ref": "#/$defs/FieldDef",
+              "description": "Highest value in the period (top of the wick)."
+            },
+            "low": {
+              "$ref": "#/$defs/FieldDef",
+              "description": "Lowest value in the period (bottom of the wick)."
+            },
+            "close": {
+              "$ref": "#/$defs/FieldDef",
+              "description": "Closing value."
+            },
+            "y": {
+              "$ref": "#/$defs/FieldDef"
+            },
+            "y2": {
+              "$ref": "#/$defs/FieldDef",
+              "description": "Upper bound for ranged area / band marks."
+            },
+            "color": {
+              "$ref": "#/$defs/FieldDef",
+              "description": "Color channel (series color or continuous color)."
+            },
+            "size": {
+              "$ref": "#/$defs/FieldDef",
+              "description": "Size channel (bubble radius)."
+            },
+            "series": {
+              "$ref": "#/$defs/FieldDef",
+              "description": "Splits data into multiple series (multi-line, grouped/stacked bars)."
+            },
+            "theta": {
+              "$ref": "#/$defs/FieldDef",
+              "description": "Pie/donut angular measure."
+            },
+            "label": {
+              "$ref": "#/$defs/FieldDef",
+              "description": "Text/label channel."
+            },
+            "source": {
+              "$ref": "#/$defs/FieldDef",
+              "description": "Sankey link source node."
+            },
+            "target": {
+              "$ref": "#/$defs/FieldDef",
+              "description": "Sankey link target node."
+            },
+            "value": {
+              "$ref": "#/$defs/FieldDef",
+              "description": "Magnitude channel (Sankey link value / generic measure)."
+            },
+            "key": {
+              "$ref": "#/$defs/FieldDef",
+              "description": "Geographic key matching a GeoJSON feature (choropleth)."
+            },
+            "stage": {
+              "$ref": "#/$defs/FieldDef",
+              "description": "Funnel stage (ordered category, one bar per stage)."
+            }
+          },
+          "required": [
+            "close",
+            "high",
+            "low",
+            "open",
+            "x"
+          ]
+        },
+        "style": {
+          "type": "string",
+          "enum": [
+            "candle",
+            "ohlc"
+          ],
+          "description": "`'candle'` (default) draws filled bodies; `'ohlc'` draws bars with open/close ticks."
+        },
+        "increaseColor": {
+          "type": "string",
+          "description": "Color for periods that closed up (default theme positive)."
+        },
+        "decreaseColor": {
+          "type": "string",
+          "description": "Color for periods that closed down (default theme negative)."
+        },
+        "format": {
+          "type": "string",
+          "description": "Number format for prices (axis and tooltip)."
+        },
+        "annotations": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/Annotation"
+          },
+          "description": "Reference lines and bands (support/resistance levels, events)."
+        }
+      },
+      "required": [
+        "type",
+        "encoding"
+      ],
+      "additionalProperties": false,
+      "description": "Candlestick (OHLC) — one candle per period: a wick spans `low` → `high` and a body spans `open` → `close`, colored by whether the period closed up or down. The standard read of price action over time. Pass tidy rows of `{ x, open, high, low, close }` (x is usually a date)."
+    },
     "ChartSpec": {
       "anyOf": [
         {
@@ -1642,6 +2164,24 @@
         },
         {
           "$ref": "#/$defs/ChoroplethSpec"
+        },
+        {
+          "$ref": "#/$defs/RadarSpec"
+        },
+        {
+          "$ref": "#/$defs/GanttSpec"
+        },
+        {
+          "$ref": "#/$defs/SunburstSpec"
+        },
+        {
+          "$ref": "#/$defs/CandlestickSpec"
+        },
+        {
+          "$ref": "#/$defs/BubbleMapSpec"
+        },
+        {
+          "$ref": "#/$defs/RadialBarSpec"
         },
         {
           "$ref": "#/$defs/DropdownSlicerSpec"
@@ -3837,6 +4377,267 @@
       "additionalProperties": false,
       "description": "A funnel chart: ordered `stage`s drawn as stacked, centered trapezoids whose width encodes `value`. Ideal for conversion / drop-off across a pipeline. Each stage shows its value and the share retained relative to the first (or the previous) stage."
     },
+    "GanttSpec": {
+      "type": "object",
+      "properties": {
+        "data": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/Datum"
+          },
+          "description": "Row-oriented (tidy) data. Required for all charts/tables."
+        },
+        "transform": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/Transform"
+          },
+          "description": "Declarative data transforms applied to `data` (in order) before the chart is built — aggregate, bin, filter, fold, timeUnit. Reshape data *inside* the spec instead of pre-massaging the array, so encodings can reference fields the pipeline produces. Pure JSON; see Transform."
+        },
+        "theme": {
+          "$ref": "#/$defs/ThemeInput",
+          "description": "Theme name ('light' | 'dark') or a partial override object."
+        },
+        "palette": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "array",
+              "items": {
+                "type": "string"
+              }
+            }
+          ],
+          "description": "Named categorical palette ('graphein'|'colorblind'|'bright'|'muted') or an explicit array of series colors."
+        },
+        "dimensions": {
+          "$ref": "#/$defs/Dimensions"
+        },
+        "title": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "$ref": "#/$defs/TitleConfig"
+            }
+          ]
+        },
+        "description": {
+          "type": "string",
+          "description": "Accessible description (alt text) for the chart. Used verbatim as the chart's `aria-label`; when omitted, a concise label is synthesized from the type, title, and data. Agents should set this to convey the chart's intent."
+        },
+        "legend": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/LegendConfig"
+            },
+            {
+              "type": "boolean"
+            }
+          ]
+        },
+        "tooltip": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/TooltipConfig"
+            },
+            {
+              "type": "boolean"
+            }
+          ]
+        },
+        "axes": {
+          "$ref": "#/$defs/AxesConfig"
+        },
+        "animation": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/AnimationConfig"
+            },
+            {
+              "type": "boolean"
+            }
+          ]
+        },
+        "padding": {
+          "$ref": "#/$defs/Insets",
+          "description": "Extra padding around the plot area."
+        },
+        "background": {
+          "type": "string",
+          "description": "Background override (defaults to the theme background)."
+        },
+        "sketch": {
+          "anyOf": [
+            {
+              "type": "boolean"
+            },
+            {
+              "$ref": "#/$defs/SketchConfig"
+            }
+          ],
+          "description": "Render the chart in a hand-drawn (\"sketch\") style — wobbly outlines, hachure fills, and a handwriting font. `true` uses the defaults; pass a `SketchConfig` to tune it. Omit (or `false`) for the default clean rendering."
+        },
+        "debug": {
+          "anyOf": [
+            {
+              "type": "boolean"
+            },
+            {
+              "$ref": "#/$defs/DebugConfig"
+            }
+          ],
+          "description": "Replace the chart with an interactive **debug view** — a live preview of the real chart alongside the resolved spec (JSON), a sample of the data (with inferred column types and row count), validation errors/warnings, render-report diagnostics, and the plain-English summary. `true` shows every panel; pass a DebugConfig to select panels or cap the data sample. Omit (or `false`) to render normally. The original `type` is preserved, so clearing the flag restores the chart. Rich HTML view in the browser; headless PNG export (`@graphein/node`) gets a simple text fallback."
+        },
+        "params": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/SelectionParam"
+          },
+          "description": "Named selections this visual publishes. Clicking marks, brushing, or changing a slicer updates the param's value on the shared selection store, which other visuals can consume via BaseSpec.highlight or BaseSpec.filter. Pure data — no callbacks."
+        },
+        "highlight": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/HighlightConfig"
+            },
+            {
+              "type": "array",
+              "items": {
+                "$ref": "#/$defs/HighlightConfig"
+              }
+            }
+          ],
+          "description": "Emphasize rows matching a selection and dim the rest. References a param by name (typically published by another visual for cross-highlighting). An array unions several sources: a row is emphasized if it matches *any* active one."
+        },
+        "filter": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/FilterClause"
+          },
+          "description": "Subset this visual's rows to those matching every clause (logical AND). Each clause is a named param (cross-filter) or a literal predicate."
+        },
+        "type": {
+          "type": "string",
+          "const": "gantt"
+        },
+        "encoding": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "task": {
+              "$ref": "#/$defs/FieldDef",
+              "description": "The task (lane label) — one lane per distinct task, top to bottom."
+            },
+            "start": {
+              "$ref": "#/$defs/FieldDef",
+              "description": "When the task starts (a date/time, or a number for abstract units)."
+            },
+            "end": {
+              "$ref": "#/$defs/FieldDef",
+              "description": "When the task ends; equal to `start` for a milestone."
+            },
+            "group": {
+              "$ref": "#/$defs/FieldDef",
+              "description": "Colors bars by a category (team, phase, status) with a legend."
+            },
+            "progress": {
+              "$ref": "#/$defs/FieldDef",
+              "description": "Completed fraction (0–1) shaded inside each bar."
+            },
+            "x": {
+              "$ref": "#/$defs/FieldDef"
+            },
+            "y": {
+              "$ref": "#/$defs/FieldDef"
+            },
+            "y2": {
+              "$ref": "#/$defs/FieldDef",
+              "description": "Upper bound for ranged area / band marks."
+            },
+            "color": {
+              "$ref": "#/$defs/FieldDef",
+              "description": "Color channel (series color or continuous color)."
+            },
+            "size": {
+              "$ref": "#/$defs/FieldDef",
+              "description": "Size channel (bubble radius)."
+            },
+            "series": {
+              "$ref": "#/$defs/FieldDef",
+              "description": "Splits data into multiple series (multi-line, grouped/stacked bars)."
+            },
+            "theta": {
+              "$ref": "#/$defs/FieldDef",
+              "description": "Pie/donut angular measure."
+            },
+            "label": {
+              "$ref": "#/$defs/FieldDef",
+              "description": "Text/label channel."
+            },
+            "source": {
+              "$ref": "#/$defs/FieldDef",
+              "description": "Sankey link source node."
+            },
+            "target": {
+              "$ref": "#/$defs/FieldDef",
+              "description": "Sankey link target node."
+            },
+            "value": {
+              "$ref": "#/$defs/FieldDef",
+              "description": "Magnitude channel (Sankey link value / generic measure)."
+            },
+            "key": {
+              "$ref": "#/$defs/FieldDef",
+              "description": "Geographic key matching a GeoJSON feature (choropleth)."
+            },
+            "stage": {
+              "$ref": "#/$defs/FieldDef",
+              "description": "Funnel stage (ordered category, one bar per stage)."
+            }
+          },
+          "required": [
+            "end",
+            "start",
+            "task"
+          ]
+        },
+        "sort": {
+          "type": "string",
+          "enum": [
+            "data",
+            "start",
+            "end",
+            "duration"
+          ],
+          "description": "Order the lanes (default `'data'`: first-seen order)."
+        },
+        "labels": {
+          "type": "boolean",
+          "description": "Bar labels where they fit (default true): beside the task axis they show the completed share, duration or milestone date; with the task axis hidden they name the task."
+        },
+        "cornerRadius": {
+          "type": "number",
+          "description": "Bar corner radius in pixels (default 3)."
+        },
+        "annotations": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/Annotation"
+          },
+          "description": "Reference lines and bands on the time axis (deadlines, \"today\", sprints)."
+        }
+      },
+      "required": [
+        "type",
+        "encoding"
+      ],
+      "additionalProperties": false,
+      "description": "Gantt / timeline — one horizontal bar per `task` spanning `start` → `end` on a time axis, so schedules, overlaps and durations read at a glance. A row whose `end` equals its `start` draws as a milestone diamond. Color bars by `group` (team, phase, status) and shade each with its `progress` (0–1). Pass tidy rows of `{ task, start, end, group?, progress? }`; repeated tasks share a lane."
+    },
     "GaugeSpec": {
       "type": "object",
       "properties": {
@@ -5553,9 +6354,10 @@
       "enum": [
         "mercator",
         "equirectangular",
+        "albers",
         "identity"
       ],
-      "description": "How feature coordinates are mapped to the screen:\n- 'mercator' / 'equirectangular': geographic [lon, lat] projections.\n- 'identity': coordinates are already planar [x, y] in screen orientation (y increases downward), e.g. data pre-projected with Albers USA. Useful for composite projections or non-geographic polygon maps."
+      "description": "How feature coordinates are mapped to the screen:\n- 'mercator' / 'equirectangular': geographic [lon, lat] projections.\n- 'albers': an Albers equal-area conic fitted to the data's latitudes — the familiar shape for countries in the mid-latitudes, such as the United States.\n- 'identity': coordinates are already planar [x, y] in screen orientation (y increases downward), e.g. data pre-projected with Albers USA. Useful for composite projections or non-geographic polygon maps."
     },
     "MatrixSpec": {
       "type": "object",
@@ -6125,6 +6927,508 @@
       ],
       "additionalProperties": false,
       "description": "Discrete picks: rows whose `fields` equal one of the selected `tuples`."
+    },
+    "RadarSpec": {
+      "type": "object",
+      "properties": {
+        "data": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/Datum"
+          },
+          "description": "Row-oriented (tidy) data. Required for all charts/tables."
+        },
+        "transform": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/Transform"
+          },
+          "description": "Declarative data transforms applied to `data` (in order) before the chart is built — aggregate, bin, filter, fold, timeUnit. Reshape data *inside* the spec instead of pre-massaging the array, so encodings can reference fields the pipeline produces. Pure JSON; see Transform."
+        },
+        "theme": {
+          "$ref": "#/$defs/ThemeInput",
+          "description": "Theme name ('light' | 'dark') or a partial override object."
+        },
+        "palette": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "array",
+              "items": {
+                "type": "string"
+              }
+            }
+          ],
+          "description": "Named categorical palette ('graphein'|'colorblind'|'bright'|'muted') or an explicit array of series colors."
+        },
+        "dimensions": {
+          "$ref": "#/$defs/Dimensions"
+        },
+        "title": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "$ref": "#/$defs/TitleConfig"
+            }
+          ]
+        },
+        "description": {
+          "type": "string",
+          "description": "Accessible description (alt text) for the chart. Used verbatim as the chart's `aria-label`; when omitted, a concise label is synthesized from the type, title, and data. Agents should set this to convey the chart's intent."
+        },
+        "legend": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/LegendConfig"
+            },
+            {
+              "type": "boolean"
+            }
+          ]
+        },
+        "tooltip": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/TooltipConfig"
+            },
+            {
+              "type": "boolean"
+            }
+          ]
+        },
+        "axes": {
+          "$ref": "#/$defs/AxesConfig"
+        },
+        "animation": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/AnimationConfig"
+            },
+            {
+              "type": "boolean"
+            }
+          ]
+        },
+        "padding": {
+          "$ref": "#/$defs/Insets",
+          "description": "Extra padding around the plot area."
+        },
+        "background": {
+          "type": "string",
+          "description": "Background override (defaults to the theme background)."
+        },
+        "sketch": {
+          "anyOf": [
+            {
+              "type": "boolean"
+            },
+            {
+              "$ref": "#/$defs/SketchConfig"
+            }
+          ],
+          "description": "Render the chart in a hand-drawn (\"sketch\") style — wobbly outlines, hachure fills, and a handwriting font. `true` uses the defaults; pass a `SketchConfig` to tune it. Omit (or `false`) for the default clean rendering."
+        },
+        "debug": {
+          "anyOf": [
+            {
+              "type": "boolean"
+            },
+            {
+              "$ref": "#/$defs/DebugConfig"
+            }
+          ],
+          "description": "Replace the chart with an interactive **debug view** — a live preview of the real chart alongside the resolved spec (JSON), a sample of the data (with inferred column types and row count), validation errors/warnings, render-report diagnostics, and the plain-English summary. `true` shows every panel; pass a DebugConfig to select panels or cap the data sample. Omit (or `false`) to render normally. The original `type` is preserved, so clearing the flag restores the chart. Rich HTML view in the browser; headless PNG export (`@graphein/node`) gets a simple text fallback."
+        },
+        "params": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/SelectionParam"
+          },
+          "description": "Named selections this visual publishes. Clicking marks, brushing, or changing a slicer updates the param's value on the shared selection store, which other visuals can consume via BaseSpec.highlight or BaseSpec.filter. Pure data — no callbacks."
+        },
+        "highlight": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/HighlightConfig"
+            },
+            {
+              "type": "array",
+              "items": {
+                "$ref": "#/$defs/HighlightConfig"
+              }
+            }
+          ],
+          "description": "Emphasize rows matching a selection and dim the rest. References a param by name (typically published by another visual for cross-highlighting). An array unions several sources: a row is emphasized if it matches *any* active one."
+        },
+        "filter": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/FilterClause"
+          },
+          "description": "Subset this visual's rows to those matching every clause (logical AND). Each clause is a named param (cross-filter) or a literal predicate."
+        },
+        "type": {
+          "type": "string",
+          "const": "radar"
+        },
+        "encoding": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "category": {
+              "$ref": "#/$defs/FieldDef",
+              "description": "The spoke each row belongs to; spokes run clockwise from the top in first-seen order."
+            },
+            "value": {
+              "$ref": "#/$defs/FieldDef",
+              "description": "Magnitude channel (Sankey link value / generic measure)."
+            },
+            "series": {
+              "$ref": "#/$defs/FieldDef",
+              "description": "Splits data into multiple series (multi-line, grouped/stacked bars)."
+            },
+            "x": {
+              "$ref": "#/$defs/FieldDef"
+            },
+            "y": {
+              "$ref": "#/$defs/FieldDef"
+            },
+            "y2": {
+              "$ref": "#/$defs/FieldDef",
+              "description": "Upper bound for ranged area / band marks."
+            },
+            "color": {
+              "$ref": "#/$defs/FieldDef",
+              "description": "Color channel (series color or continuous color)."
+            },
+            "size": {
+              "$ref": "#/$defs/FieldDef",
+              "description": "Size channel (bubble radius)."
+            },
+            "theta": {
+              "$ref": "#/$defs/FieldDef",
+              "description": "Pie/donut angular measure."
+            },
+            "label": {
+              "$ref": "#/$defs/FieldDef",
+              "description": "Text/label channel."
+            },
+            "source": {
+              "$ref": "#/$defs/FieldDef",
+              "description": "Sankey link source node."
+            },
+            "target": {
+              "$ref": "#/$defs/FieldDef",
+              "description": "Sankey link target node."
+            },
+            "key": {
+              "$ref": "#/$defs/FieldDef",
+              "description": "Geographic key matching a GeoJSON feature (choropleth)."
+            },
+            "stage": {
+              "$ref": "#/$defs/FieldDef",
+              "description": "Funnel stage (ordered category, one bar per stage)."
+            }
+          },
+          "required": [
+            "category",
+            "value"
+          ]
+        },
+        "min": {
+          "type": "number",
+          "description": "Value at the center (default 0, or the data minimum when that is negative)."
+        },
+        "max": {
+          "type": "number",
+          "description": "Value at the outer ring (default: a nice maximum of the data)."
+        },
+        "levels": {
+          "type": "number",
+          "description": "Number of concentric gridline rings (default 4)."
+        },
+        "grid": {
+          "type": "string",
+          "enum": [
+            "polygon",
+            "circle"
+          ],
+          "description": "Ring shape: straight-edged polygons (default) or circles."
+        },
+        "fill": {
+          "type": "boolean",
+          "description": "Fill each polygon with a translucent wash (default true)."
+        },
+        "points": {
+          "type": "boolean",
+          "description": "Vertex markers on each polygon (default true)."
+        },
+        "format": {
+          "type": "string",
+          "description": "Number format for values (ring labels and tooltips)."
+        }
+      },
+      "required": [
+        "type",
+        "encoding"
+      ],
+      "additionalProperties": false,
+      "description": "Radar (spider) chart — compares several measures at once: each `category` is a spoke radiating from the center and each `series` a closed polygon whose vertex sits at its `value` along every spoke, so profiles (skills, product attributes, KPI scorecards) and how series differ in shape read at a glance. Pass tidy rows of `{ category, value, series? }` — one row per series per spoke."
+    },
+    "RadialBarSpec": {
+      "type": "object",
+      "properties": {
+        "data": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/Datum"
+          },
+          "description": "Row-oriented (tidy) data. Required for all charts/tables."
+        },
+        "transform": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/Transform"
+          },
+          "description": "Declarative data transforms applied to `data` (in order) before the chart is built — aggregate, bin, filter, fold, timeUnit. Reshape data *inside* the spec instead of pre-massaging the array, so encodings can reference fields the pipeline produces. Pure JSON; see Transform."
+        },
+        "theme": {
+          "$ref": "#/$defs/ThemeInput",
+          "description": "Theme name ('light' | 'dark') or a partial override object."
+        },
+        "palette": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "array",
+              "items": {
+                "type": "string"
+              }
+            }
+          ],
+          "description": "Named categorical palette ('graphein'|'colorblind'|'bright'|'muted') or an explicit array of series colors."
+        },
+        "dimensions": {
+          "$ref": "#/$defs/Dimensions"
+        },
+        "title": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "$ref": "#/$defs/TitleConfig"
+            }
+          ]
+        },
+        "description": {
+          "type": "string",
+          "description": "Accessible description (alt text) for the chart. Used verbatim as the chart's `aria-label`; when omitted, a concise label is synthesized from the type, title, and data. Agents should set this to convey the chart's intent."
+        },
+        "legend": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/LegendConfig"
+            },
+            {
+              "type": "boolean"
+            }
+          ]
+        },
+        "tooltip": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/TooltipConfig"
+            },
+            {
+              "type": "boolean"
+            }
+          ]
+        },
+        "axes": {
+          "$ref": "#/$defs/AxesConfig"
+        },
+        "animation": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/AnimationConfig"
+            },
+            {
+              "type": "boolean"
+            }
+          ]
+        },
+        "padding": {
+          "$ref": "#/$defs/Insets",
+          "description": "Extra padding around the plot area."
+        },
+        "background": {
+          "type": "string",
+          "description": "Background override (defaults to the theme background)."
+        },
+        "sketch": {
+          "anyOf": [
+            {
+              "type": "boolean"
+            },
+            {
+              "$ref": "#/$defs/SketchConfig"
+            }
+          ],
+          "description": "Render the chart in a hand-drawn (\"sketch\") style — wobbly outlines, hachure fills, and a handwriting font. `true` uses the defaults; pass a `SketchConfig` to tune it. Omit (or `false`) for the default clean rendering."
+        },
+        "debug": {
+          "anyOf": [
+            {
+              "type": "boolean"
+            },
+            {
+              "$ref": "#/$defs/DebugConfig"
+            }
+          ],
+          "description": "Replace the chart with an interactive **debug view** — a live preview of the real chart alongside the resolved spec (JSON), a sample of the data (with inferred column types and row count), validation errors/warnings, render-report diagnostics, and the plain-English summary. `true` shows every panel; pass a DebugConfig to select panels or cap the data sample. Omit (or `false`) to render normally. The original `type` is preserved, so clearing the flag restores the chart. Rich HTML view in the browser; headless PNG export (`@graphein/node`) gets a simple text fallback."
+        },
+        "params": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/SelectionParam"
+          },
+          "description": "Named selections this visual publishes. Clicking marks, brushing, or changing a slicer updates the param's value on the shared selection store, which other visuals can consume via BaseSpec.highlight or BaseSpec.filter. Pure data — no callbacks."
+        },
+        "highlight": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/HighlightConfig"
+            },
+            {
+              "type": "array",
+              "items": {
+                "$ref": "#/$defs/HighlightConfig"
+              }
+            }
+          ],
+          "description": "Emphasize rows matching a selection and dim the rest. References a param by name (typically published by another visual for cross-highlighting). An array unions several sources: a row is emphasized if it matches *any* active one."
+        },
+        "filter": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/FilterClause"
+          },
+          "description": "Subset this visual's rows to those matching every clause (logical AND). Each clause is a named param (cross-filter) or a literal predicate."
+        },
+        "type": {
+          "type": "string",
+          "const": "radialBar"
+        },
+        "encoding": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "category": {
+              "$ref": "#/$defs/FieldDef",
+              "description": "One arc (radial) or wedge (polar) per category, in data order."
+            },
+            "value": {
+              "$ref": "#/$defs/FieldDef",
+              "description": "Magnitude channel (Sankey link value / generic measure)."
+            },
+            "x": {
+              "$ref": "#/$defs/FieldDef"
+            },
+            "y": {
+              "$ref": "#/$defs/FieldDef"
+            },
+            "y2": {
+              "$ref": "#/$defs/FieldDef",
+              "description": "Upper bound for ranged area / band marks."
+            },
+            "color": {
+              "$ref": "#/$defs/FieldDef",
+              "description": "Color channel (series color or continuous color)."
+            },
+            "size": {
+              "$ref": "#/$defs/FieldDef",
+              "description": "Size channel (bubble radius)."
+            },
+            "series": {
+              "$ref": "#/$defs/FieldDef",
+              "description": "Splits data into multiple series (multi-line, grouped/stacked bars)."
+            },
+            "theta": {
+              "$ref": "#/$defs/FieldDef",
+              "description": "Pie/donut angular measure."
+            },
+            "label": {
+              "$ref": "#/$defs/FieldDef",
+              "description": "Text/label channel."
+            },
+            "source": {
+              "$ref": "#/$defs/FieldDef",
+              "description": "Sankey link source node."
+            },
+            "target": {
+              "$ref": "#/$defs/FieldDef",
+              "description": "Sankey link target node."
+            },
+            "key": {
+              "$ref": "#/$defs/FieldDef",
+              "description": "Geographic key matching a GeoJSON feature (choropleth)."
+            },
+            "stage": {
+              "$ref": "#/$defs/FieldDef",
+              "description": "Funnel stage (ordered category, one bar per stage)."
+            }
+          },
+          "required": [
+            "category",
+            "value"
+          ]
+        },
+        "layout": {
+          "type": "string",
+          "enum": [
+            "radial",
+            "polar"
+          ],
+          "description": "`'radial'` (default): concentric arc tracks; `'polar'`: equal-angle wedges sized by area."
+        },
+        "max": {
+          "type": "number",
+          "description": "Value of a full-length arc / full radius (default: the largest category total)."
+        },
+        "sweep": {
+          "type": "number",
+          "description": "Largest arc sweep in degrees for the radial layout (default 270)."
+        },
+        "innerRadius": {
+          "type": "number",
+          "description": "Center hole as a fraction of the radius (default 0.25)."
+        },
+        "labels": {
+          "type": "boolean",
+          "description": "Category labels and values (default true)."
+        },
+        "track": {
+          "type": "boolean",
+          "description": "Faint background track behind each arc — in the polar layout, the full-radius slot behind each wedge (default true)."
+        },
+        "format": {
+          "type": "string",
+          "description": "Number format for values."
+        }
+      },
+      "required": [
+        "type",
+        "encoding"
+      ],
+      "additionalProperties": false,
+      "description": "Radial bar — categories drawn as arcs around a shared center. In the default `radial` layout each category is a concentric track whose arc length is proportional to its `value` (progress rings); in the `polar` layout each category is an equal-angle wedge whose area is proportional to its value (a polar area / nightingale rose). Pass tidy rows of `{ category, value }`."
     },
     "RangeSelection": {
       "type": "object",
@@ -7429,6 +8733,248 @@
       "additionalProperties": false,
       "description": "Slope graph — a minimal \"before/after\" chart: each `series` is a line joining its `y` value across two (or a few) ordinal `x` positions, with direct end labels instead of a legend. Reads change-in-rank and rise/fall at a glance. Pass tidy rows of `{ x, y, series }` (one row per series per x position)."
     },
+    "SunburstSpec": {
+      "type": "object",
+      "properties": {
+        "data": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/Datum"
+          },
+          "description": "Row-oriented (tidy) data. Required for all charts/tables."
+        },
+        "transform": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/Transform"
+          },
+          "description": "Declarative data transforms applied to `data` (in order) before the chart is built — aggregate, bin, filter, fold, timeUnit. Reshape data *inside* the spec instead of pre-massaging the array, so encodings can reference fields the pipeline produces. Pure JSON; see Transform."
+        },
+        "theme": {
+          "$ref": "#/$defs/ThemeInput",
+          "description": "Theme name ('light' | 'dark') or a partial override object."
+        },
+        "palette": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "array",
+              "items": {
+                "type": "string"
+              }
+            }
+          ],
+          "description": "Named categorical palette ('graphein'|'colorblind'|'bright'|'muted') or an explicit array of series colors."
+        },
+        "dimensions": {
+          "$ref": "#/$defs/Dimensions"
+        },
+        "title": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "$ref": "#/$defs/TitleConfig"
+            }
+          ]
+        },
+        "description": {
+          "type": "string",
+          "description": "Accessible description (alt text) for the chart. Used verbatim as the chart's `aria-label`; when omitted, a concise label is synthesized from the type, title, and data. Agents should set this to convey the chart's intent."
+        },
+        "legend": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/LegendConfig"
+            },
+            {
+              "type": "boolean"
+            }
+          ]
+        },
+        "tooltip": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/TooltipConfig"
+            },
+            {
+              "type": "boolean"
+            }
+          ]
+        },
+        "axes": {
+          "$ref": "#/$defs/AxesConfig"
+        },
+        "animation": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/AnimationConfig"
+            },
+            {
+              "type": "boolean"
+            }
+          ]
+        },
+        "padding": {
+          "$ref": "#/$defs/Insets",
+          "description": "Extra padding around the plot area."
+        },
+        "background": {
+          "type": "string",
+          "description": "Background override (defaults to the theme background)."
+        },
+        "sketch": {
+          "anyOf": [
+            {
+              "type": "boolean"
+            },
+            {
+              "$ref": "#/$defs/SketchConfig"
+            }
+          ],
+          "description": "Render the chart in a hand-drawn (\"sketch\") style — wobbly outlines, hachure fills, and a handwriting font. `true` uses the defaults; pass a `SketchConfig` to tune it. Omit (or `false`) for the default clean rendering."
+        },
+        "debug": {
+          "anyOf": [
+            {
+              "type": "boolean"
+            },
+            {
+              "$ref": "#/$defs/DebugConfig"
+            }
+          ],
+          "description": "Replace the chart with an interactive **debug view** — a live preview of the real chart alongside the resolved spec (JSON), a sample of the data (with inferred column types and row count), validation errors/warnings, render-report diagnostics, and the plain-English summary. `true` shows every panel; pass a DebugConfig to select panels or cap the data sample. Omit (or `false`) to render normally. The original `type` is preserved, so clearing the flag restores the chart. Rich HTML view in the browser; headless PNG export (`@graphein/node`) gets a simple text fallback."
+        },
+        "params": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/SelectionParam"
+          },
+          "description": "Named selections this visual publishes. Clicking marks, brushing, or changing a slicer updates the param's value on the shared selection store, which other visuals can consume via BaseSpec.highlight or BaseSpec.filter. Pure data — no callbacks."
+        },
+        "highlight": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/HighlightConfig"
+            },
+            {
+              "type": "array",
+              "items": {
+                "$ref": "#/$defs/HighlightConfig"
+              }
+            }
+          ],
+          "description": "Emphasize rows matching a selection and dim the rest. References a param by name (typically published by another visual for cross-highlighting). An array unions several sources: a row is emphasized if it matches *any* active one."
+        },
+        "filter": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/FilterClause"
+          },
+          "description": "Subset this visual's rows to those matching every clause (logical AND). Each clause is a named param (cross-filter) or a literal predicate."
+        },
+        "type": {
+          "type": "string",
+          "const": "sunburst"
+        },
+        "levels": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "description": "Hierarchy fields, from the innermost ring to the outermost."
+        },
+        "encoding": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "value": {
+              "$ref": "#/$defs/FieldDef",
+              "description": "Magnitude channel (Sankey link value / generic measure)."
+            },
+            "x": {
+              "$ref": "#/$defs/FieldDef"
+            },
+            "y": {
+              "$ref": "#/$defs/FieldDef"
+            },
+            "y2": {
+              "$ref": "#/$defs/FieldDef",
+              "description": "Upper bound for ranged area / band marks."
+            },
+            "color": {
+              "$ref": "#/$defs/FieldDef",
+              "description": "Color channel (series color or continuous color)."
+            },
+            "size": {
+              "$ref": "#/$defs/FieldDef",
+              "description": "Size channel (bubble radius)."
+            },
+            "series": {
+              "$ref": "#/$defs/FieldDef",
+              "description": "Splits data into multiple series (multi-line, grouped/stacked bars)."
+            },
+            "theta": {
+              "$ref": "#/$defs/FieldDef",
+              "description": "Pie/donut angular measure."
+            },
+            "label": {
+              "$ref": "#/$defs/FieldDef",
+              "description": "Text/label channel."
+            },
+            "source": {
+              "$ref": "#/$defs/FieldDef",
+              "description": "Sankey link source node."
+            },
+            "target": {
+              "$ref": "#/$defs/FieldDef",
+              "description": "Sankey link target node."
+            },
+            "key": {
+              "$ref": "#/$defs/FieldDef",
+              "description": "Geographic key matching a GeoJSON feature (choropleth)."
+            },
+            "stage": {
+              "$ref": "#/$defs/FieldDef",
+              "description": "Funnel stage (ordered category, one bar per stage)."
+            }
+          },
+          "required": [
+            "value"
+          ]
+        },
+        "innerRadius": {
+          "type": "number",
+          "description": "Center hole as a fraction of the radius (default 0.32); it shows the total."
+        },
+        "labels": {
+          "type": "boolean",
+          "description": "Arc labels where they fit (default true)."
+        },
+        "sort": {
+          "type": "string",
+          "enum": [
+            "value",
+            "data"
+          ],
+          "description": "Order sibling arcs by descending value (default) or keep data order."
+        },
+        "format": {
+          "type": "string",
+          "description": "Number format for values."
+        }
+      },
+      "required": [
+        "type",
+        "levels",
+        "encoding"
+      ],
+      "additionalProperties": false,
+      "description": "Sunburst — a hierarchy as concentric rings: the innermost ring splits the total by the first of `levels`, and each ring outward subdivides its parent's arc by the next level, so nested part-to-whole reads from the center out. Arc angles are proportional to the summed `value`. Pass tidy leaf rows carrying every level field, e.g. `{ region, country, sales }` with `levels: ['region', 'country']`."
+    },
     "TableColumn": {
       "type": "object",
       "properties": {
@@ -7995,6 +9541,10 @@
       "properties": {
         "show": {
           "type": "boolean"
+        },
+        "focus": {
+          "type": "boolean",
+          "description": "Focus what's under the pointer while hovering: the hovered bar group, stage or slice — or the nearest series — stays vivid while the rest of the plot recedes (default true). `false` keeps the tooltip and crosshair without dimming anything."
         }
       },
       "additionalProperties": false
@@ -8271,18 +9821,18 @@
         },
         "color": {
           "type": "string",
-          "description": "Line color. Defaults to the series color (grouped) or a muted ink."
+          "description": "Line color. Defaults to the series color (grouped) or a muted ink, drawn slightly translucent so the fit reads as a derived overlay; an explicit color is drawn opaque."
         },
         "strokeWidth": {
           "type": "number",
-          "description": "Line width in px (default 2)."
+          "description": "Line width in px (default 1.5)."
         },
         "strokeDash": {
           "type": "array",
           "items": {
             "type": "number"
           },
-          "description": "Dash pattern; `[]` is solid (the default)."
+          "description": "Dash pattern (default `[6, 4]`, dashed); `[]` draws a solid line."
         }
       },
       "additionalProperties": false,

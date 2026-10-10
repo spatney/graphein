@@ -1,28 +1,95 @@
 import type { Surface } from '../render/surface';
+import type { Rect } from '../types';
 import { fontString } from '../render/text';
 import { TICK_SIZE } from '../layout';
 import type { CartesianModel } from '../runtime/cartesian';
+import { CHROME_VISIBLE, chromeMorph, stashChrome, visibleItems } from '../render/chromeMotion';
 import { drawLegend } from './legend';
 import { drawAxisTitles, drawTitle } from './title';
 import { flatLabelBounds, placeXLabels, resolveXLabels, thinGutterTicks } from './tickLabels';
-import { addText } from './text';
+import { addText, type TextOptions } from './text';
+import { AXIS_LABELS, AXIS_SCALES, blendItems, lerpRect, morphedModel, tickKey, type AxisItem, type ScaleFrame } from './morph';
+
+/** A tick label as drawn, keyed by its tick value so a morph can carry it to its new place. */
+interface LabelItem extends AxisItem {
+  /** The axis whose scale places the label's value. */
+  axis: 'x' | 'y';
+  /** The text-box coordinate that moves with the tick. */
+  along: 'left' | 'top';
+  /** The plot the label was laid out against (its gutter edge / baseline). */
+  plot: Rect;
+  font: string;
+  opts: TextOptions;
+}
 
 /** Draw all overlay text: tick labels, axis titles, chart title, legend. */
 export function drawOverlay(surface: Surface, model: CartesianModel): void {
-  drawGutterTickLabels(surface, model);
-  drawBottomTickLabels(surface, model);
-  drawAxisTitles(surface, model);
+  drawTickLabels(surface, model, [...gutterTickLabels(surface, model), ...bottomTickLabels(surface, model)]);
+  // While a morph draws, axis titles stay centred on the moving plot.
+  drawAxisTitles(surface, morphedModel(surface, model));
   drawTitle(surface, model.frame, model.spec, model.tokens);
   recordDroppedLegend(surface, model);
   if (model.frame.legendItems) drawLegend(surface, model.frame.legendItems, model);
 }
 
 /**
- * Draw the tick labels that live in the left gutter. Horizontal bar charts
- * swap category/value axes, so the required/axis metadata follows the model
+ * Paint tick labels. While a morph is drawing, labels glide with their ticks:
+ * shared labels move between positions, new ones slide in from where their value
+ * sat on the outgoing scale while fading in, and gone ones fade out toward the
+ * new scale. Across the axis they follow the moving plot edge, so a gutter that
+ * widens (say "3" → "3,000") or a baseline that rises carries the labels along.
+ */
+function drawTickLabels(surface: Surface, model: CartesianModel, items: LabelItem[]): void {
+  const morph = model.sketch ? null : chromeMorph<LabelItem[]>(surface, AXIS_LABELS);
+  const scales = morph ? chromeMorph<ScaleFrame>(surface, AXIS_SCALES) : null;
+  if (!morph || !scales) {
+    for (const item of items) addText(surface, item.font, item.opts);
+    stashChrome(surface, AXIS_LABELS, items);
+    return;
+  }
+  const same = (a: LabelItem, b: LabelItem) => a.along === b.along && a.opts.text === b.opts.text;
+  const blendAxis = (axis: 'x' | 'y') => blendItems(
+    morph.from.filter((item) => item.axis === axis),
+    items.filter((item) => item.axis === axis),
+    morph.t,
+    axis === 'x' ? scales.from.xAt : scales.from.yAt,
+    axis === 'x' ? (v) => model.x.pixel(v) : (v) => model.y.pixel(v),
+    same,
+  );
+  // Ticks sliding in from beyond the plot (or out past it) stay hidden there, as
+  // their clipped gridlines do, instead of drifting over the legend or title.
+  const plot = lerpRect(scales.from.plot, model.plot, morph.t);
+  const within = (item: LabelItem, pos: number): number => {
+    const [lo, hi] = item.along === 'top' ? [plot.y, plot.y + plot.height] : [plot.x, plot.x + plot.width];
+    const outside = pos < lo ? lo - pos : pos > hi ? pos - hi : 0;
+    return Math.max(0, 1 - outside / 10);
+  };
+  /** The label's cross-axis coordinate, moved from its own plot edge to the blended one. */
+  const across = (item: LabelItem): Partial<TextOptions> => {
+    if (item.along === 'left') return { top: (item.opts.top ?? 0) + (plot.y + plot.height) - (item.plot.y + item.plot.height) };
+    // Gutter labels are right-aligned against the plot's left edge.
+    const shift = plot.x - item.plot.x;
+    return item.opts.align === 'right' && item.opts.width !== undefined
+      ? { width: Math.max(0, item.opts.width + shift) }
+      : { left: (item.opts.left ?? 0) + shift };
+  };
+  const drawn = visibleItems([...blendAxis('y'), ...blendAxis('x')].map(({ item, pos, alpha }): LabelItem => ({
+    ...item,
+    pos,
+    alpha,
+    plot,
+    opts: { ...item.opts, ...across(item), [item.along]: (item.opts[item.along] ?? 0) + (pos - item.pos), opacity: alpha * within(item, pos) },
+  })));
+  for (const item of drawn) if ((item.opts.opacity ?? 1) > CHROME_VISIBLE) addText(surface, item.font, item.opts);
+  stashChrome(surface, AXIS_LABELS, drawn);
+}
+
+/**
+ * The tick labels that live in the left gutter. Horizontal bar charts swap
+ * category/value axes, so the required/axis metadata follows the model
  * orientation rather than a hard-coded x/y side.
  */
-function drawGutterTickLabels(surface: Surface, model: CartesianModel): void {
+function gutterTickLabels(surface: Surface, model: CartesianModel): LabelItem[] {
   const { plot, tokens } = model;
   const f = tokens.font;
   const horizontal = model.orientation === 'horizontal';
@@ -32,21 +99,30 @@ function drawGutterTickLabels(surface: Surface, model: CartesianModel): void {
   const gutterLabelsOn = horizontal
     ? model.spec.axes?.x?.labels !== false && model.spec.axes?.x?.show !== false
     : model.spec.axes?.y?.labels !== false && model.spec.axes?.y?.show !== false;
-  if (!gutterLabelsOn) return;
+  if (!gutterLabelsOn) return [];
 
   const smallFont = fontString(f.size.small, f.family, f.weight.normal);
   const gutterRight = plot.x - TICK_SIZE - 4;
   const kept = thinGutterTicks(gutterTicks, f.size.small);
+  const axis = horizontal ? 'x' : 'y';
   surface.labels?.omit({
     role: 'axis-label',
     reason: 'collision',
     required: horizontal && model.x.kind === 'band',
     count: gutterTicks.length - kept.length,
-    axis: horizontal ? 'x' : 'y',
+    axis,
     path: horizontal ? '/axes/x' : '/axes/y',
   });
-  for (const t of kept) {
-    addText(surface, smallFont, {
+  return kept.map((t) => ({
+    key: tickKey(t.value),
+    value: t.value,
+    pos: t.pos,
+    alpha: 1,
+    axis,
+    along: 'top',
+    plot,
+    font: smallFont,
+    opts: {
       left: 0,
       top: t.pos,
       width: Math.max(0, gutterRight),
@@ -56,17 +132,17 @@ function drawGutterTickLabels(surface: Surface, model: CartesianModel): void {
       align: 'right',
       transform: 'translateY(-50%)',
       role: 'axis-label',
-      axis: horizontal ? 'x' : 'y',
-    });
-  }
+      axis,
+    },
+  }));
 }
 
 /**
- * Draw bottom tick labels after resolving which scale occupies the bottom edge.
+ * Bottom tick labels after resolving which scale occupies the bottom edge.
  * The horizontal path lays out value ticks, while the vertical path lays out
  * category/time ticks and preserves rotated-label behavior.
  */
-function drawBottomTickLabels(surface: Surface, model: CartesianModel): void {
+function bottomTickLabels(surface: Surface, model: CartesianModel): LabelItem[] {
   const horizontal = model.orientation === 'horizontal';
   // Bottom tick labels: category ticks (vertical) or value ticks (horizontal).
   // Resolve each to a measured box, clamp the first/last so they never overflow
@@ -75,14 +151,13 @@ function drawBottomTickLabels(surface: Surface, model: CartesianModel): void {
   const bottomLabelsOn = horizontal
     ? model.spec.axes?.y?.labels !== false && model.spec.axes?.y?.show !== false
     : model.spec.axes?.x?.labels !== false && model.spec.axes?.x?.show !== false;
-  if (!bottomLabelsOn) return;
+  if (!bottomLabelsOn) return [];
 
-  if (horizontal) drawHorizontalBottomLabels(surface, model);
-  else drawVerticalBottomLabels(surface, model);
+  return horizontal ? horizontalBottomLabels(surface, model) : verticalBottomLabels(surface, model);
 }
 
 /** Bottom value-axis labels for horizontal bar charts. */
-function drawHorizontalBottomLabels(surface: Surface, model: CartesianModel): void {
+function horizontalBottomLabels(surface: Surface, model: CartesianModel): LabelItem[] {
   const { plot, tokens, frame } = model;
   const f = tokens.font;
   const smallFont = fontString(f.size.small, f.family, f.weight.normal);
@@ -97,8 +172,16 @@ function drawHorizontalBottomLabels(surface: Surface, model: CartesianModel): vo
     axis: 'y',
     path: '/axes/y',
   });
-  for (const p of placed) {
-    addText(surface, smallFont, {
+  return placed.map((p) => ({
+    key: tickKey(p.value),
+    value: p.value,
+    pos: p.pos,
+    alpha: 1,
+    axis: 'y',
+    along: 'left',
+    plot,
+    font: smallFont,
+    opts: {
       left: p.left,
       top,
       text: p.text,
@@ -108,12 +191,12 @@ function drawHorizontalBottomLabels(surface: Surface, model: CartesianModel): vo
       maxWidth: frame.xLabelMaxWidth,
       role: 'axis-label',
       axis: 'y',
-    });
-  }
+    },
+  }));
 }
 
 /** Bottom x-axis labels for the standard vertical cartesian orientation. */
-function drawVerticalBottomLabels(surface: Surface, model: CartesianModel): void {
+function verticalBottomLabels(surface: Surface, model: CartesianModel): LabelItem[] {
   const { plot, tokens, frame } = model;
   const f = tokens.font;
   const smallFont = fontString(f.size.small, f.family, f.weight.normal);
@@ -128,8 +211,16 @@ function drawVerticalBottomLabels(surface: Surface, model: CartesianModel): void
     axis: 'x',
     path: '/axes/x',
   });
-  for (const p of placed) {
-    addText(surface, smallFont, {
+  return placed.map((p) => ({
+    key: tickKey(p.value),
+    value: p.value,
+    pos: p.pos,
+    alpha: 1,
+    axis: 'x',
+    along: 'left',
+    plot,
+    font: smallFont,
+    opts: {
       left: p.left,
       top,
       text: p.text,
@@ -141,8 +232,8 @@ function drawVerticalBottomLabels(surface: Surface, model: CartesianModel): void
       maxWidth: frame.xLabelMaxWidth,
       role: 'axis-label',
       axis: 'x',
-    });
-  }
+    },
+  }));
 }
 
 /**

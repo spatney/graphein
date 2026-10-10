@@ -105,7 +105,8 @@ function repeatedRows(spec: ChartSpec, count: number): ChartSpec {
       row[field] = Math.abs(base) * (0.65 + ((i * 17) % 37) / 40);
     }
     for (const [index, field] of profile.nominal.entries()) {
-      if ((spec.type === 'slope' && field === 'period') || (spec.type === 'dumbbell' && field === 'group')) continue;
+      if ((spec.type === 'slope' && field === 'period') || (spec.type === 'dumbbell' && field === 'group') ||
+        (spec.type === 'radar' && field === 'product')) continue;
       if (spec.type === 'heatmap') row[field] = `${index ? 'Hour' : 'Day'} ${index ? i % 25 : Math.floor(i / 25)}`;
       else if (spec.type === 'matrix') row[field] = `${index ? 'Segment' : 'Region'} ${index ? i % 8 : Math.floor(i / 8)}`;
       else if (profile.kind === 'pair') row[field] = `Group ${Math.floor(i / 2)}`;

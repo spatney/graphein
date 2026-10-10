@@ -20,9 +20,69 @@ import { fontString, measureText } from '../render/text';
 import type { RenderContext } from './index';
 import type { Emphasis } from '../interaction/types';
 import { recordRuns } from '../render/evidence';
+import { lerp, lerpValue, mixColor, morphInput, morphKeyed, stashMorphFrame, type MorphPlan } from './morphFrame';
 
 const HIT_RADIUS = 8;
 const LABEL_GAP = 3;
+
+/** A point as drawn, keyed by its x category within the series. */
+interface SlopeMorphPoint extends SlopePoint {
+  key: string;
+  /** Marker fade for a vertex arriving or leaving within a persisting series. */
+  fade: number;
+}
+
+/** A series as drawn, keyed so an update carries its line to the new values. */
+interface SlopeMorphSeries {
+  key: string;
+  series: Omit<SlopeSeries, 'points'> & { points: SlopeMorphPoint[] };
+  /** Highlight alpha, carried so emphasis changes fade instead of snapping. */
+  emph: number;
+  /** Fade for series arriving or leaving mid-morph. */
+  alpha: number;
+}
+
+/** An x-sorted polyline's y at `x`, holding its end values outside it (`fallback` when empty). */
+function yOnLine(points: readonly SlopePoint[], x: number, fallback: number): number {
+  let i = 0;
+  while (i < points.length - 1 && points[i + 1].x <= x) i++;
+  const p = points[i];
+  const q = points[i + 1];
+  if (!p) return fallback;
+  if (!q || x <= p.x) return p.y;
+  return q.x > p.x ? lerp(p.y, q.y, (x - p.x) / (q.x - p.x)) : q.y;
+}
+
+/**
+ * One persisting series' vertices at `t`: shared categories glide, a new vertex
+ * rises out of the outgoing line at its own x and a dropped one settles onto the
+ * incoming line (their markers fading), so the path reshapes without snapping.
+ */
+function morphPoints(from: readonly SlopeMorphPoint[], to: readonly SlopeMorphPoint[], t: number): SlopeMorphPoint[] {
+  const { items, exits } = morphKeyed(from, to, t, {
+    lerp: (a, b, k) => ({
+      ...b,
+      x: lerp(a.x, b.x, k),
+      y: lerp(a.y, b.y, k),
+      value: lerpValue(a.value, b.value, k),
+      fade: lerp(a.fade, b.fade, k),
+    }),
+    enter: (b, k) => ({ ...b, y: lerp(yOnLine(from, b.x, b.y), b.y, k), fade: k }),
+    exit: (a, k) => ({ ...a, y: lerp(a.y, yOnLine(to, a.x, a.y), k), fade: a.fade * (1 - k) }),
+  });
+  return exits.length > 0 ? [...items, ...exits].sort((p, q) => p.x - q.x) : items;
+}
+
+const SLOPE_MORPH: MorphPlan<SlopeMorphSeries> = {
+  lerp: (a, b, t) => ({
+    key: b.key,
+    series: { ...b.series, color: mixColor(a.series.color, b.series.color, t), points: morphPoints(a.series.points, b.series.points, t) },
+    emph: lerp(a.emph, b.emph, t),
+    alpha: lerp(a.alpha, b.alpha, t),
+  }),
+  enter: (b, t) => ({ ...b, alpha: t }),
+  exit: (a, t) => ({ ...a, alpha: a.alpha * (1 - t) }),
+};
 
 interface LabelBlock<T> {
   item: T;
@@ -42,7 +102,12 @@ function retainsHalf(text: string, tokens: ThemeTokens, size: number, weight: nu
   return measureText(text, fontString(size, tokens.font.family, weight)).width <= budget * 2;
 }
 
-function drawLines(surface: Surface, model: SlopeModel, alphaOf: (series: SlopeSeries) => number): void {
+function drawLines(
+  surface: Surface,
+  model: SlopeModel,
+  alphaOf: (series: SlopeSeries) => number,
+  fadeOf: (point: SlopePoint) => number,
+): void {
   const ctx = surface.marks.ctx;
   const pen = model.sketch ? new RoughPen(ctx, model.sketch) : null;
   // Adaptive: line weight + endpoint dots scale with the plot so a slope reads
@@ -77,6 +142,8 @@ function drawLines(surface: Surface, model: SlopeModel, alphaOf: (series: SlopeS
     for (const p of points) {
       surface.evidence?.mark('point', p.x - dotR, p.y - dotR, dotR * 2, dotR * 2,
         series.color, alphaOf(series), model.plot, 1, undefined, alphaOf(series) < 1);
+      const fade = fadeOf(p);
+      if (fade !== 1) ctx.globalAlpha = alphaOf(series) * fade;
       if (pen) {
         pen.circle(p.x, p.y, dotR, { fill: series.color, stroke: series.color });
       } else {
@@ -88,6 +155,7 @@ function drawLines(surface: Surface, model: SlopeModel, alphaOf: (series: SlopeS
         ctx.fill();
         ctx.stroke();
       }
+      if (fade !== 1) ctx.globalAlpha = alphaOf(series);
     }
     ctx.globalAlpha = 1;
   }
@@ -256,11 +324,29 @@ export function drawSlope(
   const seriesField = slope.encoding.series.field;
   const alphaOf = (series: SlopeSeries): number =>
     emphasis ? (emphasis.match({ [seriesField]: series.value }) ? 1 : emphasis.dim) : 1;
+  // Update morph: lines travel from the ones on screen over the final axes; new
+  // series fade in where they land, removed ones fade out.
+  const finals = model.series.map((series): SlopeMorphSeries => ({
+    key: series.key,
+    series: { ...series, points: series.points.map((p) => ({ ...p, key: p.catKey, fade: 1 })) },
+    emph: alphaOf(series),
+    alpha: 1,
+  }));
+  const morph = morphInput<SlopeMorphSeries[]>(context);
+  const moved = morph ? morphKeyed(morph.from, finals, morph.t, SLOPE_MORPH) : null;
+  const shown = moved ? [...moved.exits, ...moved.items] : finals;
+  stashMorphFrame(surface, 'slope', shown);
+  const alphas = new Map<SlopeSeries, number>(shown.map((item) => [item.series, item.emph * item.alpha]));
+  const fades = new Map<SlopePoint, number>();
+  for (const item of shown) for (const p of item.series.points) if (p.fade !== 1) fades.set(p, p.fade);
+  // A series keeps its end labels while at least half shown (arrivals from halfway in, leavers until half faded).
+  const labelled = shown.filter((item) => item.alpha >= 0.5);
+  const emphOf = new Map<SlopeSeries, number>(labelled.map((item) => [item.series, item.emph]));
 
   drawAxesUnderlay(surface, model.base);
-  drawLines(surface, model, alphaOf);
+  drawLines(surface, { ...model, series: shown.map((item) => item.series) }, (s) => alphas.get(s) ?? 1, (p) => fades.get(p) ?? 1);
   drawOverlay(surface, model.base);
-  drawEndLabels(surface, model, alphaOf);
+  drawEndLabels(surface, { ...model, series: labelled.map((item) => item.series) }, (s) => emphOf.get(s) ?? 1);
 
   if (model.series.length === 0) return;
 
