@@ -81,7 +81,21 @@ export function checkGeneratedDocs(): string[] {
     .map(([file]) => file);
 }
 
-const isMain = process.argv[1] !== undefined && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url);
+const self = fileURLToPath(import.meta.url);
+// vite-node strips the script path from argv (argv[1] is its own entry: the
+// vite-node.mjs file on Windows, a node_modules/.bin/vite-node symlink elsewhere),
+// so a direct vite-node run counts as main too — unless vitest is importing this
+// module for the drift test.
+const entry = process.argv[1] ?? '';
+const realEntry = (() => {
+  try {
+    return fs.realpathSync(entry);
+  } catch {
+    return entry;
+  }
+})();
+const viaViteNode = !process.env.VITEST && [entry, realEntry].some((p) => /vite-node(\.m?js)?$/i.test(p));
+const isMain = viaViteNode || process.argv.slice(1).some((arg) => path.resolve(arg) === self);
 if (isMain) {
   if (process.argv.includes('--check')) {
     const drift = checkGeneratedDocs();
