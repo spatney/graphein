@@ -1,6 +1,49 @@
 # Upgrading
 
-## Behavior changes in this release
+## Behavior changes in 0.21.0
+
+Specs from 0.20 keep validating and rendering. This release adds chart types, makes
+motion the default when data changes, and polishes several renderers. Motion only
+affects the frames in between: the final frame equals an instant draw, so `report()`
+and headless output never depend on animation.
+
+### New chart types
+- `radar`, `gantt`, `sunburst`, `candlestick`, `bubbleMap` and `radialBar` join the
+  catalog (see [the spec reference](./spec-reference.md#chart-types)). The `ChartType`
+  and `ChartSpec` unions grow accordingly, so TypeScript code that switches exhaustively
+  over `ChartType` needs cases for them, and `listChartTypes()` returns them.
+- `MapProjection` gains `'albers'`, an equal-area conic fitted to the data's latitudes,
+  for `choropleth` and `bubbleMap`.
+- `gantt` and `candlestick` accept `annotations`, like the other axis charts.
+
+### Motion
+- A data change — `update()`, a cross-filter or highlight, a legend toggle — moves marks
+  from what is on screen to the new values instead of replaying the entrance or
+  cross-fading: bars grow and slide, lines reshape vertex by vertex, points glide, pie
+  slices re-balance, and every other canvas chart moves its keyed marks while labels
+  count to the new numbers. Custom charts with more than 5,000 rows, sketch mode and
+  debug views still cross-fade.
+- Axes, gridlines and tick labels glide to the new scale; reference lines, bands,
+  points and trendlines ride along, and annotations that appear or disappear fade. On
+  first render, annotations and trendlines draw in after the data and their labels
+  appear last.
+- `dashboard.update(next)` with the same views, layout, params and theme updates each
+  view in place, so views morph instead of re-mounting. Structural changes still rebuild.
+- Entrances are livelier: bars rise in a staggered wave, scatter points pop in (the
+  scatter entrance is now `'grow'` instead of `'wipe'`), and lines and areas draw on.
+- Hover focuses the marks under the pointer and recedes the rest; the tooltip, crosshair
+  and markers glide between positions. `tooltip: { focus: false }` keeps the tooltip
+  without dimming; sketch mode keeps the classic hover.
+- `animation: false` and `prefers-reduced-motion` still turn all of this off.
+
+### Rendering
+- Gauge arcs are drawn as true arcs, pie and donut slices honor rounded corners and
+  padding, sankey links use gradients, treemap tile borders are lighter, and trendline
+  R² labels avoid collisions. Charts using them look slightly different.
+- Full-turn arcs (a one-slice pie or donut, a full ring) are drawn as two half-turns,
+  which fixes their wedges coming out blank in `@graphein/node` PNGs.
+
+## Behavior changes in 0.20.0
 
 These changes fix bugs or make semantics consistent across the library. Most specs
 render the same; check the items below if your charts or integrations depend on them.
