@@ -1,5 +1,53 @@
 # Upgrading
 
+## Behavior changes in 0.22.0
+
+Specs from 0.21 keep validating and rendering. This release rebuilds the `table` and
+`matrix` visuals: the changes below alter what they show and add new options.
+
+### Matrix
+- Rows are stepped: every row group gets its own labeled row with an expand/collapse
+  chevron, and children are indented beneath it. Previously a multi-level matrix
+  without `subtotals` showed no parent labels at all.
+- With `subtotals`, group aggregates now sit on the group's own row. Set
+  `subtotalPosition: 'bottom'` to keep the closing "East Total" rows.
+- `showAs` denominators no longer include the grand-total column, which halved every
+  percentage whenever `grandTotals` was on.
+- The grand-total column stays last under `columnSort`, the grand-total row is pinned
+  to the bottom of the scroll area, and a matrix without `columns` labels its value
+  column with the measure label instead of "Grand Total". `columnSort` orders columns
+  within each column group, keeping nested headers.
+- Conditional formatting applies to the visible detail rows only (leaves and
+  collapsed groups, each scaled against its own level). Subtotal and grand-total
+  cells were previously colored against the leaf domain and saturated.
+- Row groups sort in natural label order (`Region 2` before `Region 10`); blank group
+  keys display as "(Blank)" and dates as formatted dates.
+- New: `expandDepth`, `rowSort`, `subtotalPosition`, `gridlines`; header clicks sort
+  rows; matrices are cross-filter sources in auto-wired dashboards.
+
+### Table
+- Percent-formatted measures (format `%` or suffix `%`) no longer default to a summed
+  total; set `total: 'mean'` (or another op) to show one.
+- Missing values sort last in both directions, and two columns over the same field
+  sort independently.
+- Small tables (up to 250 rows) render every row, so wrapped text keeps its height
+  and `report().evidence.data.deferredRows` is 0 for them.
+- New: `sparkline` columns, `frozenColumns`, `gridlines`, and row selection through
+  `params` (click or Enter/Space).
+
+### Both
+- Columns size to their header and content. Numbers are never ellipsized: a browser
+  table scrolls horizontally, and a static export drops trailing columns with a
+  "…N more columns" cue.
+- Data bars sit beside their value instead of under it, at a fixed height. Inferred
+  bar domains include zero, so bar length is proportional to the value; use
+  `baseline: 'min'` for the previous min-anchored bars.
+- `colorScale` with `diverging: true` and a sequential scheme (for example `teal`)
+  runs red → neutral → teal instead of falling back to red/blue. On dark themes,
+  light-neutral ramps are lightness-mirrored.
+- Restyled: muted headers, horizontal row rules (`gridlines`), tabular figures, row
+  hover, and a frame that hugs the content instead of filling the whole area.
+
 ## Behavior changes in 0.21.0
 
 Specs from 0.20 keep validating and rendering. This release adds chart types, makes
