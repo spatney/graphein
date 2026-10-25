@@ -1,23 +1,30 @@
 import { drawTitleBlock } from './chrome';
 import {
-  buildTable,
-  createSketchGridCanvas,
-  paintSketchGridOverlay,
+  buildColumnFormatter,
+  mountTable,
   paintTableCanvas,
   resolveConditionalDomain,
-  type BuildTableOptions,
+  resolveTableStyle,
+  sortRowIndices,
+  type DomTableOptions,
+  type HeaderCell,
+  type TableViewInput,
+  type ViewCell,
   type ViewColumn,
+  type ViewSparkline,
 } from './tableView';
+import type { RenderContext } from './index';
 import { resolveSketch } from '../spec/sketch';
 import type { Surface } from '../render/surface';
-import type { ChartSpec, TableSpec } from '../spec/types';
+import type { ChartSpec, TableColumn, TableSpec } from '../spec/types';
+import type { PointSelection } from '../spec/selection';
 import type { ThemeTokens } from '../theme';
-import type { Datum, FieldType, Size } from '../types';
-import { accessor, inferType, toNumber } from '../util/data';
+import type { Datum, FieldType, Rect, Size } from '../types';
+import { accessor, inferType, toKey, toNumber } from '../util/data';
+import { isNumberFormat } from '../format';
 import { aggregateValues } from '../pivot';
-
-const ROW_HEIGHT = 30;
-const BUFFER_ROWS = 8;
+import { applyPick } from '../interaction/select';
+import { makeMatcher } from '../interaction/predicate';
 
 interface TableDomState {
   sortState: TableSortState | null;
@@ -27,272 +34,325 @@ interface TableDomState {
   scrollLeft: number;
 }
 
-const tableStates = new WeakMap<Surface, TableDomState>();
-
 interface TableSortState {
+  /** Unique column id (duplicate fields stay distinguishable). */
   key: string;
   dir: 'asc' | 'desc';
 }
 
-export function drawTable(surface: Surface, spec: ChartSpec, tokens: ThemeTokens, size: Size): void {
+/** Column metadata derived once per dataset + column config, reused across redraws. */
+interface TablePrep {
+  columns: ViewColumn[];
+  read: Array<(row: Datum) => unknown>;
+  domains: Array<[number, number] | null>;
+  extremes: Array<[number, number] | null>;
+}
+
+const tableStates = new WeakMap<Surface, TableDomState>();
+const prepCache = new WeakMap<readonly Datum[], Map<string, TablePrep>>();
+
+export function drawTable(surface: Surface, spec: ChartSpec, tokens: ThemeTokens, size: Size, context?: RenderContext): void {
   if (spec.type !== 'table') return;
   surface.evidence?.begin('rows');
   surface.evidence?.data(0);
-  if (surface.headless) {
-    drawTableCanvas(surface, spec, tokens, size);
-    return;
-  }
-  renderTable(surface, spec, tokens, size);
+  const rect = drawTitleBlock(surface, tokens, size, spec.title);
+  if (surface.headless) drawTableCanvas(surface, spec, tokens, rect, context);
+  else renderTable(surface, spec, tokens, size, rect, context);
 }
 
-function drawTableCanvas(surface: Surface, spec: TableSpec, tokens: ThemeTokens, size: Size): void {
-  const rect = drawTitleBlock(surface, tokens, size, spec.title);
+function drawTableCanvas(surface: Surface, spec: TableSpec, tokens: ThemeTokens, rect: Rect, context?: RenderContext): void {
   const data = spec.data ?? [];
-  const columns = resolveColumns(data, spec);
-  const read = columns.map((column) => accessor(column.key));
-  const sortState = initialSortState(spec, columns);
-  const sortedRows = sortRows(data, columns, read, sortState);
-  const domains = columns.map((column, colIndex) =>
-    resolveConditionalDomain(
-      column.conditionalFormat,
-      data.map((row) => numericRaw(read[colIndex](row))),
-    ),
-  );
-
+  const prep = prepareTable(data, spec);
+  const sortState = initialSortState(spec, prep.columns);
+  const order = sortOrder(data, prep, sortState);
   paintTableCanvas({
+    ...viewInput(spec, tokens, rect, data, prep, order, sortState, context),
     ctx: surface.marks.ctx,
     evidence: surface.evidence,
     labels: surface.labels,
-    dataRepresentation: 'rows',
-    tokens,
-    rect,
-    columns,
-    rowCount: sortedRows.length,
-    getCell(rowIndex, colIndex) {
-      const value = read[colIndex](sortedRows[rowIndex]);
-      return { value, raw: conditionalRaw(value) };
-    },
-    striped: spec.striped === true,
-    conditionalDomains: domains,
-    headerRows: buildTableHeaderRows(columns),
-    footerRow: buildTotalsRow(sortedRows, columns, read, spec),
-    density: spec.density,
-    sketch: resolveSketch(spec),
   });
 }
 
-function renderTable(surface: Surface, spec: TableSpec, tokens: ThemeTokens, size: Size): void {
-  const rect = drawTitleBlock(surface, tokens, size, spec.title);
+function renderTable(surface: Surface, spec: TableSpec, tokens: ThemeTokens, size: Size, rect: Rect, context?: RenderContext): void {
   const data = spec.data ?? [];
-  const columns = resolveColumns(data, spec);
-  const read = columns.map((column) => accessor(column.key));
-  const sketch = resolveSketch(spec);
-  const state = tableStateFor(surface, spec, columns);
-  let sortState = state.sortState;
-  let sortedRows = sortRows(data, columns, read, sortState);
-  let footerRow = buildTotalsRow(sortedRows, columns, read, spec);
-  const domains = columns.map((column, colIndex) =>
-    resolveConditionalDomain(
-      column.conditionalFormat,
-      data.map((row) => numericRaw(read[colIndex](row))),
-    ),
-  );
-
-  const host = document.createElement('div');
-  surface.overlay.appendChild(host);
-
-  const headerRowCount = buildTableHeaderRows(columns)?.length ?? 1;
-  const overlay = sketch ? createSketchGridCanvas(rect) : null;
-  if (overlay) surface.overlay.appendChild(overlay.canvas);
-
-  let frame = 0;
-  const renderWindow = (): void => {
+  const prep = prepareTable(data, spec);
+  const state = tableStateFor(surface, spec, prep.columns);
+  let order = sortOrder(data, prep, state.sortState);
+  const resetEvidence = () => {
     surface.evidence?.reset(size, data.length, spec.background ?? tokens.color.background);
     surface.evidence?.begin('rows');
-    // Keep title chrome once; windowed body labels are replaced, not accumulated on scroll.
     if (surface.labels) surface.labels.records.splice(0, surface.labels.records.length,
       ...surface.labels.records.filter((l) => l.role === 'title' || l.role === 'subtitle'));
-    const scrollTop = host.scrollTop || 0;
-    const rowHeight = densityRowHeight(spec.density);
-    const start = Math.max(0, Math.floor(scrollTop / rowHeight) - BUFFER_ROWS);
-    const visible = Math.ceil(Math.max(rect.height, host.clientHeight || rect.height) / rowHeight) + BUFFER_ROWS * 2;
-    const end = Math.min(sortedRows.length, start + visible);
-    const buildOpts: BuildTableOptions = {
-      container: host,
-      evidence: surface.evidence,
-      labels: surface.labels,
-      dataRepresentation: 'rows',
-      tokens,
-      rect,
-      columns,
-      rowCount: sortedRows.length,
-      getCell(rowIndex, colIndex) {
-        const value = read[colIndex](sortedRows[rowIndex]);
-        return { value, raw: conditionalRaw(value) };
-      },
-      striped: spec.striped === true,
-      stickyHeader: spec.stickyHeader !== false,
-      onSort(colIndex) {
-        const key = columns[colIndex]?.key;
-        if (!key) return;
-        const previous = sortState;
-        sortState =
-          previous?.key === key
-            ? { key, dir: previous.dir === 'asc' ? 'desc' : 'asc' }
-            : { key, dir: 'asc' };
-        state.sortState = sortState;
-        sortedRows = sortRows(data, columns, read, sortState);
-        footerRow = buildTotalsRow(sortedRows, columns, read, spec);
-        host.scrollTop = 0;
-        state.scrollTop = 0;
-        renderWindow();
-      },
-      sortState: sortStateForView(sortState, columns),
-      conditionalDomains: domains,
-      headerRows: buildTableHeaderRows(columns),
-      footerRow,
-      density: spec.density,
-      visibleRange: { start, end, rowHeight },
-      sketch,
-    };
-    buildTable(buildOpts);
-    if (state.scrollLeft && host.scrollLeft !== state.scrollLeft) host.scrollLeft = state.scrollLeft;
-    surface.collectEvidence = () => {
-      surface.evidence?.reset(size, data.length, spec.background ?? tokens.color.background);
-      surface.evidence?.begin('rows');
-      if (surface.labels) surface.labels.records.splice(0, surface.labels.records.length,
-        ...surface.labels.records.filter((l) => l.role === 'title' || l.role === 'subtitle'));
-      buildOpts.refreshEvidence?.();
-    };
-    if (sketch && overlay?.ctx) {
-      paintSketchGridOverlay(overlay.ctx, {
-        sketch,
-        tokens,
-        rect,
-        dpr: overlay.dpr,
-        columns,
-        widths: buildOpts.widths ?? [],
-        rowCount: sortedRows.length,
-        headerRowCount,
-        hasFooter: Boolean(footerRow),
-        density: spec.density,
-        scrollLeft: host.scrollLeft || 0,
-        scrollTop,
-      });
-    }
-
   };
-
-  host.addEventListener('scroll', () => {
-    state.scrollTop = host.scrollTop || 0;
-    state.scrollLeft = host.scrollLeft || 0;
-    if (frame !== 0) return;
-    frame = requestFrame(() => {
-      frame = 0;
-      renderWindow();
-    });
+  const select = context?.store && context.param
+    ? { store: context.store, param: context.param, def: context.def ?? { type: 'point' as const } }
+    : null;
+  const options = (): DomTableOptions => ({
+    ...viewInput(spec, tokens, rect, data, prep, order, state.sortState, context),
+    container: surface.overlay,
+    evidence: surface.evidence,
+    labels: surface.labels,
+    stickyHeader: spec.stickyHeader !== false,
+    scrollTop: state.scrollTop,
+    scrollLeft: state.scrollLeft,
+    onScroll(top, left) {
+      state.scrollTop = top;
+      state.scrollLeft = left;
+    },
+    onSort(colIndex) {
+      const id = prep.columns[colIndex]?.id;
+      if (!id) return;
+      const previous = state.sortState;
+      state.sortState = previous?.key === id ? { key: id, dir: previous.dir === 'asc' ? 'desc' : 'asc' } : { key: id, dir: 'asc' };
+      order = sortOrder(data, prep, state.sortState);
+      view.host.scrollTop = 0;
+      state.scrollTop = 0;
+      resetEvidence();
+      view.update(options());
+    },
+    onRowClick: select ? (row) => {
+      const datum = data[order[row]];
+      if (!datum) return;
+      const fields = select.def.fields?.length ? select.def.fields : identityFields(prep.columns);
+      if (!fields.length) return;
+      const pick: PointSelection = { kind: 'point', fields, tuples: [fields.map((field) => accessor(field)(datum))] };
+      applyPick(select, pick);
+      resetEvidence();
+      view.update(options());
+    } : undefined,
   });
-
-  renderWindow();
-  if (state.scrollTop) host.scrollTop = state.scrollTop;
-  if (state.scrollLeft) host.scrollLeft = state.scrollLeft;
+  const view = mountTable(options());
+  surface.collectEvidence = () => {
+    resetEvidence();
+    view.recordEvidence();
+  };
 }
-
+
+function viewInput(
+  spec: TableSpec,
+  tokens: ThemeTokens,
+  rect: Rect,
+  data: readonly Datum[],
+  prep: TablePrep,
+  order: readonly number[],
+  sortState: TableSortState | null,
+  context?: RenderContext,
+): TableViewInput {
+  const style = resolveTableStyle(tokens, spec.density, spec.gridlines);
+  const emphasis = context?.emphasis ?? null;
+  const own = context?.param ? context.store?.get(context.param) ?? null : null;
+  const selected = own ? makeMatcher(own) : null;
+  const sortCol = sortState ? prep.columns.findIndex((column) => column.id === sortState.key) : -1;
+  return {
+    tokens,
+    rect,
+    columns: prep.columns,
+    rowCount: order.length,
+    getCell(rowIndex, colIndex) {
+      const value = prep.read[colIndex](data[order[rowIndex]]);
+      return { value, raw: conditionalRaw(value) };
+    },
+    highlighted: emphasis || selected
+      ? (row) => {
+        const datum = data[order[row]];
+        return Boolean(datum && ((selected?.(datum)) || emphasis?.match(datum)));
+      }
+      : undefined,
+    frozenColumns: Math.max(0, Math.min(prep.columns.length, Math.floor(spec.frozenColumns ?? 0))),
+    striped: spec.striped === true,
+    formatters: prep.columns.map((column, i) =>
+      buildColumnFormatter(column.conditionalFormat, prep.domains[i], tokens, style.color.background)),
+    extremes: prep.extremes,
+    headerRows: buildTableHeaderRows(prep.columns),
+    footerRow: buildTotalsRow(data, order, prep, spec),
+    density: spec.density,
+    gridlines: spec.gridlines,
+    sortState: sortCol >= 0 && sortState ? { col: sortCol, dir: sortState.dir } : undefined,
+    sketch: resolveSketch(spec),
+    dataRepresentation: 'rows',
+  };
+}
+
+function prepareTable(data: readonly Datum[], spec: TableSpec): TablePrep {
+  const signature = JSON.stringify(spec.columns ?? null);
+  let byConfig = prepCache.get(data);
+  const hit = byConfig?.get(signature);
+  if (hit) return hit;
+  const columns = resolveColumns(data, spec);
+  const read = columns.map((column) => accessor(column.key));
+  const domains: Array<[number, number] | null> = [];
+  const extremes: Array<[number, number] | null> = [];
+  columns.forEach((column, i) => {
+    const numeric = column.isMeasure || column.conditionalFormat;
+    if (!numeric || column.sparkline) {
+      domains.push(null);
+      extremes.push(null);
+      return;
+    }
+    let min = Infinity;
+    let max = -Infinity;
+    for (const row of data) {
+      const n = toNumber(read[i](row));
+      if (!Number.isFinite(n)) continue;
+      if (n < min) min = n;
+      if (n > max) max = n;
+    }
+    const extent: [number, number] | null = min === Infinity ? null : [min, max];
+    domains.push(column.conditionalFormat ? resolveConditionalDomain(column.conditionalFormat, extent ? extent : []) : null);
+    extremes.push(column.isMeasure ? extent : null);
+  });
+  const prep = { columns, read, domains, extremes };
+  if (!byConfig) {
+    byConfig = new Map();
+    prepCache.set(data, byConfig);
+  }
+  if (byConfig.size > 8) byConfig.clear();
+  byConfig.set(signature, prep);
+  return prep;
+}
+
+function sortOrder(data: readonly Datum[], prep: TablePrep, sortState: TableSortState | null): number[] {
+  const col = sortState ? prep.columns.findIndex((column) => column.id === sortState.key) : -1;
+  if (!sortState || col < 0) return Array.from({ length: data.length }, (_, i) => i);
+  const read = prep.read[col];
+  return sortRowIndices(data.length, (i) => read(data[i]), sortState.dir, prep.columns[col].type);
+}
+
 function tableStateFor(surface: Surface, spec: TableSpec, columns: readonly ViewColumn[]): TableDomState {
-      const specSortSignature = sortSignature(spec);
-      const columnSignature = columnsSignature(columns);
-      const state = tableStates.get(surface) ?? {
-        sortState: initialSortState(spec, columns),
-        specSortSignature,
-        columnSignature,
-        scrollTop: 0,
-        scrollLeft: 0,
-      };
-      tableStates.set(surface, state);
-      if (state.specSortSignature !== specSortSignature) {
-        state.sortState = initialSortState(spec, columns);
-        state.specSortSignature = specSortSignature;
-      }
-      if (state.columnSignature !== columnSignature) {
-        state.columnSignature = columnSignature;
-        state.scrollTop = 0;
-        state.scrollLeft = 0;
-      }
-      const sortedKey = state.sortState?.key;
-      if (sortedKey && !columns.some((column) => column.key === sortedKey)) {
-        state.sortState = initialSortState(spec, columns);
-      }
-      return state;
-}
+  const specSortSignature = sortSignature(spec);
+  const columnSignature = columns.map((column) => column.id).join('\u001f');
+  const state = tableStates.get(surface) ?? {
+    sortState: initialSortState(spec, columns),
+    specSortSignature,
+    columnSignature,
+    scrollTop: 0,
+    scrollLeft: 0,
+  };
+  tableStates.set(surface, state);
+  if (state.specSortSignature !== specSortSignature) {
+    state.sortState = initialSortState(spec, columns);
+    state.specSortSignature = specSortSignature;
+  }
+  if (state.columnSignature !== columnSignature) {
+    state.columnSignature = columnSignature;
+    state.scrollTop = 0;
+    state.scrollLeft = 0;
+  }
+  const sortedKey = state.sortState?.key;
+  if (sortedKey && !columns.some((column) => column.id === sortedKey)) {
+    state.sortState = initialSortState(spec, columns);
+  }
+  return state;
+}
 
 function resolveColumns(data: readonly Datum[], spec: TableSpec): ViewColumn[] {
-  const declared = spec.columns;
-  const declaredVisible = declared?.filter((column) => column.hidden !== true);
-  const fields = declaredVisible ? declaredVisible.map((column) => column.field) : Object.keys(data[0] ?? {});
-  return fields.map((field, index) => {
-    const declaredColumn = declaredVisible?.[index];
-    const type = declaredColumn?.type ?? inferColumnType(data, field);
-    const align = declaredColumn?.align ?? (type === 'quantitative' ? 'right' : 'left');
+  const declared = spec.columns?.filter((column) => column.hidden !== true);
+  const defs: TableColumn[] = declared ?? Object.keys(data[0] ?? {}).map((field) => ({ field }));
+  const seen = new Map<string, number>();
+  let previousGroup: string | undefined;
+  return defs.map((def, index) => {
+    const field = def.field;
+    const occurrence = seen.get(field) ?? 0;
+    seen.set(field, occurrence + 1);
+    const sparkline = resolveSparkline(def, data);
+    const type: FieldType = def.type ?? (sparkline ? 'nominal' : inferColumnType(data, field));
+    const isMeasure = type === 'quantitative' && !sparkline;
+    const align = def.align ?? (isMeasure ? 'right' : 'left');
+    const group = def.group;
+    const groupStart = index > 0 && (group ?? '') !== (previousGroup ?? '');
+    previousGroup = group;
     return {
       key: field,
-      title: declaredColumn?.title ?? field,
+      id: occurrence === 0 ? field : `${field}~${occurrence}`,
+      title: def.title ?? field,
       type,
       align,
-      format: declaredColumn?.format,
-      width: declaredColumn?.width,
-      conditionalFormat: declaredColumn?.conditionalFormat,
-      isMeasure: type === 'quantitative',
-      prefix: declaredColumn?.prefix,
-      suffix: declaredColumn?.suffix,
-      negativeStyle: declaredColumn?.negativeStyle,
-      sortable: declaredColumn?.sortable,
-      wrap: declaredColumn?.wrap,
-      group: declaredColumn?.group,
-    };
+      format: def.format,
+      width: def.width,
+      conditionalFormat: def.conditionalFormat,
+      isMeasure,
+      prefix: def.prefix,
+      suffix: def.suffix,
+      negativeStyle: def.negativeStyle,
+      sortable: def.sortable,
+      wrap: def.wrap,
+      group,
+      groupStart: groupStart && (declared ?? []).some((column) => column.group),
+      sparkline,
+      total: undefined,
+      totalOp: def.total,
+    } as ViewColumn & { totalOp?: TableColumn['total'] };
   });
 }
 
-function buildTableHeaderRows(columns: readonly ViewColumn[]) {
+function resolveSparkline(def: TableColumn, data: readonly Datum[]): ViewSparkline | undefined {
+  const spark = def.sparkline;
+  if (!spark) return undefined;
+  const cfg = spark === true ? {} : spark;
+  return { type: cfg.type ?? 'line', color: cfg.color, domain: cfg.domain === 'column' ? columnSparkDomain(def.field, data) : 'row' };
+}
+
+/** A shared sparkline scale spans every finite value in the column, so rows compare. */
+function columnSparkDomain(field: string, data: readonly Datum[]): [number, number] | 'row' {
+  const read = accessor(field);
+  let min = Infinity;
+  let max = -Infinity;
+  for (const row of data) {
+    const values = read(row);
+    if (!Array.isArray(values)) continue;
+    for (const v of values) {
+      const n = toNumber(v);
+      if (!Number.isFinite(n)) continue;
+      if (n < min) min = n;
+      if (n > max) max = n;
+    }
+  }
+  return min === Infinity ? 'row' : [min, max];
+}
+
+function buildTableHeaderRows(columns: readonly ViewColumn[]): HeaderCell[][] | undefined {
   if (!columns.some((column) => column.group)) return undefined;
-  const groups = [];
+  const groups: HeaderCell[] = [];
   let index = 0;
   while (index < columns.length) {
     const group = columns[index].group ?? '';
     let span = 1;
     while (index + span < columns.length && (columns[index + span].group ?? '') === group) span += 1;
-    groups.push({ title: group, colSpan: span, align: 'center' as const });
+    groups.push({ title: group, colSpan: span, align: 'center' });
     index += span;
   }
-  return [
-    groups,
-    columns.map((column, colIndex) => ({
-      title: column.title,
-      align: column.align,
-      colIndex,
-    })),
-  ];
+  return [groups, columns.map((column, colIndex) => ({ title: column.title, align: column.align, colIndex }))];
 }
 
-function buildTotalsRow(
-  rows: readonly Datum[],
-  columns: readonly ViewColumn[],
-  read: readonly ((row: Datum) => unknown)[],
-  spec: TableSpec,
-) {
+/** Percent-formatted measures are ratios: summing them is meaningless, so they total only on request. */
+function isRatioColumn(column: ViewColumn): boolean {
+  const format = column.format;
+  return (typeof format === 'string' && format.includes('%') && isNumberFormat(format)) || column.suffix?.trim() === '%';
+}
+
+function buildTotalsRow(data: readonly Datum[], order: readonly number[], prep: TablePrep, spec: TableSpec) {
   if (!spec.totals) return undefined;
   const label = typeof spec.totals === 'object' ? spec.totals.label ?? 'Total' : 'Total';
+  const columns = prep.columns as Array<ViewColumn & { totalOp?: TableColumn['total'] }>;
   const labelIndex = Math.max(0, columns.findIndex((column) => !column.isMeasure));
-  const declaredVisible = spec.columns?.filter((column) => column.hidden !== true);
   return {
-    cells: columns.map((column, colIndex) => {
+    kind: 'total' as const,
+    cells: columns.map((column, colIndex): ViewCell => {
       if (colIndex === labelIndex) return { value: label, raw: null, label: true };
-      const declared = declaredVisible?.find((entry) => entry.field === column.key);
-      const op = declared?.total === false ? false : declared?.total ?? (column.isMeasure ? 'sum' : false);
+      const op = column.totalOp === false ? false : column.totalOp ?? (column.isMeasure && !isRatioColumn(column) ? 'sum' : false);
       if (!op) return { value: null, raw: null };
-      const value = aggregateValues(rows.map((row) => read[colIndex](row)), op);
+      const read = prep.read[colIndex];
+      const value = aggregateValues(order.map((i) => read(data[i])), op);
       return { value, raw: value };
     }),
   };
+}
+
+/** Non-measure columns identify a row when a click publishes a selection. */
+function identityFields(columns: readonly ViewColumn[]): string[] {
+  const out: string[] = [];
+  for (const column of columns) if (!column.isMeasure && !column.sparkline && !out.includes(column.key)) out.push(column.key);
+  return out;
 }
 
 function inferColumnType(data: readonly Datum[], field: string): FieldType {
@@ -301,80 +361,17 @@ function inferColumnType(data: readonly Datum[], field: string): FieldType {
 
 function initialSortState(spec: TableSpec, columns: readonly ViewColumn[]): TableSortState | null {
   if (!spec.sort) return null;
-  return columns.some((column) => column.key === spec.sort?.field)
-    ? { key: spec.sort.field, dir: spec.sort.order ?? 'asc' }
-    : null;
-}
-
-function sortRows(
-  data: readonly Datum[],
-  columns: readonly ViewColumn[],
-  read: readonly ((row: Datum) => unknown)[],
-  sortState: TableSortState | null,
-): Datum[] {
-  if (!sortState) return [...data];
-  const col = columns.findIndex((column) => column.key === sortState.key);
-  if (col === -1) return [...data];
-  const dir = sortState.dir === 'asc' ? 1 : -1;
-  const column = columns[col];
-  const get = read[col];
-  return data
-    .map((row, index) => ({ row, index }))
-    .sort((left, right) => {
-      const cmp = compareValues(get(left.row), get(right.row), column.type);
-      return cmp === 0 ? left.index - right.index : cmp * dir;
-    })
-    .map((entry) => entry.row);
-}
-
-function sortStateForView(sortState: TableSortState | null, columns: readonly ViewColumn[]): { col: number; dir: 'asc' | 'desc' } | undefined {
-  if (!sortState) return undefined;
-  const col = columns.findIndex((column) => column.key === sortState.key);
-  return col === -1 ? undefined : { col, dir: sortState.dir };
+  const column = columns.find((c) => c.key === spec.sort?.field);
+  return column?.id ? { key: column.id, dir: spec.sort.order ?? 'asc' } : null;
 }
 
 function sortSignature(spec: TableSpec): string {
   return spec.sort ? `${spec.sort.field}\u001f${spec.sort.order ?? 'asc'}` : '';
 }
 
-function columnsSignature(columns: readonly ViewColumn[]): string {
-  return columns.map((column) => column.key).join('\u001f');
-}
-
-function compareValues(left: unknown, right: unknown, type?: FieldType): number {
-  if (left == null && right == null) return 0;
-  if (left == null) return 1;
-  if (right == null) return -1;
-  const ln = toNumber(left);
-  const rn = toNumber(right);
-  if (Number.isFinite(ln) && Number.isFinite(rn)) return ln === rn ? 0 : ln < rn ? -1 : 1;
-  if (type === 'temporal' || left instanceof Date || right instanceof Date) {
-    const lt = left instanceof Date ? left.getTime() : Date.parse(String(left));
-    const rt = right instanceof Date ? right.getTime() : Date.parse(String(right));
-    if (Number.isFinite(lt) && Number.isFinite(rt)) return lt === rt ? 0 : lt < rt ? -1 : 1;
-  }
-  return String(left).localeCompare(String(right), undefined, { numeric: true, sensitivity: 'base' });
-}
-
-function numericRaw(value: unknown): number | null {
-  const n = toNumber(value);
-  return Number.isFinite(n) ? n : null;
-}
-
 function conditionalRaw(value: unknown): number | string | null {
-  const n = numericRaw(value);
-  if (n != null) return n;
+  const n = toNumber(value);
+  if (Number.isFinite(n)) return n;
   if (value == null) return null;
-  return String(value);
+  return typeof value === 'object' ? toKey(value) : String(value);
 }
-
-function densityRowHeight(density: TableSpec['density']): number {
-  if (density === 'comfortable') return 36;
-  if (density === 'compact') return 24;
-  return ROW_HEIGHT;
-}
-
-function requestFrame(callback: () => void): number {
-  return typeof requestAnimationFrame === 'function' ? requestAnimationFrame(callback) : window.setTimeout(callback, 16);
-}
-

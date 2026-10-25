@@ -365,25 +365,62 @@ function validateMatrix(spec: Record<string, unknown>, ctx: ChartValidationConte
     if (spec.density !== undefined && !DENSITIES.includes(spec.density as string)) {
       err('density', 'Expected "comfortable", "standard", or "compact".', enumRepair('density', spec.density, DENSITIES));
     }
-    if (spec.columnSort !== undefined) {
-      if (!isObject(spec.columnSort)) {
-        err('columnSort', '"columnSort" must be an object { by, valueIndex?, order? }.');
-      } else {
-        if (spec.columnSort.by !== 'value' && spec.columnSort.by !== 'label') {
-          err('columnSort.by', 'Expected "value" or "label".');
-        }
-        if (
-          spec.columnSort.valueIndex !== undefined &&
-          (typeof spec.columnSort.valueIndex !== 'number' || !Number.isInteger(spec.columnSort.valueIndex) || spec.columnSort.valueIndex < 0)
-        ) {
-          err('columnSort.valueIndex', '"valueIndex" must be a non-negative integer.');
-        }
-        if (spec.columnSort.order !== undefined && spec.columnSort.order !== 'asc' && spec.columnSort.order !== 'desc') {
-          err('columnSort.order', 'Expected "asc" or "desc".');
-        }
-      }
+    validateGridlines(spec, err);
+    if (spec.subtotalPosition !== undefined && !SUBTOTAL_POSITIONS.includes(spec.subtotalPosition as string)) {
+      err('subtotalPosition', 'Expected "top" or "bottom".', enumRepair('subtotalPosition', spec.subtotalPosition, SUBTOTAL_POSITIONS));
     }
+    validateCount(spec, 'expandDepth', err);
+    validateAxisSort(spec, 'columnSort', err);
+    validateAxisSort(spec, 'rowSort', err);
   
+}
+
+const SUBTOTAL_POSITIONS = ['top', 'bottom'];
+const GRIDLINES = ['horizontal', 'vertical', 'both', 'none'];
+const SPARKLINE_TYPES = ['line', 'area', 'bar'];
+
+function validateGridlines(spec: Record<string, unknown>, err: Reporter): void {
+  if (spec.gridlines !== undefined && !GRIDLINES.includes(spec.gridlines as string)) {
+    err('gridlines', 'Expected "horizontal", "vertical", "both", or "none".', enumRepair('gridlines', spec.gridlines, GRIDLINES));
+  }
+}
+
+function validateCount(spec: Record<string, unknown>, key: string, err: Reporter): void {
+  const value = spec[key];
+  if (value !== undefined && (typeof value !== 'number' || !Number.isInteger(value) || value < 0)) {
+    err(key, `"${key}" must be a non-negative integer.`);
+  }
+}
+
+/** `columnSort` / `rowSort`: `{ by: 'value' | 'label', valueIndex?, order? }`. */
+function validateAxisSort(spec: Record<string, unknown>, key: 'columnSort' | 'rowSort', err: Reporter): void {
+  const sort = spec[key];
+  if (sort === undefined) return;
+  if (!isObject(sort)) {
+    err(key, `"${key}" must be an object { by, valueIndex?, order? }.`);
+    return;
+  }
+  if (sort.by !== 'value' && sort.by !== 'label') err(`${key}.by`, 'Expected "value" or "label".');
+  if (sort.valueIndex !== undefined &&
+    (typeof sort.valueIndex !== 'number' || !Number.isInteger(sort.valueIndex) || sort.valueIndex < 0)) {
+    err(`${key}.valueIndex`, '"valueIndex" must be a non-negative integer.');
+  }
+  if (sort.order !== undefined && sort.order !== 'asc' && sort.order !== 'desc') err(`${key}.order`, 'Expected "asc" or "desc".');
+}
+
+function validateSparkline(path: string, sparkline: unknown, err: Reporter): void {
+  if (sparkline === undefined || typeof sparkline === 'boolean') return;
+  if (!isObject(sparkline)) {
+    err(path, '"sparkline" must be a boolean or an object { type?, color?, domain? }.');
+    return;
+  }
+  if (sparkline.type !== undefined && !SPARKLINE_TYPES.includes(sparkline.type as string)) {
+    err(`${path}.type`, 'Expected "line", "area", or "bar".', enumRepair(`${path}.type`, sparkline.type, SPARKLINE_TYPES));
+  }
+  if (sparkline.color !== undefined && typeof sparkline.color !== 'string') err(`${path}.color`, '"color" must be a color string.');
+  if (sparkline.domain !== undefined && sparkline.domain !== 'row' && sparkline.domain !== 'column') {
+    err(`${path}.domain`, 'Expected "row" or "column".');
+  }
 }
 
 function validateTable(spec: Record<string, unknown>, ctx: ChartValidationContext): void {
@@ -413,6 +450,7 @@ function validateTable(spec: Record<string, unknown>, ctx: ChartValidationContex
             if (c.total !== undefined && c.total !== false && (typeof c.total !== 'string' || !AGG_OPS.includes(c.total))) {
               err(`columns[${i}].total`, `Expected false or one of: ${AGG_OPS.join(', ')}.`);
             }
+            validateSparkline(`columns[${i}].sparkline`, c.sparkline, err);
           }
         });
       }
@@ -420,6 +458,8 @@ function validateTable(spec: Record<string, unknown>, ctx: ChartValidationContex
     if (spec.density !== undefined && !DENSITIES.includes(spec.density as string)) {
       err('density', 'Expected "comfortable", "standard", or "compact".', enumRepair('density', spec.density, DENSITIES));
     }
+    validateGridlines(spec, err);
+    validateCount(spec, 'frozenColumns', err);
     if (spec.totals !== undefined && typeof spec.totals !== 'boolean') {
       if (!isObject(spec.totals)) {
         err('totals', '"totals" must be a boolean or an object { label? }.');

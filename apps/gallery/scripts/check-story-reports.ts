@@ -23,6 +23,11 @@ const ALLOWED_DIAGNOSTICS: AllowedDiagnostic[] = [
     code: 'labels-suppressed',
     reason: 'The static PNG intentionally captures the top of a scrollable pivot matrix; below-fold body values remain accessible in the live table.',
   },
+  {
+    id: 'matrix-sales-hierarchy',
+    code: 'labels-suppressed',
+    reason: 'The static PNG captures the top of a scrollable, partly expanded hierarchy; below-fold groups remain accessible in the live matrix.',
+  },
 ];
 
 function allowedReason(id: string, code: string): string | null {

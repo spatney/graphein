@@ -231,8 +231,12 @@ spans, presets (`auto`, `kpi-first`, `sidebar`), and page chrome (`maxWidth`,
   their values, defaulting to sum.
 - Table/matrix conditional-format icons are Unicode glyphs; `matrix.values[].showAs`
   computes row/column/total denominators from leaf cells without requiring totals.
-  DOM and headless table formatting match; browser sorting and scroll persist across
-  redraws, totals are cached, and matrix reports `deferredRows` for windowed rows.
+  DOM and headless table formatting match; browser sorting, scroll, and matrix
+  expand/collapse persist across redraws, and windowed rows report `deferredRows`.
+  Matrix rows are stepped (each group has its own row; `expandDepth`, `rowSort`,
+  `subtotalPosition`); conditional formats apply to the visible detail level. Table
+  values are never ellipsized — columns size to content, browsers scroll, static
+  exports drop columns with a cue. Array cells render as `sparkline` columns.
 - `pie`/donut `labels` accepts a `PieLabels` object — `placement:'auto'` (default)
   draws an **outside callout with a leader line** for any slice too thin to hold an
   inside label, so many small shares stay readable.

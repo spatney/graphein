@@ -24,17 +24,20 @@ const cases = {
   // Raised for six new chart types (radar, gantt, sunburst, candlestick, bubbleMap,
   // radialBar): their validators (~+1 KB gzip here and in repairSpec/recommendChart)
   // and their starter specs + capability metadata (~+2 KB gzip in listChartTypes).
+  // Raised again for the table/matrix rebuild: validation of sparkline columns,
+  // frozenColumns, gridlines, subtotalPosition, expandDepth and rowSort (~+0.3 KB
+  // gzip here and in repairSpec/recommendChart) plus their capability metadata.
   validateSpec: {
     code: "import { validateSpec } from 'graphein'; console.log(validateSpec({type:'bar',data:[],encoding:{x:{field:'a'},y:{field:'b'}}}).valid);",
-    budget: { min: 89023, gzip: 25964 },
+    budget: { min: 90093, gzip: 26277 },
   },
   repairSpec: {
     code: "import { repairSpec } from 'graphein'; console.log(repairSpec({type:'bart'}).spec.type);",
-    budget: { min: 112652, gzip: 33405 },
+    budget: { min: 113722, gzip: 33703 },
   },
   listChartTypesStarterSpec: {
     code: "import { listChartTypes, starterSpec } from 'graphein'; console.log(listChartTypes().length, starterSpec('bar').type);",
-    budget: { min: 35246, gzip: 9725 },
+    budget: { min: 35336, gzip: 9764 },
   },
   profileData: {
     code: "import { profileData } from 'graphein'; console.log(profileData([{a:1}]).rowCount);",
@@ -42,7 +45,7 @@ const cases = {
   },
   recommendChart: {
     code: "import { recommendChart } from 'graphein'; console.log(recommendChart([{a:'x',b:1}]).length);",
-    budget: { min: 108803, gzip: 32095 },
+    budget: { min: 109877, gzip: 32385 },
   },
   // Raised for the motion & fidelity pass: geometry morphs on update/cross-filter,
   // animated hover focus/glide, staggered entrances, rounded arcs and gradient
@@ -54,21 +57,25 @@ const cases = {
   // bubbleMap (with an Albers projection shared with choropleth) and radialBar —
   // each a full renderer with layout, labels, hover, entrance and keyed morph
   // (~+40 KB gzip), plus axis/gridline/annotation/trendline motion (~+6 KB gzip).
+  // Raised again for the table/matrix rebuild: a content-aware column layout
+  // engine, a pooled/windowed DOM renderer with frozen columns, sort and expand
+  // controls, a scoped theme-aware stylesheet and inline sparklines (~+10.5 KB gzip
+  // net, after slimmer pivot and conditional-format code saved ~2 KB gzip).
   render: {
     code: "import { render } from 'graphein'; console.log(typeof render);",
-    budget: { min: 689999, gzip: 243612 },
+    budget: { min: 716645, gzip: 254175 },
   },
   renderDashboard: {
     code: "import { renderDashboard } from 'graphein'; console.log(typeof renderDashboard);",
-    budget: { min: 717761, gzip: 252367 },
+    budget: { min: 744498, gzip: 262962 },
   },
   draft: {
     code: "import { draft } from 'graphein'; console.log(typeof draft);",
-    budget: { min: 768828, gzip: 268578 },
+    budget: { min: 795566, gzip: 279249 },
   },
   everything: {
     code: "import * as g from 'graphein'; console.log(Object.keys(g).length);",
-    budget: { min: 806390, gzip: 280941 },
+    budget: { min: 835210, gzip: 292366 },
   },
 };
 

@@ -31,7 +31,7 @@ import type {
 } from '../spec/selection';
 
 /** Chart types that support a click → point selection (mirror of `pick()`). */
-const PICKABLE = new Set<ChartSpec['type']>(['bar', 'area', 'line', 'scatter', 'pie', 'heatmap', 'box']);
+const PICKABLE = new Set<ChartSpec['type']>(['bar', 'area', 'line', 'scatter', 'pie', 'heatmap', 'box', 'matrix']);
 
 export function isSlicerType(type: ChartSpec['type']): boolean {
   return (SLICER_TYPES as readonly string[]).includes(type);
@@ -106,6 +106,9 @@ export function keyFields(spec: ChartSpec): string[] {
       const y = fieldOf(enc.y);
       return x && y ? [x, y] : [];
     }
+    case 'matrix':
+      // A row click selects its group path (an outer group selects fewer fields).
+      return Array.isArray(spec.rows) ? spec.rows.filter((field) => typeof field === 'string') : [];
     default:
       return [];
   }

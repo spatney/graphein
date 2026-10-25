@@ -285,6 +285,11 @@ export function stressExpectation(type: ChartType, mutation: StressMutationId, v
     if (type === 'matrix') suppress('axis-label', 'static-viewport', rows * 2, reason);
     expected.diagnostics.push({ code: 'unrepresented-data', max: 1, reason });
   }
+  if (type === 'matrix' && mutation === 'huge-numbers' && sizeId === 'tile') {
+    const reason = 'Twelve-digit aggregates are shown at full precision (table values are never ellipsized), so a 240px static tile cannot hold every value column. The trailing column and its header are dropped and disclosed by the continuation cue; the browser table scrolls instead.';
+    suppress('data-label', 'static-viewport', 2, reason, 1);
+    suppress('axis-label', 'static-viewport', 1, reason, 1);
+  }
   if (many && type === 'waterfall') expected.diagnostics.push({
     code: 'text-clipped', max: 1, maxAffected: 88,
     reason: 'Forty-four stages each have a category and signed-delta label. Both sets cannot retain full text in a finite band; every shortening must be disclosed.',

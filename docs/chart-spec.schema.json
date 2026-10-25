@@ -6511,7 +6511,7 @@
           "items": {
             "type": "string"
           },
-          "description": "Row grouping fields (hierarchical)."
+          "description": "Row grouping fields (hierarchical, outer → inner); each group gets its own labeled row."
         },
         "columns": {
           "type": "array",
@@ -6527,10 +6527,24 @@
           }
         },
         "subtotals": {
-          "type": "boolean"
+          "type": "boolean",
+          "description": "Show aggregated values on group rows (row groups) and subtotal columns (nested column groups)."
+        },
+        "subtotalPosition": {
+          "type": "string",
+          "enum": [
+            "top",
+            "bottom"
+          ],
+          "description": "Where row subtotals appear: on the group's own row (`'top'`, default) or a closing \"Total\" row (`'bottom'`)."
         },
         "grandTotals": {
-          "type": "boolean"
+          "type": "boolean",
+          "description": "Add a grand-total row (pinned to the bottom) and a grand-total column (always last)."
+        },
+        "expandDepth": {
+          "type": "number",
+          "description": "Row levels initially expanded; omit to expand all, `0` to show only collapsed top-level groups."
         },
         "density": {
           "type": "string",
@@ -6564,7 +6578,45 @@
           "required": [
             "by"
           ],
-          "additionalProperties": false
+          "additionalProperties": false,
+          "description": "Order leaf columns by label or by an aggregated measure; the grand-total column stays last."
+        },
+        "rowSort": {
+          "type": "object",
+          "properties": {
+            "by": {
+              "type": "string",
+              "enum": [
+                "value",
+                "label"
+              ]
+            },
+            "valueIndex": {
+              "type": "number"
+            },
+            "order": {
+              "type": "string",
+              "enum": [
+                "asc",
+                "desc"
+              ]
+            }
+          },
+          "required": [
+            "by"
+          ],
+          "additionalProperties": false,
+          "description": "Order sibling row groups at every level by label (default ascending) or by an aggregated measure."
+        },
+        "gridlines": {
+          "type": "string",
+          "enum": [
+            "horizontal",
+            "vertical",
+            "both",
+            "none"
+          ],
+          "description": "Cell rules: `'horizontal'` row separators (default), `'vertical'`, `'both'`, or `'none'`."
         }
       },
       "required": [
@@ -6578,19 +6630,22 @@
       "type": "object",
       "properties": {
         "field": {
-          "type": "string"
+          "type": "string",
+          "description": "Measure field to aggregate."
         },
         "op": {
           "$ref": "#/$defs/AggOp"
         },
         "label": {
-          "type": "string"
+          "type": "string",
+          "description": "Header label (defaults to `field`)."
         },
         "format": {
           "type": "string"
         },
         "conditionalFormat": {
-          "$ref": "#/$defs/ConditionalFormat"
+          "$ref": "#/$defs/ConditionalFormat",
+          "description": "Formats the visible detail rows — leaves, and collapsed groups scaled against their own hierarchy level. Expanded group subtotals, total columns and the grand-total row stay plain (bold)."
         },
         "prefix": {
           "type": "string"
@@ -6614,7 +6669,8 @@
             "percentOfRow",
             "percentOfColumn",
             "percentOfTotal"
-          ]
+          ],
+          "description": "Display each cell as a share of its row, column, or the grand total (leaf-cell denominators)."
         }
       },
       "required": [
@@ -8979,16 +9035,20 @@
       "type": "object",
       "properties": {
         "field": {
-          "type": "string"
+          "type": "string",
+          "description": "Field to display (dot paths read nested values)."
         },
         "title": {
-          "type": "string"
+          "type": "string",
+          "description": "Header label (defaults to `field`)."
         },
         "type": {
-          "$ref": "#/$defs/FieldType"
+          "$ref": "#/$defs/FieldType",
+          "description": "Field type; quantitative columns right-align, total, and use tabular figures."
         },
         "format": {
-          "type": "string"
+          "type": "string",
+          "description": "Number/date format hint for cell values."
         },
         "align": {
           "type": "string",
@@ -8999,16 +9059,19 @@
           ]
         },
         "width": {
-          "type": "number"
+          "type": "number",
+          "description": "Fixed column width in px; otherwise sized to the header and content."
         },
         "conditionalFormat": {
           "$ref": "#/$defs/ConditionalFormat"
         },
         "prefix": {
-          "type": "string"
+          "type": "string",
+          "description": "Text before formatted values (for example `$`)."
         },
         "suffix": {
-          "type": "string"
+          "type": "string",
+          "description": "Text after formatted values (for example `%`)."
         },
         "negativeStyle": {
           "type": "string",
@@ -9020,16 +9083,20 @@
           ]
         },
         "hidden": {
-          "type": "boolean"
+          "type": "boolean",
+          "description": "Drop the column from rendering."
         },
         "sortable": {
-          "type": "boolean"
+          "type": "boolean",
+          "description": "Set `false` to remove the header sort button."
         },
         "wrap": {
-          "type": "boolean"
+          "type": "boolean",
+          "description": "Allow multi-line text (tables small enough to render every row)."
         },
         "group": {
-          "type": "string"
+          "type": "string",
+          "description": "Header band spanning consecutive columns with the same group."
         },
         "total": {
           "anyOf": [
@@ -9040,13 +9107,53 @@
               "type": "boolean",
               "const": false
             }
-          ]
+          ],
+          "description": "Footer aggregation when `totals` is on. Defaults to `sum` for numeric columns, except percent-formatted ratios (format `%` or suffix `%`), which stay blank unless set explicitly (for example `mean`)."
+        },
+        "sparkline": {
+          "anyOf": [
+            {
+              "type": "boolean"
+            },
+            {
+              "$ref": "#/$defs/TableSparkline"
+            }
+          ],
+          "description": "Draw the cell's array of numbers as an inline sparkline instead of text."
         }
       },
       "required": [
         "field"
       ],
       "additionalProperties": false
+    },
+    "TableSparkline": {
+      "type": "object",
+      "properties": {
+        "type": {
+          "type": "string",
+          "enum": [
+            "line",
+            "area",
+            "bar"
+          ],
+          "description": "`'line'` (default), `'area'`, or `'bar'`."
+        },
+        "color": {
+          "type": "string",
+          "description": "Stroke/fill color (default: theme accent)."
+        },
+        "domain": {
+          "type": "string",
+          "enum": [
+            "row",
+            "column"
+          ],
+          "description": "`'row'` (default) scales each sparkline to its own range to show shape; `'column'` shares one scale so magnitudes compare across rows."
+        }
+      },
+      "additionalProperties": false,
+      "description": "Inline sparkline for a column whose cells hold arrays of numbers."
     },
     "TableSpec": {
       "type": "object",
@@ -9252,6 +9359,20 @@
         "stickyHeader": {
           "type": "boolean",
           "description": "Sticky header (default true)."
+        },
+        "gridlines": {
+          "type": "string",
+          "enum": [
+            "horizontal",
+            "vertical",
+            "both",
+            "none"
+          ],
+          "description": "Cell rules: `'horizontal'` row separators (default), `'vertical'`, `'both'`, or `'none'`."
+        },
+        "frozenColumns": {
+          "type": "number",
+          "description": "Leading columns pinned while the table scrolls horizontally (default 0)."
         }
       },
       "required": [

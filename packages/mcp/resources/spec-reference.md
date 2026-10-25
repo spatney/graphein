@@ -742,18 +742,24 @@ absolute change after the percentage (`BU ▼ -2% : -268`). `format`/`amountForm
 
 ### table
 
-Virtualized, sortable data table with per‑column formatting, alignment, and
-[conditional formatting](#conditional-formatting). Handles large row counts via
-windowing.
+Virtualized, sortable data table with per‑column formatting, alignment,
+[conditional formatting](#conditional-formatting), inline sparklines, and frozen
+columns. Small tables render every row; large ones window rows (only the visible
+slice is in the DOM) so 100k-row tables scroll and sort smoothly. Columns size to
+their header and content; numbers are never cut short — a browser table scrolls
+horizontally instead, and a static export drops trailing columns with a
+"…N more columns" cue.
 
 | Field | Type | Notes |
 | --- | --- | --- |
 | `columns` | `TableColumn[]` | Explicit columns; inferred from `data` keys when omitted. |
-| `sort` | `{ field, order? }` | `order`: `asc \| desc`. |
+| `sort` | `{ field, order? }` | `order`: `asc \| desc`. Header clicks toggle sort; missing values always sort last. |
 | `density` | `'comfortable' \| 'standard' \| 'compact'` | Row/header spacing preset. |
-| `totals` | `boolean \| { label? }` | Adds a sticky footer row; measure columns default to `sum`. |
+| `totals` | `boolean \| { label? }` | Adds a sticky footer row; additive measures default to `sum`. |
 | `striped` | `boolean` | Zebra striping (off by default — flat aesthetic). |
 | `stickyHeader` | `boolean` | Sticky header (default `true`). |
+| `gridlines` | `'horizontal' \| 'vertical' \| 'both' \| 'none'` | Cell rules (default `'horizontal'` row separators). |
+| `frozenColumns` | `number` | Leading columns pinned while the table scrolls horizontally (default `0`). |
 
 **`TableColumn`**
 
@@ -761,35 +767,49 @@ windowing.
 | --- | --- | --- |
 | `field` | `string` | **Required.** Column key. |
 | `title` | `string` | Header label (defaults to `field`). |
-| `type` | `FieldType` | Affects default alignment/formatting. |
+| `type` | `FieldType` | Affects default alignment/formatting. Quantitative columns right-align with tabular figures. |
 | `format` | `string` | [Format hint](#format-mini-language). |
 | `align` | `'left' \| 'center' \| 'right'` | Cell/text alignment. |
-| `width` | `number` | Fixed column width in px. |
+| `width` | `number` | Fixed column width in px (otherwise sized to the header and content). |
 | `conditionalFormat` | `ConditionalFormat` | In‑cell bar, color scale, icons, or rules. |
 | `prefix` / `suffix` | `string` | Display text around formatted numeric values (for example `$`, `%`). |
 | `negativeStyle` | `'sign' \| 'parens' \| 'red' \| 'parens-red'` | Negative number display. |
 | `hidden` | `boolean` | Drops the column from rendering. |
 | `sortable` | `boolean` | Set `false` to remove the sort button for that column. |
-| `wrap` | `boolean` | Allows multi-line cell text. |
+| `wrap` | `boolean` | Allows multi-line cell text (tables small enough to render every row). |
 | `group` | `string` | Adds a top header band spanning consecutive columns with the same group. |
-| `total` | `AggOp \| false` | Footer aggregation when `totals` is enabled. |
+| `total` | `AggOp \| false` | Footer aggregation when `totals` is enabled. Defaults to `sum` for numeric columns, except percent-formatted ratios (format `%`, or suffix `%`), which stay blank unless set (for example `mean`). |
+| `sparkline` | `boolean \| { type?, color?, domain? }` | Draw the cell's array of numbers as an inline `'line'` (default), `'area'`, or `'bar'` sparkline. `domain:'row'` (default) scales each row to its own range; `'column'` shares one scale so rows compare. |
+
+With a `params` selection, clicking a row (or pressing Enter/Space on a focused row)
+publishes a point selection on `params[0].select.fields`, defaulting to the
+non-numeric columns; selected rows are tinted. A table that consumes a `highlight`
+tints the matching rows.
 
 → [`examples/table.json`](./examples/table.json)
 
 ### matrix
 
 Pivot/cross‑tab: hierarchical row & column groups, aggregated measures, and
-subtotals/grand totals — rendered through the table engine.
+subtotals/grand totals — rendered through the table engine. Rows are **stepped**:
+every group gets its own labeled row with an expand/collapse chevron, children are
+indented beneath it, and a collapsed group shows its aggregate. Clicking a header
+sorts rows within every level by that column (the row header sorts by label). The
+grand-total row is pinned to the bottom and the grand-total column is always last.
 
 | Field | Type | Notes |
 | --- | --- | --- |
 | `rows` | `string[]` | **Required.** Row grouping fields (hierarchical, outer→inner). |
 | `columns` | `string[]` | Column grouping fields (hierarchical). |
 | `values` | `MatrixValueDef[]` | **Required.** Measures to aggregate. |
-| `subtotals` | `boolean` | Group subtotals. |
-| `grandTotals` | `boolean` | Overall totals row/column. |
+| `subtotals` | `boolean` | Show group aggregates on group rows, and subtotal columns for nested column fields. |
+| `subtotalPosition` | `'top' \| 'bottom'` | Row subtotals on the group's own row (`'top'`, default) or in a closing "… Total" row. |
+| `grandTotals` | `boolean` | Overall totals row (pinned to the bottom) and column (last). |
+| `expandDepth` | `number` | Row levels initially expanded; omit to expand all, `0` to show collapsed top-level groups. |
+| `rowSort` | `{ by:'value'\|'label', valueIndex?, order? }` | Order sibling groups at every level (default label ascending, natural order). |
+| `columnSort` | `{ by:'value'\|'label', valueIndex?, order? }` | Sort leaf columns within each column group by label or aggregated measure. |
 | `density` | `'comfortable' \| 'standard' \| 'compact'` | Row/header spacing preset. |
-| `columnSort` | `{ by:'value'\|'label', valueIndex?, order? }` | Sort leaf columns by label or aggregated measure. |
+| `gridlines` | `'horizontal' \| 'vertical' \| 'both' \| 'none'` | Cell rules (default `'horizontal'`); column groups always get separators. |
 
 **`MatrixValueDef`**
 
@@ -799,10 +819,14 @@ subtotals/grand totals — rendered through the table engine.
 | `op` | `AggOp` | **Required.** Aggregation (`sum`, `mean`, `count`, …). |
 | `label` | `string` | Header label for the measure. |
 | `format` | `string` | [Format hint](#format-mini-language). |
-| `conditionalFormat` | `ConditionalFormat` | Per‑cell formatting. |
+| `conditionalFormat` | `ConditionalFormat` | Formats the visible detail rows — leaves, and collapsed groups scaled against their own level. Expanded group subtotals, total columns, and the grand-total row stay plain. |
 | `prefix` / `suffix` | `string` | Display text around formatted values. |
 | `negativeStyle` | `TableColumn['negativeStyle']` | Negative number display. |
-| `showAs` | `'value' \| 'percentOfRow' \| 'percentOfColumn' \| 'percentOfTotal'` | Display cell shares as percentages. Denominators are computed from leaf cells even when subtotals/grand totals are off. |
+| `showAs` | `'value' \| 'percentOfRow' \| 'percentOfColumn' \| 'percentOfTotal'` | Display cell shares as percentages. Denominators sum leaf cells (never total columns), even when subtotals/grand totals are off. |
+
+In a dashboard with `interactions:'auto'`, a matrix is a cross-filter source: clicking
+a row publishes its group path (outer groups select fewer fields), and clicking a
+value cell adds the column path. The selected group and its descendants are tinted.
 
 → [`examples/matrix.json`](./examples/matrix.json)
 
@@ -1426,6 +1450,17 @@ Used by `table` columns and `matrix` values.
 
 Icon glyphs are Unicode: arrows `▲ ▬ ▼`, triangles `▲ ▼`, dots/traffic lights `●` with green/amber/red tones.
 
+- **Bars sit beside their value**, in a lane shared by the whole column so lengths
+  compare; very narrow columns draw a translucent bar under the text instead. An
+  inferred domain includes zero (bar length ∝ value); mixed-sign columns diverge
+  from a zero line. `baseline:'min'` restores a min-anchored range.
+- **Color scales** keep the author's hue: `diverging:true` (or a `midpoint`) with a
+  sequential scheme such as `teal` runs red → neutral → teal; named diverging schemes
+  (`redblue`, `bluered`, `spectral`) are used as-is. On dark themes, ramps whose
+  neutral end is near-white are lightness-mirrored so low values sink into the
+  background and high values glow; cell text picks a 4.5:1 ink automatically, and
+  `target:'text'` colors are nudged to 4.5:1 against the background.
+
 ---
 
 ## Themes
@@ -1900,7 +1935,9 @@ mirror this surface.
 - **Layered canvases:** hover/crosshair and hover focus paint only an interaction
   layer, never the marks layer — so interaction never triggers a full redraw.
 - **Virtualized tables** window rows so `table`/`matrix` stay responsive at large
-  row counts.
+  row counts: scrolling rebinds a small pool of recycled rows (static styling lives
+  in one scoped stylesheet), sorting compares precomputed typed keys, and a matrix
+  builds its row/column hierarchy in the same single pass that aggregates the cube.
 
 ### Animation
 

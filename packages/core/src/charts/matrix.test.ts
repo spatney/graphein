@@ -1,10 +1,11 @@
 // @vitest-environment jsdom
 import { beforeAll, afterAll, describe, expect, it } from 'vitest';
 import { render } from '../runtime/render';
+import { renderToContext } from '../runtime/headless';
 import { validateSpec } from '../spec/validate';
 import type { MatrixSpec } from '../spec/types';
 import { computeShowAsValue } from './matrix';
-import { installCanvasStub, restoreCanvasStub } from '../test/canvasStub';
+import { createCanvasStub, installCanvasStub, restoreCanvasStub } from '../test/canvasStub';
 
 beforeAll(() => {
   installCanvasStub({ measure: (text) => String(text).length * 6 });
@@ -65,7 +66,7 @@ describe('render — matrix DOM', () => {
     return { container, inst };
   }
 
-  it('renders nested row and column headers with row subtotals and grand totals', () => {
+  it('renders nested row and column headers with stepped group rows and grand totals', () => {
     const { container, inst } = mount(matrixSpec({ subtotals: true, grandTotals: true }));
 
     const text = container.textContent ?? '';
@@ -74,11 +75,106 @@ describe('render — matrix DOM', () => {
     expect(text).toContain('Q1');
     expect(text).toContain('East');
     expect(text).toContain('Consumer');
-    expect(text).toContain('East Total');
+    expect(text).not.toContain('East Total');
     expect(text).toContain('Grand Total');
     expect(text).toContain('175');
     expect(text).toContain('290');
+    const groupRow = [...container.querySelectorAll('tbody tr')].find((tr) => tr.querySelector('th')?.textContent === 'East')!;
+    expect(groupRow.className).toContain('k-group');
+    expect(groupRow.querySelector('button.gtv-tog')?.getAttribute('aria-expanded')).toBe('true');
     expect(inst.report().ok).toBe(true);
+  });
+
+  it('labels every parent group even without subtotals, and supports closing subtotal rows', () => {
+    const plain = mount(matrixSpec());
+    const labels = [...plain.container.querySelectorAll('tbody th')].map((th) => th.textContent);
+    expect(labels).toEqual(['East', 'Consumer', 'Corporate', 'West', 'Consumer', 'Corporate']);
+
+    const bottom = mount(matrixSpec({ subtotals: true, subtotalPosition: 'bottom' }));
+    expect([...bottom.container.querySelectorAll('tbody th')].map((th) => th.textContent)).toEqual(
+      ['East', 'Consumer', 'Corporate', 'East Total', 'West', 'Consumer', 'Corporate', 'West Total'],
+    );
+  });
+
+  it('collapses and expands groups, showing aggregates on collapsed rows', () => {
+    const { container } = mount(matrixSpec({ expandDepth: 0, columns: [] }));
+    const rowLabels = () => [...container.querySelectorAll('tbody th')].map((th) => th.textContent);
+    expect(rowLabels()).toEqual(['East', 'West']);
+    expect(container.querySelector('tbody tr')?.textContent).toContain('225');
+
+    container.querySelector<HTMLButtonElement>('button.gtv-tog')!.click();
+    expect(rowLabels()).toEqual(['East', 'Consumer', 'Corporate', 'West']);
+    expect(container.querySelector('button.gtv-tog')?.getAttribute('aria-expanded')).toBe('true');
+  });
+
+  it('sorts row groups by an aggregated value and keeps the grand-total column last', () => {
+    const { container } = mount(matrixSpec({
+      rows: ['region'],
+      columns: ['quarter'],
+      grandTotals: true,
+      rowSort: { by: 'value', order: 'desc' },
+      columnSort: { by: 'value', order: 'desc' },
+    }));
+    expect([...container.querySelectorAll('tbody th')].map((th) => th.textContent)).toEqual(['East', 'West']);
+    const headers = [...container.querySelectorAll('thead th')].map((th) => th.textContent ?? '');
+    expect(headers.slice(1)).toEqual(['Q1', 'Q2', 'Grand Total']);
+  });
+
+  it('computes showAs shares against leaf cells, not the grand-total column', () => {
+    const { container } = mount(matrixSpec({
+      rows: ['region'],
+      columns: ['quarter'],
+      grandTotals: true,
+      values: [{ field: 'sales', op: 'sum', label: 'Row %', showAs: 'percentOfRow' }],
+    }));
+    const east = [...container.querySelectorAll('tbody tr')].find((tr) => tr.textContent?.startsWith('East'))!;
+    expect([...east.querySelectorAll('td')].map((td) => td.textContent)).toEqual(['77.8%', '22.2%', '100.0%']);
+  });
+
+  it('formats the visible detail level, leaving expanded groups and total columns plain', () => {
+    const { container } = mount(matrixSpec({
+      columns: ['year'],
+      subtotals: true,
+      grandTotals: true,
+      values: [{ field: 'sales', op: 'sum', label: 'Sales', conditionalFormat: { type: 'colorScale', scheme: 'teal' } }],
+    }));
+    const byLabel = (label: string) => [...container.querySelectorAll('tbody tr')].find((tr) => tr.querySelector('th')?.textContent === label)!;
+    const consumer = [...byLabel('Consumer').querySelectorAll('td')];
+    expect(consumer[0].style.background).not.toBe('');
+    expect(consumer.at(-1)!.style.background).toBe('');
+    expect([...byLabel('East').querySelectorAll('td')].every((td) => td.style.background === '')).toBe(true);
+    expect([...container.querySelectorAll('tfoot td')].every((td) => td.style.background === '')).toBe(true);
+
+    const collapsed = mount(matrixSpec({
+      columns: [], expandDepth: 0,
+      values: [{ field: 'sales', op: 'sum', label: 'Sales', conditionalFormat: { type: 'colorScale', scheme: 'teal' } }],
+    }));
+    const cells = [...collapsed.container.querySelectorAll('tbody td')] as HTMLElement[];
+    expect(cells).toHaveLength(2);
+    expect(cells[0].style.background).not.toBe(cells[1].style.background);
+  });
+
+  it('honors expandDepth in static exports', () => {
+    const stub = createCanvasStub({ measure: (text) => String(text).length * 6 });
+    renderToContext({ marks: stub.ctx, width: 760, height: 360 }, matrixSpec({ expandDepth: 0, grandTotals: true }));
+    expect(stub.texts).toEqual(expect.arrayContaining(['East', 'West', 'Grand Total']));
+    expect(stub.texts).not.toContain('Consumer');
+  });
+
+  it('publishes the clicked group path, plus the column path for value cells', () => {
+    const { container, inst } = mount(matrixSpec({
+      columns: ['year'],
+      params: [{ name: 'cell', select: { type: 'point', toggle: false } }],
+    }));
+    const east = [...container.querySelectorAll('tbody tr')].find((tr) => tr.querySelector('th')?.textContent === 'East')!;
+    east.querySelector('th')!.dispatchEvent(new MouseEvent('click', { bubbles: true }));
+    expect(inst.getSelection('cell')).toEqual({ kind: 'point', fields: ['region'], tuples: [['East']] });
+    const tinted = [...container.querySelectorAll('tbody tr.hl th')].map((th) => th.textContent);
+    expect(tinted).toEqual(['East', 'Consumer', 'Corporate']);
+
+    const consumer = [...container.querySelectorAll('tbody tr')].find((tr) => tr.querySelector('th')?.textContent === 'Consumer')!;
+    consumer.querySelector('td')!.dispatchEvent(new MouseEvent('click', { bubbles: true }));
+    expect(inst.getSelection('cell')).toEqual({ kind: 'point', fields: ['region', 'segment', 'year'], tuples: [['East', 'Consumer', '2024']] });
   });
 
   it('renders multiple value aggregations and conditional formatting spans', () => {
@@ -150,7 +246,7 @@ describe('render — matrix DOM', () => {
     const { container } = mount(matrixSpec({
       data, rows: ['region'], columns: ['segment'], dimensions: { width: 240, height: 160 },
     }));
-    expect(container.querySelectorAll('tbody td')).toHaveLength(13);
+    expect(container.querySelectorAll('tbody td, tbody th')).toHaveLength(13);
     expect(container.textContent).toContain('Segment 11');
     const host = container.querySelector('.graphein-layer-overlay > div') as HTMLElement;
     expect(host.style.overflow).toBe('auto');

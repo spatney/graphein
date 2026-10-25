@@ -1,6 +1,11 @@
-export { buildTable } from './tableView/dom';
+export { mountTable, RENDER_ALL_CELLS } from './tableView/dom';
+export type { DomTableOptions, DomTableView } from './tableView/dom';
 export { paintTableCanvas } from './tableView/canvas';
-export { createSketchGridCanvas, paintSketchGridOverlay } from './tableView/sketch';
-export { computeFittedWidths, densityMetrics, formatCellValue, formatDisplayValue, resolveConditionalDomain } from './tableView/types';
-export type { BuildTableOptions, CanvasTableOptions, HeaderCell, ViewColumn, VisibleRange } from './tableView/types';
-export type { SketchGridOverlay } from './tableView/sketch';
+export type { CanvasTableOptions } from './tableView/canvas';
+export { buildColumnFormatter, resolveConditionalDomain } from './tableView/conditional';
+export type { CellPaint, ColumnFormatter } from './tableView/conditional';
+export { cellText, formatCellValue, formatDisplayValue } from './tableView/types';
+export type { HeaderCell, RowKind, TableViewInput, ViewCell, ViewColumn, ViewRowInfo, ViewSparkline } from './tableView/types';
+export { densityMetrics, resolveTableStyle } from './tableView/style';
+export type { TableDensity, TableGridlines } from './tableView/style';
+export { sortRowIndices } from './tableView/sort';

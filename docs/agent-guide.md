@@ -140,8 +140,8 @@ reference: [spec-reference → Transforms](./spec-reference.md#transforms).
 | Sized points by coordinates | `bubbleMap` | `longitude`, `latitude` (+ `size?`, `color?`, `geo?`) |
 | Progress rings / polar area | `radialBar` | `category`, `value` (+ `max?`, `layout?`) |
 | Single number / headline metric | `kpi` | `value` (+ `label`, `delta`, `sparkline`, `comparisons`) |
-| Raw/detail records | `table` | `columns` (+ optional totals, groups, bars/icons/rules) |
-| Aggregated cross‑tab | `matrix` | `rows`, `columns`, `values` (+ `showAs` percentages) |
+| Raw/detail records | `table` | `columns` (+ optional totals, groups, bars/icons/rules, sparklines, `frozenColumns`) |
+| Aggregated cross‑tab | `matrix` | `rows`, `columns`, `values` (+ `showAs` percentages, `expandDepth`, `rowSort`) |
 | Slice/filter a field | `dropdown` · `list` · `search` · `range` · `dateRange` | `field` (+ `param?`) |
 | Cross‑filtered page | `dashboard` | `views`, `interactions` |
 
@@ -423,12 +423,17 @@ A minimal card is just `{ "type": "kpi", "value": { "field": "revenue", "aggrega
     { "field": "sales", "title": "Sales", "format": ",.0f", "prefix": "$", "align": "right",
       "group": "Revenue", "conditionalFormat": { "type": "bar", "showValue": true } },
     { "field": "margin", "title": "Margin", "format": ".1%", "align": "right",
-      "group": "Revenue", "conditionalFormat": { "type": "icon", "set": "trafficLights" } }
+      "group": "Revenue", "conditionalFormat": { "type": "icon", "set": "trafficLights" } },
+    { "field": "weekly", "title": "Trend", "sparkline": { "type": "area" } }
   ],
   "totals": { "label": "Total" },
+  "frozenColumns": 1,
   "sort": { "field": "sales", "order": "desc" }
 }
 ```
+
+`weekly` holds an array of numbers per row (`[12, 14, 13, 17]`). Percent-formatted
+columns such as `margin` stay blank in the totals row unless you set `total: "mean"`.
 
 **Pivot/matrix with subtotals**
 
@@ -438,12 +443,17 @@ A minimal card is just `{ "type": "kpi", "value": { "field": "revenue", "aggrega
   "data": [/* { region, segment, category, sales } rows */],
   "rows": ["region", "segment"],
   "columns": ["category"],
-  "values": [{ "field": "sales", "op": "sum", "format": "$,.0f" },
+  "values": [{ "field": "sales", "op": "sum", "format": "$,.0f", "conditionalFormat": { "type": "bar" } },
              { "field": "sales", "op": "sum", "label": "% total", "showAs": "percentOfTotal" }],
   "subtotals": true,
-  "grandTotals": true
+  "grandTotals": true,
+  "expandDepth": 1,
+  "rowSort": { "by": "value", "order": "desc" }
 }
 ```
+
+Each region gets its own row carrying its subtotal; `expandDepth: 1` opens regions
+to segments, and readers can expand or collapse any group.
 
 **Box plot from raw observations**
 
@@ -695,7 +705,9 @@ export gets a plain-text fallback, and `chart.report()` still reflects the real 
   so pre‑aggregate to one row per mark (or split with `series`, or use `matrix`).
 - **Tables/matrices:** conditional-format icons are Unicode glyphs (no icon fonts).
   Matrix `showAs` percentages compute denominators from leaf cells even when
-  subtotals/grand totals are not shown.
+  subtotals/grand totals are not shown. Numbers are never truncated: columns size to
+  their content, browser tables scroll, and static exports drop trailing columns
+  with a "…N more columns" cue. Don't pre-shorten values or pre-pivot for a matrix.
 - Everything is plain JSON: no functions, no DOM nodes, no `Date` objects inside a spec.
 - **Read the `warnings`.** Beyond structural `errors`, `validateSpec` runs a **dataviz
   linter** (also `lintSpec(spec)`) that flags best‑practice issues — too many pie

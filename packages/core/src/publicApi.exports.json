@@ -282,6 +282,7 @@
   "summarize",
   "SunburstSpec",
   "TableColumn",
+  "TableSparkline",
   "TableSpec",
   "TemporalEvidence",
   "TextSelection",

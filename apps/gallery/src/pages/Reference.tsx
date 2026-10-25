@@ -37,8 +37,8 @@ const chartTypes = [
   { type: 'bubbleMap', group: 'Geo', required: 'encoding.longitude, encoding.latitude', optional: 'size, color, label, geo, projection, scheme, labels', purpose: 'Sized, colored points at coordinates over an optional basemap.' },
   { type: 'radialBar', group: 'KPI', required: 'encoding.category, encoding.value', optional: 'layout, max, sweep, innerRadius, labels, track, format', purpose: 'Concentric progress arcs, or a polar-area rose with layout: polar.' },
   { type: 'kpi', group: 'KPI', required: 'value', optional: 'label, delta, sparkline, comparisons, align, labelPosition, unit, color, format', purpose: 'The single-number tile: degrades to a plain card, or grows into a scorecard with delta, sparkline, and comparison rows.' },
-  { type: 'table', group: 'Tabular', required: 'data', optional: 'columns, sort, density, totals, stickyHeader', purpose: 'Virtualized sortable table with column formatting.' },
-  { type: 'matrix', group: 'Tabular', required: 'rows, values', optional: 'columns, subtotals, grandTotals, showAs', purpose: 'Pivot/cross-tab over hierarchical rows, columns, and measures.' },
+  { type: 'table', group: 'Tabular', required: 'data', optional: 'columns, sort, density, totals, stickyHeader, gridlines, frozenColumns', purpose: 'Virtualized sortable table with column formatting, sparklines, and frozen columns.' },
+  { type: 'matrix', group: 'Tabular', required: 'rows, values', optional: 'columns, subtotals, subtotalPosition, grandTotals, expandDepth, rowSort, columnSort, showAs', purpose: 'Collapsible pivot/cross-tab over hierarchical rows, columns, and measures.' },
 ] as const;
 
 type ChartType = (typeof chartTypes)[number];

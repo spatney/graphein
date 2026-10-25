@@ -75,4 +75,26 @@ describe('table interactive sort state', () => {
       host.remove();
     }
   });
+
+  it('sorts duplicate-field columns independently, naturally, with missing values last', () => {
+    const host = mount();
+    const data = [{ name: 'Item 10', v: 3 }, { name: 'Item 9', v: null }, { name: 'Item 1', v: 1 }, { name: null, v: 2 }];
+    const chart = render(host, {
+      type: 'table', dimensions: { width: 520, height: 300 }, data,
+      columns: [{ field: 'name' }, { field: 'v', title: 'First' }, { field: 'v', title: 'Second' }],
+    } as ChartSpec, { synchronous: true, inspect: false });
+    try {
+      clickHeader(host, 'name');
+      expect(names(host)).toEqual(['Item 1', 'Item 9', 'Item 10', '']);
+      clickHeader(host, 'name');
+      expect(names(host)).toEqual(['Item 10', 'Item 9', 'Item 1', '']);
+      clickHeader(host, 'Second');
+      clickHeader(host, 'Second');
+      expect(names(host)).toEqual(['Item 10', '', 'Item 1', 'Item 9']);
+      expect(host.querySelector('th[aria-sort]')?.textContent).toContain('Second');
+    } finally {
+      chart.destroy();
+      host.remove();
+    }
+  });
 });

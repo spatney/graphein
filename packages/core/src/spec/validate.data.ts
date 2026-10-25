@@ -57,7 +57,10 @@ export function dataWarnings(spec: ChartSpec): ValidationError[] {
       value.op === 'count' || value.op === 'countDistinct' ? 'nominal' : 'quantitative'));
   }
   if (spec.type === 'table') {
-    spec.columns?.forEach((column, i) => add(`columns[${i}].field`, column.field));
+    // Sparkline columns hold arrays of numbers by design; they are not scalar fields.
+    spec.columns?.forEach((column, i) => {
+      if (!column.sparkline) add(`columns[${i}].field`, column.field);
+    });
   }
   if ('field' in spec) {
     add('field', spec.field, spec.type === 'range' ? 'quantitative' : spec.type === 'dateRange' ? 'temporal' : 'nominal');

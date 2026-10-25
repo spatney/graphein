@@ -85,6 +85,26 @@ function tableRows() {
     riskScore: Number(d.margin) < 0.18 ? 3 : Number(d.margin) < 0.32 ? 2 : 1,
   }));
 }
+function accountHealth() {
+  const r = rng(58);
+  const names = ['Northwind', 'Contoso', 'Fabrikam', 'Tailspin', 'Litware', 'Woodgrove', 'Proseware', 'Alpine Ski', 'Coho Winery', 'Wingtip'];
+  const owners = ['Ava Chen', 'Ben Ortiz', 'Cleo Park', 'Dev Rao', 'Eli Moss'];
+  return names.map((account, i) => {
+    const drift = (r() - 0.42) * 3.2;
+    let level = 20 + r() * 30;
+    const usage = Array.from({ length: 12 }, () => (level = Math.max(2, level + drift + (r() - 0.5) * 6)));
+    const tickets = Array.from({ length: 8 }, () => Math.round(r() * (drift < 0 ? 9 : 4)));
+    return {
+      account,
+      owner: owners[i % owners.length],
+      arr: Math.round(40 + r() * 160) * 1000,
+      growth: round(drift / 12 + (r() - 0.5) * 0.1, 3),
+      usage: usage.map((v) => round(v, 1)),
+      tickets,
+      health: drift > 0.6 ? 'Healthy' : drift > -0.6 ? 'Watch' : 'At risk',
+    };
+  });
+}
 const browserShare = [
   { browser: 'Chrome', share: 53.02 },
   { browser: 'Safari', share: 18.61 },
@@ -1010,7 +1030,34 @@ export const chartStories: Story[] = [
       density: 'compact',
       totals: { label: 'Portfolio' },
       sort: { field: 'sales', order: 'desc' },
+      frozenColumns: 1,
       title: 'Regional order health',
+    }),
+  }),
+  story({
+    id: 'table-account-health',
+    group: 'Table',
+    title: 'Table — Account Health',
+    blurb: 'Array cells render as sparklines beside data bars and icon sets; the account column stays pinned while the table scrolls.',
+    tags: ['sparklines', 'frozen-columns', 'conditional-formatting'],
+    wide: true,
+    height: 480,
+    spec: () => ({
+      type: 'table',
+      data: accountHealth(),
+      columns: [
+        { field: 'account', title: 'Account' },
+        { field: 'owner', title: 'Owner' },
+        { field: 'arr', title: 'ARR', format: money, conditionalFormat: { type: 'bar' } },
+        { field: 'growth', title: 'Growth', format: '.1%', total: false, conditionalFormat: { type: 'icon', set: 'arrows', rules: [{ when: 'gt', value: 0.02, icon: '▲', color: 'green' }, { when: 'lt', value: -0.02, icon: '▼', color: 'red' }, { when: 'between', value: -0.02, to: 0.02, icon: '▬', color: 'amber' }] } },
+        { field: 'usage', title: 'Weekly usage', sparkline: { type: 'area' } },
+        { field: 'tickets', title: 'Support tickets', sparkline: { type: 'bar', color: '#f59e0b', domain: 'column' } },
+        { field: 'health', title: 'Health', conditionalFormat: { type: 'rules', rules: [{ when: 'eq', value: 'At risk', weight: 'bold', icon: '!' }] } },
+      ],
+      frozenColumns: 1,
+      totals: true,
+      sort: { field: 'arr', order: 'desc' },
+      title: { text: 'Account health', subtitle: 'Usage over the last 12 weeks and support load over 8 weeks' },
     }),
   }),
   story({
@@ -1084,6 +1131,31 @@ export const chartStories: Story[] = [
       grandTotals: true,
       density: 'compact',
       title: 'Profit and sales mix by category',
+    }),
+  }),
+  story({
+    id: 'matrix-sales-hierarchy',
+    group: 'Matrix',
+    title: 'Matrix — Collapsible Hierarchy',
+    blurb: 'Region → segment → category rows open one level deep (expandDepth:1), ranked by sales; group rows carry subtotals and every level expands or collapses.',
+    tags: ['hierarchy', 'expand-collapse', 'row-sort'],
+    wide: true,
+    height: 520,
+    spec: () => ({
+      type: 'matrix',
+      data: salesTable({ n: 240, seed: 27 }),
+      rows: ['region', 'segment', 'category'],
+      values: [
+        { field: 'sales', op: 'sum', label: 'Sales', format: money, conditionalFormat: { type: 'bar' } },
+        { field: 'profit', op: 'sum', label: 'Profit', format: money, negativeStyle: 'parens-red' },
+        { field: 'units', op: 'sum', label: 'Units', format: ',.0f' },
+        { field: 'sales', op: 'sum', label: 'Share', showAs: 'percentOfTotal', conditionalFormat: { type: 'colorScale', scheme: 'teal' } },
+      ],
+      subtotals: true,
+      grandTotals: true,
+      expandDepth: 1,
+      rowSort: { by: 'value', order: 'desc' },
+      title: { text: 'Sales by region, segment, and category', subtitle: 'Expand a segment to see its categories' },
     }),
   }),
   story({

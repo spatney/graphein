@@ -3,7 +3,8 @@ import type { ThemeTokens } from '../../theme';
 import type { Rect } from '../../types';
 import { getDevicePixelRatio } from '../../render/env';
 import { RoughPen } from '../../rough';
-import { BuildTableOptions, ViewColumn, densityMetrics, setStyles } from './types';
+import { setStyles, type ViewColumn } from './types';
+import type { TableMetrics } from './style';
 export interface SketchGridOverlay {
   sketch: ResolvedSketch;
   tokens: ThemeTokens;
@@ -15,7 +16,7 @@ export interface SketchGridOverlay {
   headerRowCount: number;
   hasFooter: boolean;
   rowHeaderSpan?: number;
-  density?: BuildTableOptions['density'];
+  metrics: TableMetrics;
   scrollLeft: number;
   scrollTop: number;
 }
@@ -61,7 +62,7 @@ export function paintSketchGridOverlay(ctx: CanvasRenderingContext2D, o: SketchG
   ctx.setTransform(o.dpr, 0, 0, o.dpr, 0, 0);
   ctx.clearRect(0, 0, w, h);
 
-  const metrics = densityMetrics(o.density);
+  const metrics = o.metrics;
   const headerHeight = o.headerRowCount * metrics.headerHeight;
   const footerHeight = o.hasFooter ? metrics.rowHeight : 0;
   const bodyTop = headerHeight;

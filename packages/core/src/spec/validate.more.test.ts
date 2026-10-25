@@ -177,6 +177,39 @@ describe('validateSpec additional chart branches', () => {
       ]),
     );
   });
+
+  it('validates table layout options and matrix hierarchy controls', () => {
+    const table = validateSpec({
+      type: 'table',
+      data: rows,
+      columns: [{ field: 'sales', sparkline: { type: 'pie', color: 3, domain: 'page' } }, { field: 'region', sparkline: 'yes' }],
+      gridlines: 'dotted',
+      frozenColumns: -1,
+    });
+    expect(table.errors.map((e) => e.path)).toEqual(expect.arrayContaining([
+      'columns[0].sparkline.type', 'columns[0].sparkline.color', 'columns[0].sparkline.domain', 'columns[1].sparkline',
+      'gridlines', 'frozenColumns',
+    ]));
+
+    const matrix = validateSpec({
+      type: 'matrix',
+      data: rows,
+      rows: ['region'],
+      values: [{ field: 'sales', op: 'sum' }],
+      subtotalPosition: 'middle',
+      expandDepth: 1.5,
+      rowSort: { by: 'size', order: 'up' },
+      gridlines: 'horizontl',
+    });
+    expect(matrix.errors.map((e) => e.path)).toEqual(expect.arrayContaining([
+      'subtotalPosition', 'expandDepth', 'rowSort.by', 'rowSort.order', 'gridlines',
+    ]));
+    expect(matrix.errors.find((e) => e.path === 'gridlines')?.fix).toEqual([{ op: 'replace', path: '/gridlines', value: 'horizontal' }]);
+    expect(validateSpec({
+      type: 'matrix', data: rows, rows: ['region'], values: [{ field: 'sales', op: 'sum' }],
+      subtotalPosition: 'bottom', expandDepth: 0, rowSort: { by: 'value', valueIndex: 0, order: 'desc' }, gridlines: 'none',
+    }).errors).toEqual([]);
+  });
 });
 
 describe('validateSpec interactions and adornments', () => {

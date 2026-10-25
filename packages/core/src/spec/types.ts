@@ -1055,21 +1055,52 @@ export interface IconRule {
 }
 
 export interface TableColumn {
+  /** Field to display (dot paths read nested values). */
   field: string;
+  /** Header label (defaults to `field`). */
   title?: string;
+  /** Field type; quantitative columns right-align, total, and use tabular figures. */
   type?: FieldType;
+  /** Number/date format hint for cell values. */
   format?: string;
   align?: 'left' | 'center' | 'right';
+  /** Fixed column width in px; otherwise sized to the header and content. */
   width?: number;
   conditionalFormat?: ConditionalFormat;
+  /** Text before formatted values (for example `$`). */
   prefix?: string;
+  /** Text after formatted values (for example `%`). */
   suffix?: string;
   negativeStyle?: 'sign' | 'parens' | 'red' | 'parens-red';
+  /** Drop the column from rendering. */
   hidden?: boolean;
+  /** Set `false` to remove the header sort button. */
   sortable?: boolean;
+  /** Allow multi-line text (tables small enough to render every row). */
   wrap?: boolean;
+  /** Header band spanning consecutive columns with the same group. */
   group?: string;
+  /**
+   * Footer aggregation when `totals` is on. Defaults to `sum` for numeric
+   * columns, except percent-formatted ratios (format `%` or suffix `%`), which
+   * stay blank unless set explicitly (for example `mean`).
+   */
   total?: AggOp | false;
+  /** Draw the cell's array of numbers as an inline sparkline instead of text. */
+  sparkline?: boolean | TableSparkline;
+}
+
+/** Inline sparkline for a column whose cells hold arrays of numbers. */
+export interface TableSparkline {
+  /** `'line'` (default), `'area'`, or `'bar'`. */
+  type?: 'line' | 'area' | 'bar';
+  /** Stroke/fill color (default: theme accent). */
+  color?: string;
+  /**
+   * `'row'` (default) scales each sparkline to its own range to show shape;
+   * `'column'` shares one scale so magnitudes compare across rows.
+   */
+  domain?: 'row' | 'column';
 }
 
 export interface TableSpec extends BaseSpec {
@@ -1083,31 +1114,54 @@ export interface TableSpec extends BaseSpec {
   striped?: boolean;
   /** Sticky header (default true). */
   stickyHeader?: boolean;
+  /** Cell rules: `'horizontal'` row separators (default), `'vertical'`, `'both'`, or `'none'`. */
+  gridlines?: 'horizontal' | 'vertical' | 'both' | 'none';
+  /** Leading columns pinned while the table scrolls horizontally (default 0). */
+  frozenColumns?: number;
 }
 
 export interface MatrixValueDef {
+  /** Measure field to aggregate. */
   field: string;
   op: AggOp;
+  /** Header label (defaults to `field`). */
   label?: string;
   format?: string;
+  /**
+   * Formats the visible detail rows — leaves, and collapsed groups scaled
+   * against their own hierarchy level. Expanded group subtotals, total columns
+   * and the grand-total row stay plain (bold).
+   */
   conditionalFormat?: ConditionalFormat;
   prefix?: string;
   suffix?: string;
   negativeStyle?: TableColumn['negativeStyle'];
+  /** Display each cell as a share of its row, column, or the grand total (leaf-cell denominators). */
   showAs?: 'value' | 'percentOfRow' | 'percentOfColumn' | 'percentOfTotal';
 }
 
 export interface MatrixSpec extends BaseSpec {
   type: 'matrix';
-  /** Row grouping fields (hierarchical). */
+  /** Row grouping fields (hierarchical, outer → inner); each group gets its own labeled row. */
   rows: string[];
   /** Column grouping fields (hierarchical). */
   columns?: string[];
   values: MatrixValueDef[];
+  /** Show aggregated values on group rows (row groups) and subtotal columns (nested column groups). */
   subtotals?: boolean;
+  /** Where row subtotals appear: on the group's own row (`'top'`, default) or a closing "Total" row (`'bottom'`). */
+  subtotalPosition?: 'top' | 'bottom';
+  /** Add a grand-total row (pinned to the bottom) and a grand-total column (always last). */
   grandTotals?: boolean;
+  /** Row levels initially expanded; omit to expand all, `0` to show only collapsed top-level groups. */
+  expandDepth?: number;
   density?: 'comfortable' | 'standard' | 'compact';
+  /** Order leaf columns by label or by an aggregated measure; the grand-total column stays last. */
   columnSort?: { by: 'value' | 'label'; valueIndex?: number; order?: 'asc' | 'desc' };
+  /** Order sibling row groups at every level by label (default ascending) or by an aggregated measure. */
+  rowSort?: { by: 'value' | 'label'; valueIndex?: number; order?: 'asc' | 'desc' };
+  /** Cell rules: `'horizontal'` row separators (default), `'vertical'`, `'both'`, or `'none'`. */
+  gridlines?: 'horizontal' | 'vertical' | 'both' | 'none';
 }
 
 export interface BoxSpec extends BaseSpec {

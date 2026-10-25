@@ -73,6 +73,15 @@ describe('keyFields', () => {
       }),
     ).toEqual(['x', 'y']);
   });
+  it('uses the row hierarchy of a matrix, which cross-filters its peers', () => {
+    const matrix = { type: 'matrix', rows: ['region', 'segment'], values: [{ field: 'sales', op: 'sum' }] } as ChartSpec;
+    expect(keyFields(matrix)).toEqual(['region', 'segment']);
+    const shared = { type: 'bar', encoding: { x: { field: 'month' }, y: { field: 'sales' } } } as ChartSpec;
+    const [source, target] = wireViews(views(matrix, shared), 'auto').map((v) => v.spec);
+    expect(source.params?.[0].select).toMatchObject({ type: 'point', fields: ['region', 'segment'] });
+    expect(source.highlight).toEqual([{ param: '__sel__v0' }]);
+    expect(target.filter).toContainEqual({ param: '__sel__v0' });
+  });
 });
 
 describe('isSlicerType', () => {

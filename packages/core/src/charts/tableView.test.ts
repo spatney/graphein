@@ -4,9 +4,10 @@ import { render } from '../runtime/render';
 import { renderToContext } from '../runtime/headless';
 import { validateSpec } from '../spec/validate';
 import type { TableSpec } from '../spec/types';
-import { formatDisplayValue, resolveConditionalDomain } from './tableView';
+import { buildColumnFormatter, formatDisplayValue, paintTableCanvas, resolveConditionalDomain } from './tableView';
 import { drawTable } from './table';
 import { resolveTheme } from '../theme';
+import { parseColor, relativeLuminance } from '../color';
 import { createCanvasStub, installCanvasStub, restoreCanvasStub } from '../test/canvasStub';
 
 beforeAll(() => {
@@ -70,6 +71,32 @@ describe('tableView helpers', () => {
     expect(resolveConditionalDomain({ type: 'colorScale' }, [null, -3, 5, undefined])).toEqual([-3, 5]);
     expect(resolveConditionalDomain({ type: 'icon' }, [null, undefined])).toBeNull();
   });
+
+  it('anchors inferred data bars at zero unless baseline:min is requested', () => {
+    const light = resolveTheme('light');
+    const zeroBased = buildColumnFormatter({ type: 'bar' }, [50, 100], light, '#ffffff')!;
+    expect(zeroBased({ value: 50, raw: 50 })?.bar).toMatchObject({ from: 0, to: 0.5 });
+    const minBased = buildColumnFormatter({ type: 'bar', baseline: 'min' }, [50, 100], light, '#ffffff')!;
+    expect(minBased({ value: 50, raw: 50 })?.bar).toMatchObject({ from: 0, to: 0 });
+    const mixed = buildColumnFormatter({ type: 'bar' }, [-50, 150], light, '#ffffff')!;
+    expect(mixed({ value: -50, raw: -50 })?.bar).toMatchObject({ from: 0, to: 0.25, zero: 0.25, color: light.color.negative });
+  });
+
+  it('keeps a sequential hue on diverging scales and sinks dark-theme ramps toward the background', () => {
+    const teal = buildColumnFormatter({ type: 'colorScale', scheme: 'teal', diverging: true, midpoint: 0 }, [-1, 1], resolveTheme('light'), '#ffffff')!;
+    const high = parseColor(teal({ value: 1, raw: 1 })!.background!)!;
+    const low = parseColor(teal({ value: -1, raw: -1 })!.background!)!;
+    expect(high.g).toBeGreaterThan(high.r);
+    expect(high.b).toBeGreaterThan(high.r);
+    expect(low.r).toBeGreaterThan(low.b);
+
+    const dark = resolveTheme('dark');
+    const blues = buildColumnFormatter({ type: 'colorScale', scheme: 'blues' }, [0, 1], dark, dark.color.background)!;
+    const quiet = relativeLuminance(parseColor(blues({ value: 0, raw: 0 })!.background!)!);
+    const loud = relativeLuminance(parseColor(blues({ value: 1, raw: 1 })!.background!)!);
+    expect(quiet).toBeLessThan(0.08);
+    expect(loud).toBeGreaterThan(quiet * 3);
+  });
 });
 
 describe('render — tableView branches through table specs', () => {
@@ -82,11 +109,20 @@ describe('render — tableView branches through table specs', () => {
   }
 
   it('virtualizes long tables with spacer rows and preserves footer totals', () => {
-    const { container } = mount(spec({ totals: true }));
+    const many = Array.from({ length: 400 }, (_, i) => ({ ...rows[i % rows.length], name: `Item ${i + 1}` }));
+    const { container } = mount(spec({ totals: true, data: many }));
 
     expect(container.querySelectorAll('tbody tr[aria-hidden="true"]').length).toBeGreaterThan(0);
+    expect(container.querySelectorAll('tbody tr').length).toBeLessThan(80);
     expect(container.querySelector('tfoot')?.textContent).toContain('Total');
     expect(container.querySelector('tbody td div + span')?.textContent).toBe('');
+  });
+
+  it('renders every row of a small table so wrapped text keeps natural heights', () => {
+    const { container } = mount(spec());
+    expect(container.querySelectorAll('tbody tr[aria-hidden="true"]')).toHaveLength(0);
+    expect(container.querySelectorAll('tbody tr')).toHaveLength(rows.length);
+    expect(container.querySelector('tbody td.wrap')).not.toBeNull();
   });
 
   it('honors non-sortable headers and toggles sortable headers', () => {
@@ -220,5 +256,76 @@ describe('render — tableView branches through table specs', () => {
       { width: 520, height: 170 },
     );
     expect(fills).toContain('#fee2e2');
+  });
+
+  it('lays data bars beside their values instead of under them', () => {
+    const { container } = mount(spec({
+      data: [{ name: 'a', amount: 1234 }, { name: 'b', amount: 99 }],
+      columns: [{ field: 'name' }, { field: 'amount', format: ',.0f', conditionalFormat: { type: 'bar' } }],
+      dimensions: { width: 520, height: 170 },
+    }));
+    const width = parseFloat((container.querySelectorAll('col')[1] as HTMLElement).style.width);
+    const bar = container.querySelector<HTMLElement>('tbody .gtv-bar')!;
+    const valueWidth = '1,234'.length * 6;
+    expect(parseFloat(bar.style.left) + parseFloat(bar.style.width)).toBeLessThanOrEqual(width - 14 - valueWidth);
+  });
+
+  it('pins frozen columns and totals only additive measures by default', () => {
+    const { container } = mount(spec({
+      data: [{ name: 'a', amount: 10, margin: 0.2 }, { name: 'b', amount: 30, margin: 0.4 }],
+      columns: [
+        { field: 'name' }, { field: 'amount', type: 'quantitative' },
+        { field: 'margin', type: 'quantitative', format: '.0%' },
+        { field: 'margin', title: 'Avg margin', type: 'quantitative', format: '.0%', total: 'mean' },
+      ],
+      frozenColumns: 1,
+      totals: true,
+    }));
+    expect(container.querySelector('tbody td.fz.fz0')).not.toBeNull();
+    expect(container.querySelector('style')?.textContent).toContain('.fz0{left:0px}');
+    expect([...container.querySelectorAll('tfoot td')].map((td) => td.textContent)).toEqual(['Total', '40', '', '30%']);
+  });
+
+  it('draws numeric arrays as sparklines in the DOM and on canvas', () => {
+    const sparkSpec = spec({
+      data: [{ name: 'a', trend: [1, 3, 2, 5] }, { name: 'b', trend: [4, null, 2, 1] }],
+      columns: [{ field: 'name' }, { field: 'trend', sparkline: { type: 'area' } }],
+    });
+    const { container } = mount(sparkSpec);
+    const paths = [...container.querySelectorAll('tbody svg.gtv-spark path')].map((p) => p.getAttribute('d') ?? '');
+    expect(paths.filter((d) => d.startsWith('M'))).toHaveLength(4);
+    expect(container.querySelector('tbody td[aria-label]')?.getAttribute('aria-label')).toContain('from 1 to 5');
+
+    const stub = createCanvasStub({ measure: (text) => String(text).length * 6 });
+    renderToContext({ marks: stub.ctx, width: 520, height: 170 }, sparkSpec);
+    expect(stub.methodCalls('lineTo')).toBeGreaterThan(6);
+  });
+
+  it('publishes a clicked or keyed row as a selection and tints selected rows', () => {
+    const { container, inst } = mount(spec({
+      data: [{ name: 'a', region: 'North', sales: 1 }, { name: 'b', region: 'South', sales: 2 }],
+      columns: [{ field: 'name' }, { field: 'region' }, { field: 'sales', type: 'quantitative' }],
+      params: [{ name: 'picked', select: { type: 'point' } }],
+    }));
+    const rowsOf = () => [...container.querySelectorAll<HTMLTableRowElement>('tbody tr')];
+    rowsOf()[1].cells[2].dispatchEvent(new MouseEvent('click', { bubbles: true }));
+    expect(inst.getSelection('picked')).toEqual({ kind: 'point', fields: ['name', 'region'], tuples: [['b', 'South']] });
+    expect(rowsOf()[1].className).toContain('hl');
+    expect(rowsOf()[0].tabIndex).toBe(0);
+    rowsOf()[0].dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }));
+    expect(inst.getSelection('picked')).toMatchObject({ tuples: [['b', 'South'], ['a', 'North']] });
+  });
+
+  it('never cuts numbers in static exports: whole values, fewer columns, and a cue', () => {
+    const stub = createCanvasStub({ measure: (text) => String(text).length * 6 });
+    paintTableCanvas({
+      ctx: stub.ctx, tokens: resolveTheme('light'), rect: { x: 0, y: 0, width: 240, height: 160 },
+      rowCount: 2, columns: Array.from({ length: 4 }, (_, i) => ({ key: `c${i}`, title: `C${i}`, align: 'right' as const, isMeasure: true })),
+      getCell: (row, col) => ({ value: 123456789 + row + col, raw: 123456789 + row + col }),
+    });
+    const numbers = stub.texts.filter((t) => /\d{3}/.test(t));
+    expect(numbers.length).toBeGreaterThan(0);
+    expect(numbers.every((t) => !t.includes('…') && t.replace(/\D/g, '').length === 9)).toBe(true);
+    expect(stub.texts.some((t) => t.includes('more columns'))).toBe(true);
   });
 });
