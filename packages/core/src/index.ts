@@ -6,7 +6,7 @@
  * here. Renderer plumbing is available from the unstable `graphein/internal`
  * subpath for packages that need it.
  */
-export const VERSION = '0.21.0';
+export const VERSION = '0.22.0';
 
 export type * from './types';
 export type * from './spec/types';

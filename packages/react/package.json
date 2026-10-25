@@ -1,6 +1,6 @@
 {
   "name": "@graphein/react",
-  "version": "0.21.0",
+  "version": "0.22.0",
   "type": "module",
   "description": "Graphein React wrapper — declarative <Chart spec={...} /> for the Graphein visualization engine.",
   "license": "MIT",
@@ -57,7 +57,7 @@
     "react": ">=18"
   },
   "dependencies": {
-    "graphein": "^0.21.0"
+    "graphein": "^0.22.0"
   },
   "devDependencies": {
     "@types/react": "^19.2.17",
