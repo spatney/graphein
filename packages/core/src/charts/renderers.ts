@@ -1,0 +1,73 @@
+/**
+ * The renderer of every chart type, each its own constant so that a bundler can
+ * leave out the ones an app never names (see `slim.ts`).
+ */
+
+import { drawLine } from './line';
+import { drawArea } from './area';
+import { drawBar } from './bar';
+import { drawScatter } from './scatter';
+import { drawBox, buildBoxInteraction } from './box';
+import { drawViolin, buildViolinInteraction } from './violin';
+import { drawHeatmap } from './heatmap';
+import { drawPie } from './pie';
+import { drawFunnel } from './funnel';
+import { drawKpi } from './kpi';
+import { drawSankey } from './sankey';
+import { drawNetwork } from './network';
+import { drawChoropleth } from './choropleth';
+import { drawTable } from './table';
+import { drawMatrix } from './matrix';
+import { drawDropdown, drawSearch, drawList, drawRange, drawDateRange } from './slicers';
+import { drawCombo } from './combo';
+import { drawHistogram } from './histogram';
+import { drawTreemap } from './treemap';
+import { drawGauge } from './gauge';
+import { drawBullet } from './bullet';
+import { drawCalendarHeatmap } from './calendarHeatmap';
+import { drawWaterfall } from './waterfall';
+import { drawSlope } from './slope';
+import { drawDumbbell } from './dumbbell';
+import { drawRadar } from './radar';
+import { drawGantt } from './gantt';
+import { drawSunburst } from './sunburst';
+import { drawCandlestick } from './candlestick';
+import { drawBubbleMap } from './bubbleMap';
+import { drawRadialBar } from './radialBar';
+import type { ChartRenderer } from './registry';
+
+export const line: ChartRenderer = { type: 'line', kind: 'cartesian', draw: drawLine };
+export const area: ChartRenderer = { type: 'area', kind: 'cartesian', draw: drawArea };
+export const bar: ChartRenderer = { type: 'bar', kind: 'cartesian', draw: drawBar };
+export const scatter: ChartRenderer = { type: 'scatter', kind: 'cartesian', draw: drawScatter };
+export const combo: ChartRenderer = { type: 'combo', kind: 'custom', draw: drawCombo };
+export const histogram: ChartRenderer = { type: 'histogram', kind: 'custom', draw: drawHistogram };
+export const pie: ChartRenderer = { type: 'pie', kind: 'custom', draw: drawPie };
+export const heatmap: ChartRenderer = { type: 'heatmap', kind: 'custom', draw: drawHeatmap };
+export const funnel: ChartRenderer = { type: 'funnel', kind: 'custom', draw: drawFunnel };
+export const kpi: ChartRenderer = { type: 'kpi', kind: 'custom', draw: drawKpi };
+export const treemap: ChartRenderer = { type: 'treemap', kind: 'custom', draw: drawTreemap };
+export const gauge: ChartRenderer = { type: 'gauge', kind: 'custom', draw: drawGauge };
+export const bullet: ChartRenderer = { type: 'bullet', kind: 'custom', draw: drawBullet };
+export const calendarHeatmap: ChartRenderer = { type: 'calendarHeatmap', kind: 'custom', draw: drawCalendarHeatmap };
+export const waterfall: ChartRenderer = { type: 'waterfall', kind: 'custom', draw: drawWaterfall };
+export const slope: ChartRenderer = { type: 'slope', kind: 'custom', draw: drawSlope };
+export const dumbbell: ChartRenderer = { type: 'dumbbell', kind: 'custom', draw: drawDumbbell };
+export const table: ChartRenderer = { type: 'table', kind: 'custom', draw: drawTable };
+export const matrix: ChartRenderer = { type: 'matrix', kind: 'custom', draw: drawMatrix };
+export const box: ChartRenderer = { type: 'box', kind: 'cartesian', draw: drawBox, interaction: buildBoxInteraction };
+export const violin: ChartRenderer = { type: 'violin', kind: 'cartesian', draw: drawViolin, interaction: buildViolinInteraction };
+export const sankey: ChartRenderer = { type: 'sankey', kind: 'custom', draw: drawSankey };
+export const network: ChartRenderer = { type: 'network', kind: 'custom', draw: drawNetwork };
+export const choropleth: ChartRenderer = { type: 'choropleth', kind: 'custom', draw: drawChoropleth };
+export const radar: ChartRenderer = { type: 'radar', kind: 'custom', draw: drawRadar };
+export const gantt: ChartRenderer = { type: 'gantt', kind: 'custom', draw: drawGantt };
+export const sunburst: ChartRenderer = { type: 'sunburst', kind: 'custom', draw: drawSunburst };
+export const candlestick: ChartRenderer = { type: 'candlestick', kind: 'custom', draw: drawCandlestick };
+export const bubbleMap: ChartRenderer = { type: 'bubbleMap', kind: 'custom', draw: drawBubbleMap };
+export const radialBar: ChartRenderer = { type: 'radialBar', kind: 'custom', draw: drawRadialBar };
+export const dropdown: ChartRenderer = { type: 'dropdown', kind: 'custom', draw: drawDropdown };
+export const search: ChartRenderer = { type: 'search', kind: 'custom', draw: drawSearch };
+export const list: ChartRenderer = { type: 'list', kind: 'custom', draw: drawList };
+export const range: ChartRenderer = { type: 'range', kind: 'custom', draw: drawRange };
+export const dateRange: ChartRenderer = { type: 'dateRange', kind: 'custom', draw: drawDateRange };

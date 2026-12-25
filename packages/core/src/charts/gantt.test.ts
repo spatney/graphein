@@ -149,7 +149,7 @@ describe('drawGantt — empty states', () => {
 
   it('distinguishes rows that are all unusable', () => {
     const { texts, evidence } = draw(gantt({ data: [{ task: 'A', start: 'soon', end: 'later' }] }));
-    expect(texts).toContain('No usable tasks');
+    expect(texts).toContain('No values');
     expect(evidence.data).toMatchObject({ inputRows: 1, representedRows: 0, omittedRows: 1 });
   });
 });
@@ -183,6 +183,14 @@ describe('drawGantt — labels', () => {
     expect(kickoff.box.x).toBeGreaterThanOrEqual(m.tasks[1].rect.x + m.tasks[1].rect.width);
     const gate = dataLabels(labels).find((record) => record.text === 'Feb 1')!;
     expect(gate.box.x).toBeGreaterThan(m.tasks[2].rect.x + m.tasks[2].rect.width);
+  });
+
+  it('sets labels off from the gridlines and rules that cross them', () => {
+    const data = rows.map((row) => (row.task === 'Build' ? { ...row, done: 0.05 } : row));
+    const { stub } = draw(gantt({ data }), undefined, { headless: true });
+    const outlined = stub.calls.filter((call) => call.name === 'strokeText').map((call) => call.args[0]);
+    // "5%" straddles the end of its bar's completed share: no single paint could outline it.
+    expect(outlined).toEqual(['100%', '50%', 'Mar 20']);
   });
 
   it('omits (and discloses) a label with no room rather than truncating or overlapping it', () => {
@@ -228,14 +236,6 @@ describe('drawGantt — interaction', () => {
     expect(milestone.content.rows.map((row) => row.label)).toEqual(['team', 'Date']);
     expect(interaction!.hitTest(m.plot.x + 2, m.plot.y + m.plot.height - 2)).toBeNull();
     expect(interaction!.pick!(m.plot.x + 2, m.plot.y + m.plot.height - 2)).toBeNull();
-  });
-
-  it('keeps click selection without a tooltip when tooltip:false', () => {
-    const m = model(gantt({ tooltip: false }));
-    const { interaction } = draw(gantt({ tooltip: false }));
-    const [x, y] = center(m.tasks[0].rect);
-    expect(interaction!.hitTest(x, y)).toBeNull();
-    expect(interaction!.pick!(x, y)).toEqual({ kind: 'point', fields: ['task'], tuples: [['Research']] });
   });
 
   it('skips the focus veil for sketches and tooltip.focus:false', () => {

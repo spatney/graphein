@@ -6,6 +6,7 @@ import { resolveTheme, withSketchFont, type ThemeTokens } from '../theme';
 import { measureContentSize } from '../render/dom';
 import type { Surface } from '../render/surface';
 import type { CartesianChartSpec, CartesianModel } from './cartesian';
+import { columnsOf, normalizeStacks } from './columns';
 import { inferType, toKey } from '../util/data';
 import type { SelectionValue } from '../spec/selection';
 import type { SelectionStore } from '../interaction/store';
@@ -28,13 +29,36 @@ export interface LegendSelectionConfig {
   field: string;
 }
 
+const measuredHosts = new Map<HTMLElement, Size>();
+
+/**
+ * Draw several charts from one measurement. Measuring flushes layout, so a page
+ * that measures each chart after drawing the previous one is laid out per chart.
+ */
+export function withMeasuredHosts(hosts: Iterable<HTMLElement>, draw: () => void): void {
+  for (const host of hosts) measuredHosts.set(host, measureHost(host));
+  try {
+    draw();
+  } finally {
+    measuredHosts.clear();
+  }
+}
+
+function measureHost(container: HTMLElement): Size {
+  const content = measureContentSize(container);
+  return {
+    width: container.clientWidth > 0 ? content.width : 640,
+    height: container.clientHeight > 0 ? content.height : 400,
+  };
+}
+
 /** Resolve the mounted chart size from explicit dimensions or the host content box. */
 export function resolveSize(container: HTMLElement, spec: ChartSpec): Size {
   const d = spec.dimensions;
-  const content = measureContentSize(container);
-  const width = d?.width ?? (container.clientWidth > 0 ? content.width : 640);
-  const height = d?.height ?? (container.clientHeight > 0 ? content.height : 400);
-  return { width: Math.max(1, width), height: Math.max(1, height) };
+  // Measuring flushes layout, so skip it when the spec fixes both sides.
+  if (d?.width != null && d.height != null) return { width: Math.max(1, d.width), height: Math.max(1, d.height) };
+  const host = measuredHosts.get(container) ?? measureHost(container);
+  return { width: Math.max(1, d?.width ?? host.width), height: Math.max(1, d?.height ?? host.height) };
 }
 
 /** Resolve the theme, swapping in the handwriting font when sketching with text. */
@@ -83,12 +107,21 @@ export function visibleLegendKeys(value: SelectionValue | null, field: string): 
   return new Set(value.values.map((v) => toKey(v)));
 }
 
-export function applyLegendVisibility(model: CartesianModel, store: SelectionStore): LegendSelectionConfig | null {
+/** Leave out the series switched off in `model`'s legend, which may speak for several `panels`. */
+export function applyLegendVisibility(
+  model: CartesianModel,
+  store: SelectionStore,
+  panels: readonly CartesianModel[] = [model],
+): LegendSelectionConfig | null {
   const cfg = legendConfigFor(model);
   if (!cfg) return null;
   const visible = visibleLegendKeys(store.get(cfg.param), cfg.field);
   if (!visible) return cfg;
-  model.series = model.series.filter((s) => visible.has(toKey(s.value)));
+  for (const panel of panels) {
+    panel.series = panel.series.filter((s) => visible.has(toKey(s.value)));
+    // Shares are of what is shown, so the remaining series still add up to 100%.
+    if (panel.normalized) normalizeStacks(panel.x.field, panel.series, panel.series.map((s) => columnsOf(panel, s)));
+  }
   return cfg;
 }
 

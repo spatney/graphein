@@ -5,6 +5,7 @@ import type { ChartSpec, SlopeSpec } from '../spec/types';
 import { resolveTheme } from '../theme';
 import type { Surface } from '../render/surface';
 import { boxesOverlap, LabelLedger } from '../render/labelLedger';
+import { setMeasureContext } from '../render/text';
 import { buildSlopeModel } from '../runtime/slope';
 import { drawSlope } from './slope';
 import { createCanvasStub, installCanvasStub, restoreCanvasStub } from '../test/canvasStub';
@@ -84,6 +85,34 @@ describe('buildSlopeModel', () => {
     expect(titled.plot.x).toBeGreaterThan(plain.plot.x);
     expect(titled.base.spec.axes?.y).toMatchObject({ show: true, labels: false });
     expect(titled.base.spec.encoding.y.title).toBe('Measure units');
+  });
+
+  it('labels Date series by local day and survives an invalid one', () => {
+    const joined = (at: Date, year: string, wins: number) => ({ year, team: at, wins });
+    const day = new Date(2020, 0, 5);
+    const m = build(slopeSpec({ data: [joined(day, '2019', 1), joined(day, '2024', 2), joined(new Date(NaN), '2024', 3)] }));
+    expect(m.series.map((s) => s.label)).toEqual(['Jan 5', 'Invalid Date']);
+  });
+
+  it('honors the y scale and explicit ticks', () => {
+    const scaled = (scale: object, axis?: object) => build(slopeSpec({
+      data: [{ year: 'a', team: 'A', wins: 1 }, { year: 'b', team: 'A', wins: 100 }],
+      encoding: { ...slopeSpec().encoding, y: { field: 'wins', scale } },
+      ...(axis ? { axes: { y: axis } } : {}),
+    })).base;
+    const log = scaled({ type: 'log' }).y.scale;
+    expect(log.map(10)).toBeCloseTo((log.map(1) + log.map(100)) / 2, 6);
+    expect(scaled({ domain: [0, 200] }).y.scale.domain).toEqual([0, 200]);
+    expect(scaled({ zero: true }).y.scale.domain[0]).toBe(0);
+    const reversed = scaled({ reverse: true }).y.scale;
+    expect(reversed.map(100)).toBeGreaterThan(reversed.map(1));
+    expect(scaled({}, { tickValues: [0, 50, 100] }).yTicks.map((tick) => tick.value)).toEqual([0, 50, 100]);
+  });
+
+  it('insets the end-label gutters by the padding instead of replacing them', () => {
+    const plain = build(slopeSpec()).plot;
+    const padded = build(slopeSpec({ padding: { left: 30, right: 20, top: 10, bottom: 5 } })).plot;
+    expect(padded).toEqual({ x: plain.x + 30, y: plain.y + 10, width: plain.width - 50, height: plain.height - 15 });
   });
 });
 
@@ -176,6 +205,37 @@ describe('drawSlope — smoke', () => {
 
     expect(alphas).toContain(0.3);
     expect(alphas).toContain(1);
+  });
+
+  it('lights just the observations a highlight on another column matches', () => {
+    const drawn: { name: string; alpha: unknown }[] = [];
+    const { ctx } = createCanvasStub({
+      measure: (text) => text.length * 6,
+      onCall: (name, _args, state) => {
+        if (name === 'arc' || name === 'lineTo') drawn.push({ name, alpha: state.globalAlpha });
+      },
+    });
+    const surface = { ...makeSurface().surface, marks: { ctx } } as unknown as Surface;
+    drawSlope(surface, slopeSpec({ axes: { x: { show: false } } }), resolveTheme('light'), { width: 640, height: 400 }, {
+      emphasis: { match: (row) => row.year === '2024', dim: 0.3 },
+    });
+    expect(drawn.filter((d) => d.name === 'lineTo').map((d) => d.alpha)).toEqual([0.3, 0.3]);
+    expect(drawn.filter((d) => d.name === 'arc').map((d) => d.alpha)).toEqual([0.3, 1, 0.3, 1]);
+  });
+
+  it('reserves the end values at the weight they are drawn in', () => {
+    const restore = setMeasureContext({
+      font: '',
+      measureText(text: string) { return { width: text.length * (/\b500\b/.test(this.font) ? 8 : 6) }; },
+    } as unknown as CanvasRenderingContext2D);
+    try {
+      const { surface } = makeSurface();
+      const data = [{ year: 'a', team: 'A', wins: 1000 }, { year: 'b', team: 'A', wins: 2000 }];
+      drawSlope(surface, slopeSpec({ data }), resolveTheme('light'), { width: 640, height: 400 });
+      expect(surface.labels.records.map((label) => label.text)).toContain('2,000');
+    } finally {
+      restore();
+    }
   });
 
   it('uses thicker adaptive strokes and larger endpoint dots on large plots', () => {

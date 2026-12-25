@@ -31,28 +31,79 @@ Or install it:
 npm install -g graphein-mcp   # then: graphein-mcp
 ```
 
+To let it read data files and save charts, name the directory it may use (repeat
+`--root` for more than one):
+
+```jsonc
+"args": ["-y", "graphein-mcp", "--root", "/home/me/reports"]
+```
+
 ## Tools
 
 | Tool | What it does |
 | --- | --- |
-| **`render_chart`** | The one-call loop. Validates a `ChartSpec`, auto-repairs safe mistakes, renders a PNG, and returns the **image** plus a **vision-free critique** (render report + lint warnings + repairs applied). If the spec can't be made valid, returns structured errors with JSON-Patch fixes instead of an image. |
+| **`render_chart`** | The one-call loop. Validates a `ChartSpec`, auto-repairs safe mistakes, renders it, and returns the **image** (PNG or SVG) plus a **vision-free critique** (render report + lint warnings + repairs applied). `output_path` also saves the image. If the spec can't be made valid, returns structured errors with JSON-Patch fixes instead of an image. |
 | **`critique_chart`** | Same validation/rendering policy, but report-only: no image block. |
-| **`recommend_chart`** | Profile tidy rows (or CSV/TSV) and return ranked specs with rationale and unresolved data decisions. |
-| **`list_chart_types`** | Every registered chart/slicer family with purpose, requirements, capabilities, and a runnable starter. Dashboards compose these visuals. |
-| **`validate_chart`** | Validate without rendering. Returns structural errors (each with a JSON-Patch `fix` when unambiguous, plus "did you mean" suggestions) and best-practice lint warnings. |
+| **`recommend_chart`** | Profile rows, CSV/TSV text or a file and return its columns, ranked specs with rationale, and unresolved data decisions. |
+| **`recommend_dashboard`** | Turn rows, CSV/TSV text or a file into a complete dashboard spec: filters, headline figures, trends, breakdowns and a table that filter each other. |
+| **`transform_data`** | Run a `transform` pipeline and preview the rows and columns a chart would receive. |
+| **`list_chart_types`** | Every chart/slicer type with purpose, channels, and a runnable starter. `details: true` adds field roles, requirements and cardinality guidance. |
+| **`get_chart_schema`** | The exact fields of one chart type (or `dashboard`) as JSON Schema: about 4k tokens instead of the 60k of the full schema. |
+| **`validate_chart`** | Validate without rendering. Returns structural errors (each with a JSON-Patch `fix` when unambiguous, plus "did you mean" suggestions) and warnings, including options that have no effect. |
 | **`repair_chart`** | Apply every safe, unambiguous fix and return the corrected spec, the patch ops applied, and whether it's now valid. |
 | **`summarize_chart`** | Deterministic, plain-English description of what the data shows (doubles as alt-text; no LLM). |
 
-`render_chart` and `critique_chart` accept `spec` plus optional `width`, `height`,
+The render, critique, validate and repair tools also take a Vega-Lite, Chart.js, Plotly,
+ECharts or Highcharts spec. It is translated first, and the reply names what could not be
+carried over.
+
+`render_chart` and `critique_chart` accept `spec` plus optional `path`, `width`, `height`,
 `dpr`, `repair` (default `true`), `repairLevel` (`'safe'` default; `'data'` explicitly
-permits data-aware authoring inference), and `quality`. Every type rasterizes — kpi, table, matrix, slicers and dashboard render
-a static canvas snapshot, so the whole catalog returns an image + report.
+permits data-aware authoring inference), and `quality`. Every type renders — kpi, table,
+matrix, slicers and dashboard as a static snapshot — so the whole catalog returns an
+image + report. An omitted size comes from `spec.dimensions`, else 800 × 500.
 `width`/`height` are limited to 1–8192 CSS pixels, `dpr` to 0.25–4, and the
 rasterized canvas to 67,108,864 pixels; invalid sizes return a structured tool
 error instead of allocating an unsafe canvas.
-CSV/TSV parsing keeps a column as strings unless every value converts losslessly,
-so leading-zero identifiers stay identifiers. Bundled resources are served only
-from the package's committed resource set.
+
+### Data: inline, as text, or from a file
+
+Wherever a tool takes rows, it accepts any of:
+
+- a JSON array of row objects;
+- **text** with a header row — CSV, TSV, semicolon- or pipe-separated, or a Markdown
+  table — or JSON text;
+- a **file**: pass `path: "sales.csv"` beside the spec, or write
+  `"data": { "path": "sales.csv" }` in it. The second form also works for dashboard views
+  and `lookup` tables. Supported: `.csv`, `.tsv`, `.txt`, `.json`, `.jsonl`, `.ndjson`, up to 50 MB.
+
+Prefer a file for more than a few dozen rows: the model then never has to write them.
+
+Columns are typed as a whole. A column is numeric when every value present is a number,
+in the forms spreadsheets write: `1,234.5`, `$1,200`, `(50)` for −50, `12%` (read as 0.12),
+`1e5`. Blank cells, `NA`, `n/a`, `null` and `-` in such a column are `null`. Everything
+else stays text, including identifiers with leading zeros or too many digits to be exact.
+`dataNotes` in the reply names judgement calls, such as a column kept as text because of
+one stray value.
+
+**File access is confined** to the directories given with `--root` (or the
+`GRAPHEIN_MCP_ROOT` environment variable, separated like `PATH`), else to the working
+directory. Paths and symbolic links that lead outside are refused, only data files can be
+read and only `.png`/`.svg` written, and `--no-files` turns access off. If the working
+directory is the file-system root, access stays off until a root is named.
+
+### Replies stay small
+
+Replies are compact JSON. Specs in them name a file by its reference and carry inline
+data of up to 200 values. Larger data is left out, never shortened: `dataOmitted` says how
+many rows to put back, and where, before using that spec.
+
+### Saving charts and SVG
+
+`output_path: "charts/sales.png"` saves the image (creating the folder) and returns the
+absolute path in `savedTo`. The format follows the extension, or set `format: "svg"`. SVG
+comes back as an embedded `image/svg+xml` text resource, unless it was saved. It needs a
+`graphein` version with SVG output; otherwise the tool says so.
 
 ### Opt-in presentation improvement
 
@@ -71,7 +122,7 @@ The default remains **one render**. Set `"quality":true` (or
   (`renderPasses`, `selectedPass`, `iterations`, `applied`, `rejected`, `stopReason`).
   The PNG and full `report` match that selected spec. Remaining warnings and
   incomplete evidence are not hidden.
-- **`authoring`** includes the core input-row `profile` and selected-family
+- **`authoring`** includes a brief input-row `profile` and selected-family
   `capabilities` when available. Dashboard `authoring.views` identifies own-data profiles and
   shared-data inheritance. This is supplied-input evidence before transforms,
   filters, or selection effects, distinct from the final report's effective-row/draw
@@ -85,17 +136,31 @@ available. Invalid specs return structured validation errors and
 
 ### Data-driven authoring
 
-`recommend_chart` preserves its `recommendations` array and adds the shared core
-`profile`, `findings`, and `status` (`ready`, `needs-decision`, `no-candidate`).
-Candidates include evidence and alternatives; a valid candidate may still require
+`recommend_chart` returns `recommendations` with the data's `profile`, `findings`, and
+`status` (`ready`, `needs-decision`, `no-candidate`). The profile lists every column with
+its type, cardinality, missing values and range. Candidates include evidence and
+alternatives; a valid candidate may still require
 a choice about duplicate positions, dates/identifiers, missing data, aggregation, or
 geometry. Optional `targetSize:{width,height}` guides recommendations without
-filtering/grouping rows. `list_chart_types` exposes each family's field roles,
-requirements, cardinality guidance, supported features, and actual aggregation
-semantics. Neither tool rewrites data to make a recommendation appear successful.
+filtering/grouping rows. Neither `recommend_chart` nor `list_chart_types` rewrites data to
+make a recommendation appear successful.
+`recommend_dashboard` returns one `spec` and `findings` that say what it adds up and what it
+averages. Pass the spec on to `render_chart`, with `path` in place of `data` for a file.
 Validation/rendering/critique warning payloads preserve exact per-field
 `evidence` counts and `requiresDecision`, so data-quality decisions are not lost
 when the core findings are sent through MCP.
+
+Charts plot rows as they are, so totals, rankings and running averages belong in the
+spec's `transform`. `transform_data` shows the result first:
+
+```json
+{ "path": "sales.csv",
+  "transform": [ { "top": 5, "field": "country", "by": "sales" } ] }
+```
+
+`get_chart_schema` takes a chart type, `"dashboard"`, or the name of a part that every
+chart shares and its schema only mentions: `transform`, `theme`, `params`, `filter`,
+`sketch`.
 
 ### Example result
 
@@ -139,12 +204,13 @@ The server is also a library, so you can mount it on any transport:
 import { createServer } from 'graphein-mcp';
 import { StdioServerTransport } from '@modelcontextprotocol/sdk/server/stdio.js';
 
-const server = createServer();
+const server = createServer({ root: '/home/me/reports' }); // or root: false for no file access
 await server.connect(new StdioServerTransport());
 ```
 
 The individual tool handlers (`renderChartHandler`, `validateChartHandler`,
-`repairChartHandler`, `summarizeChartHandler`) are exported as pure functions too.
+`repairChartHandler`, …) are exported as plain functions too. Those that read data take
+a `FileAccess` from `resolveFileAccess(root)` as their second argument.
 
 ## How it works
 

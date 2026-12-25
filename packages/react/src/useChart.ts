@@ -1,38 +1,15 @@
-import { useEffect, useRef, type RefObject } from 'react';
-import {
-  render,
-  type ChartInstance,
-  type ChartSpec,
-  type SelectionChangeListener,
-  type SelectionStore,
-} from 'graphein';
+import type { RefObject } from 'react';
+import { render, type ChartSpec } from 'graphein';
+import { useMountedChart, type UseChartOptions } from './useMountedChart';
 
-export interface UseChartOptions {
-  /** Called with the live instance after each mount and update. */
-  onReady?: (instance: ChartInstance) => void;
-  /**
-   * A shared selection bus. Pass the same store to several charts (or a
-   * dashboard) to link them — cross-highlight / cross-filter. Should be stable
-   * across renders (e.g. `useMemo(() => createSelectionStore(), [])`); changing
-   * its identity remounts the chart.
-   */
-  store?: SelectionStore;
-  /** Called whenever any selection this chart is bound to changes. */
-  onSelectionChange?: SelectionChangeListener;
-  /**
-   * Publish the chart's config to a `data-graphein-spec` DOM attribute and
-   * re-render when an external tool edits it. Defaults to `true`; set `false` to
-   * opt out. Read once at mount.
-   */
-  inspect?: boolean;
-}
+export type { UseChartOptions };
 
 /**
  * Mount an Graphein chart into a DOM node and keep it in sync with `spec`.
  *
  * Returns a ref to attach to the container element. The chart is created on
- * mount, re-rendered via `instance.update()` whenever `spec` changes identity,
- * and torn down on unmount. The effect lifecycle is StrictMode-safe (double
+ * mount, re-rendered via `instance.update()` whenever `spec` changes (an equal
+ * spec is left alone, so inline objects are fine), and torn down on unmount. The effect lifecycle is StrictMode-safe (double
  * mount → destroy → mount produces no leaked instances or duplicate renders).
  *
  * ```tsx
@@ -44,52 +21,5 @@ export function useChart<T extends HTMLElement = HTMLDivElement>(
   spec: ChartSpec,
   options: UseChartOptions = {},
 ): RefObject<T | null> {
-  const ref = useRef<T | null>(null);
-  const instanceRef = useRef<ChartInstance | null>(null);
-  // Hold the latest spec / callback in refs so the mount effect (which runs
-  // once) always reads current values without re-subscribing.
-  const specRef = useRef(spec);
-  specRef.current = spec;
-  const onReadyRef = useRef(options.onReady);
-  onReadyRef.current = options.onReady;
-  const onSelectionChangeRef = useRef(options.onSelectionChange);
-  onSelectionChangeRef.current = options.onSelectionChange;
-  const storeRef = useRef(options.store);
-  storeRef.current = options.store;
-  const inspectRef = useRef(options.inspect);
-  inspectRef.current = options.inspect;
-  const instanceSpecRef = useRef<ChartSpec | null>(null);
-
-  useEffect(() => {
-    const el = ref.current;
-    if (!el) return;
-    const mountedSpec = specRef.current;
-    const instance = render(el, mountedSpec, {
-      store: storeRef.current,
-      inspect: inspectRef.current,
-    });
-    instanceRef.current = instance;
-    instanceSpecRef.current = mountedSpec;
-    const offSelection = instance.on('selectionchange', (name, value) =>
-      onSelectionChangeRef.current?.(name, value),
-    );
-    onReadyRef.current?.(instance);
-    return () => {
-      offSelection();
-      instance.destroy();
-      instanceRef.current = null;
-      instanceSpecRef.current = null;
-    };
-  }, [options.store]);
-
-  useEffect(() => {
-    const instance = instanceRef.current;
-    if (!instance) return;
-    if (instanceSpecRef.current === spec) return;
-    instance.update(spec);
-    instanceSpecRef.current = spec;
-    onReadyRef.current?.(instance);
-  }, [spec]);
-
-  return ref;
+  return useMountedChart<T>(render, spec, options);
 }

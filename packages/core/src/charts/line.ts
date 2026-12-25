@@ -6,40 +6,39 @@
 import type { Surface } from '../render/surface';
 import type { LineSpec } from '../spec/types';
 import type { Point } from '../types';
-import { accessor, toKey, toNumber } from '../util/data';
+import { accessor, toKey } from '../util/data';
 import { line, area } from '../shape';
-import { decimate } from '../decimate';
+import { decimateIndices, GAP_INDEX } from '../decimate';
+import { recordRows, rowAt, seriesPixels, visibleEntries } from '../runtime/columns';
 import { resolveCurve, type CartesianModel, type ResolvedSeries } from '../runtime/cartesian';
 import { RoughPen } from '../rough';
 import { minFinite, verticalFill } from './fill';
-import { seriesEmphasisMode, type SeriesEmphasisMode } from './emphasis';
+import { drawEmphasized, emphasizeSeries, type SeriesEmphasis } from './emphasis';
 import { isolatedPoints, lineStrokeWidth, markerRadius, markerStroke } from '../render/metrics';
 import { recordRuns } from '../render/evidence';
-import { drawMatchedPointMarkers, drawSeriesMarkers } from './pointMarkers';
+import { clipMarkers, drawMatchedPointMarkers, drawSeriesMarkers } from './pointMarkers';
 
 /** Longest single-series point run — drives density-aware marker sizing. */
 function maxSeriesLength(allSeries: SeriesPoints[]): number {
   let n = 0;
   for (const s of allSeries) {
-    const finite = s.points.filter((p) => !Number.isNaN(p.x) && !Number.isNaN(p.y)).length;
+    let finite = 0;
+    for (const p of s.points) if (!Number.isNaN(p.x) && !Number.isNaN(p.y)) finite++;
     if (finite > n) n = finite;
   }
   return n;
 }
 
-/** A pixel-space vertex that remembers which datum (x key) it came from. */
-export type KeyedPoint = Point & { key?: string };
+/** A pixel-space vertex that remembers which datum it came from: its x key and row index. */
+export type KeyedPoint = Point & { key?: string; row?: number };
 
 /** Which vertices get point markers: none, every vertex, or only isolated ones. */
 export type MarkerMode = 'none' | 'all' | 'isolated';
 
-export interface SeriesPoints {
+export interface SeriesPoints extends SeriesEmphasis {
   series: ResolvedSeries;
   points: KeyedPoint[];
   markers: Point[];
-  alpha: number;
-  mode: SeriesEmphasisMode;
-  matchPoints: Point[];
   usableRows: number;
 }
 
@@ -80,56 +79,32 @@ function buildSeriesPoints(
   model: CartesianModel,
   s: ResolvedSeries,
 ): { points: KeyedPoint[]; usableRows: number } {
-  const readX = accessor(model.x.field);
-  const readY = accessor(model.y.field ?? '');
-  const pts: Array<KeyedPoint & { sortKey: number }> = [];
-  const seen = new Map<string, number>();
+  const pixels = seriesPixels(model, s);
   let usableRows = 0;
-  for (const d of s.rows) {
-    const xv = readX(d);
-    const px = model.x.pixel(xv);
-    const yRaw = readY(d);
-    const py = yRaw == null || yRaw === '' ? NaN : model.y.pixel(yRaw);
-    if (px != null && Number.isFinite(px) && Number.isFinite(py) && Number.isFinite(toNumber(yRaw)))
-      usableRows++;
-    pts.push({
-      x: px == null ? NaN : px,
-      y: Number.isNaN(toNumber(yRaw)) ? NaN : py,
-      key: vertexKey(seen, toKey(xv)),
-      sortKey: px == null ? Number.POSITIVE_INFINITY : px,
-    });
-  }
-  pts.sort((a, b) => a.sortKey - b.sortKey);
-  const points: KeyedPoint[] = pts.map(({ x, y, key }) => ({ x, y, key }));
-  const threshold = Math.max(2, Math.round(model.plot.width));
-  return {
-    usableRows,
-    points: decimate(points, threshold, {
-      getX: (p) => p.x,
-      getY: (p) => p.y,
-      gap: () => ({ x: NaN, y: NaN }),
-    }),
+  for (let k = 0; k < pixels.count; k++) if (Number.isFinite(pixels.y[k])) usableRows++;
+
+  // Reduce first, so only the vertices that will be stroked become objects.
+  const readX = accessor(model.x.field);
+  const seen = new Map<string, number>();
+  const vertex = (k: number): KeyedPoint => {
+    const row = rowAt(pixels, k);
+    return { x: pixels.x[k], y: pixels.y[k], key: vertexKey(seen, toKey(readX(s.rows[row]))), row };
   };
+  const budget = plotBudget(model);
+  if (usableRows === 0 && pixels.count > budget) return { usableRows, points: [] };
+  const [start, end] = visibleEntries(model, pixels);
+  const kept = decimateIndices(pixels.x.subarray(start, end), pixels.y.subarray(start, end), end - start, budget);
+  const points: KeyedPoint[] = kept
+    ? kept.map((k) => (k === GAP_INDEX ? { x: NaN, y: NaN } : vertex(start + k)))
+    : Array.from({ length: end - start }, (_, k) => vertex(start + k));
+  return { usableRows, points };
 }
 
-function matchPointPixels(model: CartesianModel, s: ResolvedSeries): Point[] {
-  const emphasis = model.emphasis;
-  if (!emphasis) return [];
-  const readX = accessor(model.x.field);
-  const readY = accessor(model.y.field ?? '');
-  const out: Point[] = [];
-  for (const d of s.rows) {
-    if (!emphasis.match(d)) continue;
-    const px = model.x.pixel(readX(d));
-    if (px == null) continue;
-    const yRaw = readY(d);
-    if (yRaw == null || yRaw === '') continue;
-    const py = model.y.pixel(yRaw);
-    if (Number.isNaN(py)) continue;
-    out.push({ x: px, y: py });
-  }
-  return out;
+/** Vertices worth stroking: about one per CSS pixel of plot width. */
+export function plotBudget(model: CartesianModel): number {
+  return Math.max(2, Math.round(model.plot.width));
 }
+
 
 function markerModeOf(spec: LineSpec): MarkerMode {
   return spec.points === false ? 'none' : spec.points ? 'all' : 'isolated';
@@ -138,15 +113,12 @@ function markerModeOf(spec: LineSpec): MarkerMode {
 function buildAllSeries(model: CartesianModel, spec: LineSpec): SeriesPoints[] {
   const markerMode = markerModeOf(spec);
   return model.series.map((s) => {
-    const mode = seriesEmphasisMode(model.emphasis, s);
     const resolved = buildSeriesPoints(model, s);
     return {
       series: s,
       ...resolved,
       markers: lineMarkers(markerMode, resolved.points),
-      alpha: mode === 'all' ? 1 : (model.emphasis?.dim ?? 1),
-      mode,
-      matchPoints: matchPointPixels(model, s),
+      ...emphasizeSeries(model.emphasis, s, seriesPixels(model, s)),
     };
   });
 }
@@ -216,7 +188,7 @@ function recordLineEvidence(
         );
       }
   }
-  surface.evidence?.data(represented, 'rows', reduced);
+  recordRows(surface, model, represented, reduced);
 }
 
 /** Split a point list into contiguous runs of finite points (gap-aware). */
@@ -247,27 +219,31 @@ function drawLineSketch(
   markerR: number,
   markerSW: number,
 ): void {
-  if (filled) {
-    for (const { series, points, alpha } of allSeries) {
+  // Both halves of a partly selected line restart the pen, so its strokes meet.
+  const drawPart = (item: SeriesPoints, draw: (pen: RoughPen) => void): void =>
+    drawEmphasized(ctx, model.plot, item, (alpha) => {
       const prev = ctx.globalAlpha;
       if (alpha !== 1) ctx.globalAlpha = alpha;
-      for (const run of finiteRuns(points)) {
-        if (run.length < 2) continue;
-        const poly: Point[] = [
-          ...run,
-          ...run.map((p) => ({ x: p.x, y: model.y.baseline })).reverse(),
-        ];
-        pen.polygon(poly, { fill: series.color, fillAlpha: 0.5 });
-      }
+      draw(item.spans.length ? new RoughPen(ctx, model.sketch!) : pen);
       if (alpha !== 1) ctx.globalAlpha = prev;
+    });
+  if (filled) {
+    for (const item of allSeries) {
+      drawPart(item, (own) => {
+        for (const run of finiteRuns(item.points)) {
+          if (run.length < 2) continue;
+          const poly: Point[] = [
+            ...run,
+            ...run.map((p) => ({ x: p.x, y: model.y.baseline })).reverse(),
+          ];
+          own.polygon(poly, { fill: item.series.color, fillAlpha: 0.5 });
+        }
+      });
     }
   }
 
-  for (const { series, points, alpha } of allSeries) {
-    const prev = ctx.globalAlpha;
-    if (alpha !== 1) ctx.globalAlpha = alpha;
-    pen.trendStroke(points, { stroke: series.color, strokeWidth });
-    if (alpha !== 1) ctx.globalAlpha = prev;
+  for (const item of allSeries) {
+    drawPart(item, (own) => own.trendStroke(item.points, { stroke: item.series.color, strokeWidth }));
   }
 
   if (showPoints) {
@@ -319,20 +295,23 @@ function drawLineNormal(
   // Area fills first (behind the strokes) — a vertical gradient that's richest
   // just under the line and fades to transparent at the baseline.
   if (areaGen) {
-    for (const { series, points, alpha } of allSeries) {
+    for (const item of allSeries) {
+      const { series, points } = item;
       const top = minFinite(
         points.map((p) => p.y),
         plot.y,
       );
-      ctx.beginPath();
-      areaGen(
-        points.map((p) => ({ x: p.x, y0: model.y.baseline, y1: p.y })),
-        ctx,
-      );
-      ctx.globalAlpha = alpha;
-      ctx.fillStyle = verticalFill(ctx, series.color, top, model.y.baseline, 0.26, 0.0);
-      ctx.fill();
-      ctx.globalAlpha = 1;
+      drawEmphasized(ctx, plot, item, (alpha) => {
+        ctx.beginPath();
+        areaGen(
+          points.map((p) => ({ x: p.x, y0: model.y.baseline, y1: p.y })),
+          ctx,
+        );
+        ctx.globalAlpha = alpha;
+        ctx.fillStyle = verticalFill(ctx, series.color, top, model.y.baseline, 0.26, 0.0);
+        ctx.fill();
+        ctx.globalAlpha = 1;
+      });
     }
   }
 
@@ -340,20 +319,23 @@ function drawLineNormal(
   ctx.lineCap = 'round';
   ctx.lineWidth = geometry.strokeWidth;
 
-  for (const { series, points, alpha } of allSeries) {
-    ctx.beginPath();
-    lineGen(points, ctx);
-    ctx.strokeStyle = series.color;
-    ctx.globalAlpha = alpha;
-    ctx.stroke();
-    ctx.globalAlpha = 1;
+  for (const item of allSeries) {
+    drawEmphasized(ctx, plot, item, (alpha) => {
+      ctx.beginPath();
+      lineGen(item.points, ctx);
+      ctx.strokeStyle = item.series.color;
+      ctx.globalAlpha = alpha;
+      ctx.stroke();
+      ctx.globalAlpha = 1;
+    });
   }
 
-  // Point markers.
-  if (geometry.showPoints) {
-    drawSeriesMarkers(ctx, tokens, allSeries, geometry, (point) => point, true);
-  }
-  drawMatchedPointMarkers(ctx, tokens, allSeries, geometry);
+  if (!geometry.showPoints && !allSeries.some((series) => series.matchPoints.length > 0)) return;
+  ctx.restore();
+  ctx.save();
+  clipMarkers(ctx, plot, geometry);
+  if (geometry.showPoints) drawSeriesMarkers(ctx, tokens, allSeries, geometry, plot, (point) => point);
+  drawMatchedPointMarkers(ctx, tokens, allSeries, geometry, plot);
 }
 
 /** Resolve every series' pixel vertices and adaptive metrics without drawing. */

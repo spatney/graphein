@@ -2,9 +2,11 @@ import { describe, expect, it } from 'vitest';
 import { createSelectionStore } from './store';
 import {
   applyPick,
+  publishPick,
   resolveEmphasis,
   resolveFilterValues,
   dependentParams,
+  setSelections,
   type SelectConfig,
 } from './select';
 import type { PointSelection, SelectionDef } from '../spec/selection';
@@ -48,6 +50,15 @@ describe('applyPick — point toggle semantics', () => {
     expect(c.store.get('sel')).toEqual(pt('B'));
   });
 
+  it('adds or removes a pick of several tuples as a whole', () => {
+    const c = cfg();
+    applyPick(c, pt('A', 'B'));
+    applyPick(c, pt('B', 'C'));
+    expect(c.store.get('sel')).toEqual(pt('A', 'B', 'C'));
+    applyPick(c, pt('B', 'C'));
+    expect(c.store.get('sel')).toEqual(pt('A'));
+  });
+
   it('replaces (no toggle) when toggle is false', () => {
     const c = cfg({ type: 'point', toggle: false });
     applyPick(c, pt('A'));
@@ -63,7 +74,64 @@ describe('applyPick — point toggle semantics', () => {
   });
 });
 
+describe('applyPick — declared fields', () => {
+  const pick: PointSelection = { kind: 'point', fields: ['month', 'region'], tuples: [['Jan', 'West']] };
+
+  it('widens a pick to the declared fields', () => {
+    const c = cfg({ type: 'point', fields: ['region'] });
+    applyPick(c, pick);
+    expect(c.store.get('sel')).toEqual({ kind: 'point', fields: ['region'], tuples: [['West']] });
+  });
+
+  it('reads fields the chart does not encode from the rows under the mark, and toggles them as one', () => {
+    const rows = [
+      { month: 'Jan', region: 'West', store: 'A' }, { month: 'Jan', region: 'West', store: 'B' }, { month: 'Feb', region: 'West', store: 'C' },
+    ];
+    const c = { ...cfg({ type: 'point', fields: ['store'] }), rows };
+    applyPick(c, pick);
+    expect(c.store.get('sel')).toEqual({ kind: 'point', fields: ['store'], tuples: [['A'], ['B']] });
+    applyPick(c, pick);
+    expect(c.store.get('sel')).toBeNull();
+  });
+
+  it('keeps a pick of fewer levels than declared', () => {
+    const c = cfg({ type: 'point', fields: ['region', 'product'] });
+    applyPick(c, { kind: 'point', fields: ['region'], tuples: [['West']] });
+    expect(c.store.get('sel')).toMatchObject({ fields: ['region'] });
+  });
+
+  it('publishes one click to every param as a single change', () => {
+    const store = createSelectionStore();
+    const seen: string[] = [];
+    store.subscribe((name) => seen.push(`${name}:${Object.values(store.all()).filter(Boolean).length}`));
+    publishPick(store, [
+      { name: 'byRegion', select: { type: 'point', fields: ['region'] } }, { name: 'byMonth', select: { type: 'point', fields: ['month'] } },
+    ], () => pick);
+    expect(store.all()).toMatchObject({ byRegion: { tuples: [['West']] }, byMonth: { tuples: [['Jan']] } });
+    expect(seen).toEqual(['byRegion:2', 'byMonth:2']);
+  });
+});
+
+describe('setSelections', () => {
+  it('shapes bare values, clears with null and leaves other params alone', () => {
+    const store = createSelectionStore({ old: pt('A'), kept: pt('B') });
+    const shapes = { region: 'set', sales: 'range', name: 'text' } as Record<string, 'set' | 'range' | 'text'>;
+    setSelections(store, { region: ['West'], sales: [10, 50], name: ['ada'], old: null, empty: [] }, (name) => ({ kind: shapes[name] ?? 'set', field: name }));
+    expect(store.all()).toEqual({
+      region: { kind: 'set', field: 'region', values: ['West'] }, sales: { kind: 'range', field: 'sales', min: 10, max: 50 },
+      name: { kind: 'text', field: 'name', query: 'ada' }, old: null, kept: pt('B'),
+    });
+  });
+});
+
 describe('applyPick — non-point replaces', () => {
+  it('clears a bin that is clicked again', () => {
+    const c = cfg();
+    applyPick(c, { kind: 'range', field: 'x', min: 0, max: 5 });
+    applyPick(c, { kind: 'range', field: 'x', min: 0, max: 5 });
+    expect(c.store.get('sel')).toBeNull();
+  });
+
   it('replaces a range value', () => {
     const c = cfg({ type: 'interval' });
     applyPick(c, { kind: 'range', field: 'x', min: 0, max: 5 });
@@ -82,6 +150,12 @@ describe('resolveEmphasis', () => {
   it('returns null when the referenced param is empty', () => {
     const store = createSelectionStore();
     expect(resolveEmphasis({ param: 'sel' }, store)).toBeNull();
+  });
+
+  it('ignores a selection on a column the rows do not have', () => {
+    const store = createSelectionStore({ sel: pt('A') });
+    expect(resolveEmphasis({ param: 'sel' }, store, 0.2, [{ other: 1 }])).toBeNull();
+    expect(resolveEmphasis({ param: 'sel' }, store, 0.2, [{ cat: 'B' }])).not.toBeNull();
   });
 
   it('matches rows in the selection and dims the rest', () => {

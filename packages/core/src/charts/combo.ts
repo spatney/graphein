@@ -4,7 +4,7 @@
  * A custom renderer (it owns its full layout): it resolves a {@link ComboModel},
  * paints the shared left/x axis chrome via the existing `drawAxesUnderlay` /
  * `drawOverlay`, draws each layer with its native mark renderer, then adds the
- * secondary (right) axis. Hover/selection reuse the primary layer's interaction.
+ * secondary (right) axis. Hover and selection live in `comboInteraction`.
  */
 
 import type { Surface } from '../render/surface';
@@ -13,8 +13,7 @@ import type { ChartSpec, ComboSpec } from '../spec/types';
 import type { ThemeTokens } from '../theme';
 import type { InteractionModel } from '../interaction/types';
 import type { CartesianModel } from '../runtime/cartesian';
-import { buildCartesianInteraction } from '../interaction/cartesian';
-import { ellipsize, fontString, measureText } from '../render/text';
+import { ellipsize, fontString, measureText, widestText } from '../render/text';
 import { CHROME_VISIBLE, chromeMorph, stashChrome, visibleItems } from '../render/chromeMotion';
 import { crisp } from '../util/math';
 import { TICK_SIZE } from '../layout';
@@ -28,6 +27,8 @@ import { drawArea, layoutArea } from './area';
 import { drawBar, layoutBars } from './bar';
 import { drawScatter, layoutScatter } from './scatter';
 import { paintGeometry, type CartesianGeometry } from './geometry';
+import { drawAnnotationLabels, drawAnnotations } from './annotations';
+import { comboInteraction } from './comboInteraction';
 import { addOverlayText } from './chrome';
 import { morphInput, morphKeyed, stashMorphFrame, type MorphPlan } from './morphFrame';
 
@@ -135,55 +136,44 @@ function blendRightTicks(from: readonly RightTick[], to: readonly RightTick[], m
     .map(({ item, pos, alpha }) => ({ ...item, pos, alpha })));
 }
 
-/** Subtle right-axis tick marks on the marks canvas. Returns the ticks drawn (for the next morph). */
+/** Right-axis tick marks, and gridlines when asked for. Returns the ticks drawn (for the next morph). */
 function drawRightAxisMarks(surface: Surface, model: ComboModel, motion: RightAxisMotion | null): RightTick[] {
   if (!model.right) return [];
+  const { grid, show } = model.right;
   const ctx = surface.marks.ctx;
   const { tokens } = model;
   const current = model.right.ticks.map(rightTick);
-  if (motion) {
-    const drawn = blendRightTicks(motion.from.marks, current, motion);
-    const { plot } = motion;
-    const x = plot.x + plot.width;
-    ctx.save();
-    ctx.strokeStyle = tokens.color.axis;
-    ctx.lineWidth = 1;
-    for (const t of drawn) {
-      // Tick marks that have left the plot's span stay hidden, like the gridlines.
-      if (t.pos < plot.y - 1 || t.pos > plot.y + plot.height + 1) continue;
+  const drawn = motion ? blendRightTicks(motion.from.marks, current, motion) : current;
+  const { plot } = motion ?? model;
+  const x = plot.x + plot.width;
+  // Mid-morph, ticks that have left the plot's span stay hidden, like the gridlines.
+  const visible = motion ? drawn.filter((t) => t.pos >= plot.y - 1 && t.pos <= plot.y + plot.height + 1) : drawn;
+  const strokeEach = (color: string, from: number, to: number): void => {
+    ctx.strokeStyle = color;
+    for (const t of visible) {
       ctx.globalAlpha = Math.min(1, t.alpha);
       ctx.beginPath();
-      ctx.moveTo(x, crisp(t.pos));
-      ctx.lineTo(x + TICK_SIZE, crisp(t.pos));
+      ctx.moveTo(from, crisp(t.pos));
+      ctx.lineTo(to, crisp(t.pos));
       ctx.stroke();
     }
-    ctx.restore();
-    return drawn;
-  }
-  const { plot } = model;
-  const x = plot.x + plot.width;
+  };
   ctx.save();
-  ctx.strokeStyle = tokens.color.axis;
   ctx.lineWidth = 1;
-  ctx.beginPath();
-  for (const t of model.right.ticks) {
-    const y = crisp(t.pos);
-    ctx.moveTo(x, y);
-    ctx.lineTo(x + TICK_SIZE, y);
-  }
-  ctx.stroke();
+  if (grid) strokeEach(tokens.color.grid, plot.x, x);
+  if (show) strokeEach(tokens.color.axis, x, x + TICK_SIZE);
   ctx.restore();
-  return current;
+  return drawn;
 }
 
 /** Right y-axis tick labels + axis title in the HTML overlay. Returns the labels drawn (for the next morph). */
 function drawRightAxisLabels(surface: Surface, model: ComboModel, motion: RightAxisMotion | null): RightTick[] {
-  if (!model.right) return [];
+  if (!model.right?.show) return [];
   const { plot, tokens, frame } = model;
   const f = tokens.font;
   const smallFont = fontString(f.size.small, f.family, f.weight.normal);
   const labelLeft = plot.x + plot.width + TICK_SIZE + 4;
-  const available = Math.max(0, frame.originX + frame.width - labelLeft - 2);
+  const available = Math.max(0, frame.content.x + frame.content.width - labelLeft - 2);
   const labelBudget = Math.max(0, Math.min(available, frame.y2LabelMaxWidth ?? available));
   const layerIndex = model.layers.findIndex((layer) => layer.side === 'right');
   const axisPath = `/layers/${layerIndex}/encoding/y`;
@@ -191,14 +181,15 @@ function drawRightAxisLabels(surface: Surface, model: ComboModel, motion: RightA
     maxWidth > 0 &&
     (measureText(text, smallFont).width <= maxWidth ||
       ellipsize(text, maxWidth, smallFont).length / Math.max(1, text.length) >= 0.5);
-  const ticks = model.right.ticks.filter((t) => readable(t.label, labelBudget));
+  const wanted = model.right.labels ? model.right.ticks : [];
+  const ticks = wanted.filter((t) => readable(t.label, labelBudget));
   const minGap = f.size.small * 1.35;
   const keptTicks: typeof ticks = [];
   for (const t of ticks) {
     if (keptTicks.every((k) => Math.abs(k.pos - t.pos) >= minGap)) keptTicks.push(t);
   }
   surface.labels?.omit({ role: 'axis-label', reason: 'unreadable', required: keptTicks.length === 0,
-    count: model.right.ticks.length - ticks.length, axis: 'y', path: axisPath });
+    count: wanted.length - ticks.length, axis: 'y', path: axisPath });
   surface.labels?.omit({ role: 'axis-label', reason: 'collision', required: false,
     count: ticks.length - keptTicks.length, axis: 'y', path: axisPath });
 
@@ -230,7 +221,7 @@ function drawRightAxisLabels(surface: Surface, model: ComboModel, motion: RightA
       example: model.right.title, path: `/layers/${layerIndex}` });
   } else if (model.right.title) {
     addOverlayText(surface, tokens, {
-      left: frame.originX + frame.width - Math.round(f.size.base * 0.4),
+      left: frame.content.x + frame.content.width - Math.round(f.size.base * 0.4),
       top: at.y + at.height / 2,
       text: model.right.title,
       color: tokens.color.text,
@@ -253,6 +244,7 @@ function prepareAxisLabels(model: ComboModel): void {
   const { font } = model.tokens;
   const smallFont = fontString(font.size.small, font.family, font.weight.normal);
   const budget = Math.max(0, model.frame.xLabelMaxWidth);
+  if (widestText(model.xTicks.map((t) => t.label), smallFont) <= budget) return;
   const readable = (text: string): boolean =>
     budget > 0 &&
     (measureText(text, smallFont).width <= budget ||
@@ -270,7 +262,7 @@ export function drawCombo(
   context?: RenderContext,
 ): InteractionModel | void {
   surface.evidence?.begin('derived');
-  const model = buildComboModel(spec as ComboSpec, tokens, size);
+  const model = buildComboModel(spec as ComboSpec, tokens, size, context?.sourceData);
   const beforeLabels = model.xTicks.length;
   prepareAxisLabels(model);
   if (model.base.spec.axes?.x?.labels !== false && model.base.spec.axes?.x?.show !== false) {
@@ -295,6 +287,7 @@ export function drawCombo(
   model.frame.xLabelAngle = labelAngle;
   // Rows can participate in several differently-bound layers; summing them is not source-row coverage.
   surface.evidence?.unknownData('derived');
+  drawAnnotations(surface, axisModel);
 
   // Axis/title/legend text (primary axis) + the secondary axis labels.
   drawOverlay(surface, axisModel);
@@ -320,36 +313,8 @@ export function drawCombo(
   const rightLabels = drawRightAxisLabels(surface, model, rightMotion);
   if (model.right) stashChrome(surface, RIGHT_AXIS, { marks: rightMarks, labels: rightLabels } satisfies RightAxisFrame);
 
-  const interactions = model.layers
-    .map((layer) => buildCartesianInteraction(layer.model))
-    .filter((interaction): interaction is InteractionModel => interaction != null);
-  if (interactions.length === 0) return undefined;
-  return {
-    region: model.plot,
-    hitTest: (px, py) => {
-      const hits = interactions.map((interaction) => interaction.hitTest(px, py)).filter((hit) => hit != null);
-      if (hits.length === 0) return null;
-      const first = hits[0]!;
-      return {
-        ...first,
-        content: {
-          title: first.content.title,
-          rows: hits.flatMap((hit) => hit!.content.rows),
-        },
-        draw: (ctx) => {
-          for (const hit of hits) hit!.draw?.(ctx);
-        },
-      };
-    },
-    pick: (px, py) => {
-      for (const interaction of interactions) {
-        const pick = interaction.pick?.(px, py);
-        if (pick) return pick;
-      }
-      return null;
-    },
-    legendHits: interactions.flatMap((interaction) => interaction.legendHits ?? []),
-  };
+  drawAnnotationLabels(surface, axisModel);
+  return comboInteraction(model) ?? undefined;
 }
 
 /** The model a layer draws with (bar layers paint on a copy without their own x labels). */
@@ -374,6 +339,7 @@ function drawLayers(surface: Surface, layers: readonly ComboLayerModel[], contex
     const model = layerModel(lm);
     if (morph) model.geometry = MARK_LAYOUTS[lm.mark](model) ?? undefined;
     else MARK_RENDERERS[lm.mark](surface, model);
+    lm.model.geometry = model.geometry;
     if (model.geometry) drawn.push({ key: `${lm.mark}:${model.y.field ?? ''}`, geometry: model.geometry, model });
   }
   if (!morph) return drawn;

@@ -1,7 +1,7 @@
 import { describe, it, expect } from 'vitest';
 import { createCanvas, loadImage } from '@napi-rs/canvas';
 import type { ChartSpec, DashboardSpec } from 'graphein';
-import { renderChart, renderToPNG, validateRenderImageOptions, VERSION } from './index';
+import { renderChart, renderToPNG, renderToSVG, validateRenderImageOptions, VERSION } from './index';
 import pkg from '../package.json';
 
 const PNG_SIGNATURE = [0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a];
@@ -199,6 +199,12 @@ describe('@graphein/node — renderChart', () => {
     expect(height).toBe(900);
   });
 
+  it('uses the size the spec asks for unless the caller overrides it', () => {
+    const spec = { ...SPECS.bar, dimensions: { width: 640, height: 360 } };
+    expect(renderChart(spec, { dpr: 1 })).toMatchObject({ width: 640, height: 360 });
+    expect(renderChart(spec, { dpr: 1, height: 200 })).toMatchObject({ width: 640, height: 200 });
+  });
+
   it('defaults to 800×500 @2x when no size is given', () => {
     const { width, height } = renderChart(SPECS.line);
     expect(width).toBe(1600);
@@ -226,6 +232,17 @@ describe('@graphein/node — renderToPNG', () => {
     const png = renderToPNG(SPECS.pie, { width: 500, height: 400 });
     expect(Buffer.isBuffer(png)).toBe(true);
     expect(isPng(png)).toBe(true);
+  });
+
+  it.each(['oklch(0.7 0.25 145)', 'hsl(120 80 40)'])('paints %s, which the native canvas ignores', async (color) => {
+    const png = renderToPNG({ ...SPECS.bar, palette: [color], legend: false }, { width: 300, height: 200, dpr: 1 });
+    const image = await loadImage(png);
+    const ctx = createCanvas(image.width, image.height).getContext('2d');
+    ctx.drawImage(image, 0, 0);
+    const pixels = ctx.getImageData(0, 0, image.width, image.height).data;
+    let green = 0;
+    for (let i = 0; i < pixels.length; i += 4) if (pixels[i + 1] - Math.max(pixels[i], pixels[i + 2]) > 60) green += 1;
+    expect(green).toBeGreaterThan(5000);
   });
 
   it('paints full-turn arcs (a single-slice pie) instead of dropping them', async () => {
@@ -301,5 +318,17 @@ describe('@graphein/node — debug view', () => {
     // The report describes the underlying chart, not the debug wrapper.
     expect(report.type).toBe('bar');
     expect(report.markCount).toBeGreaterThan(0);
+  });
+});
+
+describe('renderToSVG', () => {
+  it('lays charts out exactly as the PNG does', async () => {
+    const { svg, report } = renderToSVG(SPECS.line, { width: 480, height: 280 });
+    const png = renderChart(SPECS.line, { width: 480, height: 280, dpr: 1 });
+    expect(report.evidence?.labels).toEqual(png.report.evidence?.labels);
+    expect(svg).toMatch(/^<svg [^>]*width="480" height="280"/);
+    expect(svg).toContain('>Revenue by region</text>');
+    const image = await loadImage(Buffer.from(svg));
+    expect([image.width, image.height]).toEqual([480, 280]);
   });
 });

@@ -1,18 +1,18 @@
 import { describe, it, expect } from 'vitest';
-import { levenshtein, closest, suggestions } from './suggest';
+import { closest, editDistance, suggestions } from './suggest';
 
-describe('levenshtein', () => {
+describe('editDistance', () => {
   it('is zero for identical strings', () => {
-    expect(levenshtein('bar', 'bar')).toBe(0);
+    expect(editDistance('bar', 'bar')).toBe(0);
   });
   it('counts single edits', () => {
-    expect(levenshtein('bart', 'bar')).toBe(1); // deletion
-    expect(levenshtein('ber', 'bar')).toBe(1); // substitution
-    expect(levenshtein('bars', 'bar')).toBe(1); // insertion
+    expect(editDistance('bart', 'bar')).toBe(1); // deletion
+    expect(editDistance('ber', 'bar')).toBe(1); // substitution
+    expect(editDistance('bars', 'bar')).toBe(1); // insertion
   });
   it('handles empty strings', () => {
-    expect(levenshtein('', 'bar')).toBe(3);
-    expect(levenshtein('bar', '')).toBe(3);
+    expect(editDistance('', 'bar')).toBe(3);
+    expect(editDistance('bar', '')).toBe(3);
   });
 });
 
@@ -50,5 +50,10 @@ describe('closest', () => {
   });
   it('returns undefined for empty input', () => {
     expect(closest('', ops)).toBeUndefined();
+  });
+  it('keeps names that differ by first letter or number apart', () => {
+    expect(closest('cost', ['post'])).toBeUndefined();
+    expect(closest('sales2024', ['sales2023'])).toBeUndefined();
+    expect(closest('slaes2024', ['sales2024'])).toBe('sales2024');
   });
 });

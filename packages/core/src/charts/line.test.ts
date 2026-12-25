@@ -5,7 +5,7 @@ import { buildCartesianModel, type CartesianChartSpec } from '../runtime/cartesi
 import { validateSpec } from '../spec/validate';
 import type { CurveType, LineSpec } from '../spec/types';
 import { resolveTheme } from '../theme';
-import { drawLine } from './line';
+import { drawLine, layoutLine } from './line';
 import { createCanvasStub, installCanvasStub, restoreCanvasStub } from '../test/canvasStub';
 
 beforeAll(() => {
@@ -208,6 +208,29 @@ describe('drawLine', () => {
     expect(
       arcs().some((arc) => arc.alpha === 1 && Math.abs(arc.x - (selectedX ?? NaN)) < 0.001),
     ).toBe(true);
+  });
+
+  it('keeps a selected stretch of the line at full strength instead of dotting it', () => {
+    const { surface, methodAlphas, arcs } = makeSurface();
+    const months = ['2024-01', '2024-02', '2024-03', '2024-04', '2024-05', '2024-06'];
+    const model = modelFor(
+      spec({
+        data: months.map((month, i) => ({ month, value: 10 + i })),
+        encoding: { x: { field: 'month', type: 'temporal' }, y: { field: 'value' } },
+        points: false,
+      }),
+    );
+    model.emphasis = { dim: 0.25, match: (row) => row.month !== '2024-05' && String(row.month) >= '2024-02' };
+    const [series] = layoutLine(model).series;
+    const x = (month: string) => model.x.pixel(month)!;
+    expect(series.spans).toEqual([[x('2024-02'), x('2024-04')]]);
+    expect(series.matchPoints.map((p) => p.x)).toEqual([x('2024-06')]);
+
+    drawLine(surface, model);
+
+    expect(methodAlphas('stroke').filter((alpha) => alpha < 1)).toEqual([0.25]);
+    expect(methodAlphas('stroke')).toContain(1);
+    expect(arcs()).toHaveLength(1);
   });
 
   it('uses full alpha without emphasis and dim alpha when no rows match', () => {

@@ -109,6 +109,9 @@ function same(a: unknown, b: unknown): boolean {
   return JSON.stringify(a) === JSON.stringify(b);
 }
 
+/** Moving a legend or tilting labels costs some room; more than this share is a worse chart, not a better one. */
+const MAX_PLOT_LOSS = 0.2;
+
 /** Fingerprint only the presentation fields this controller is allowed to touch. */
 function fingerprint(spec: AnySpec): string {
   if (spec.type === 'dashboard') {
@@ -306,7 +309,7 @@ function compare(before: AnyRenderReport, after: AnyRenderReport): Comparison {
   const inexact = hasInexactFindings(after);
   if (inexact && !hasInexactFindings(before)) return 'worse';
   if (before.plot && (!after.plot ||
-      after.plot.width * after.plot.height + 0.01 < before.plot.width * before.plot.height)) return 'worse';
+      after.plot.width * after.plot.height < before.plot.width * before.plot.height * (1 - MAX_PLOT_LOSS))) return 'worse';
   const evidence = compareEvidence(before.evidence, after.evidence);
   if (evidence === 'worse') return 'worse';
   let improved = evidence === 'improved';
@@ -371,12 +374,15 @@ function collectQualityActions(
   selectedSpec: AnySpec,
   selectedReport: AnyRenderReport,
   state: QualityLoopState,
-): { candidate: AnySpec; proposed: QualityAction[]; hadFix: boolean; hadNoOp: boolean } {
+): { candidate: AnySpec; proposed: QualityAction[]; deferred: QualityAction[]; hadFix: boolean; hadNoOp: boolean } {
   let candidate = selectedSpec;
   const proposed: QualityAction[] = [];
+  const deferred: QualityAction[] = [];
+  let urgent = false;
   let hadFix = false;
   let hadNoOp = false;
-  for (const diagnostic of selectedReport.diagnostics) {
+  const optionalLast = [...selectedReport.diagnostics].sort((a, b) => Number(a.severity === 'info') - Number(b.severity === 'info'));
+  for (const diagnostic of optionalLast) {
     if (!diagnostic.fix) continue;
     hadFix = true;
     const action: QualityAction = {
@@ -385,6 +391,11 @@ function collectQualityActions(
       ...(diagnostic.viewId ? { viewId: diagnostic.viewId } : {}),
       reason: 'Fills an unspecified presentation default.',
     };
+    // The budget covers one candidate, so an optional tweak must not sink a fix for a real problem.
+    if (urgent && diagnostic.severity === 'info') {
+      deferred.push(action);
+      continue;
+    }
     const signature = JSON.stringify(action.patches);
     let reason = diagnostic.action &&
       (diagnostic.action.kind !== 'presentation' || diagnostic.action.safety !== 'default-only')
@@ -404,9 +415,10 @@ function collectQualityActions(
     } else {
       candidate = next;
       proposed.push(action);
+      urgent ||= diagnostic.severity !== 'info';
     }
   }
-  return { candidate, proposed, hadFix, hadNoOp };
+  return { candidate, proposed, deferred, hadFix, hadNoOp };
 }
 
 function rejectActions(quality: QualityResult, actions: QualityAction[], reason: string): void {
@@ -508,12 +520,15 @@ export function runQualityLoop(
       quality.stopReason = 'satisfied';
       break;
     }
-    const { candidate, proposed, hadFix, hadNoOp } = collectQualityActions(spec, selectedSpec, selectedReport, state);
+    const { candidate, proposed, deferred, hadFix, hadNoOp } = collectQualityActions(spec, selectedSpec, selectedReport, state);
     if (!proposed.length) {
       quality.stopReason = hadNoOp ? 'no-progress' : hadFix ? 'blocked' : 'no-actions';
       break;
     }
-    if (!validateCandidate(spec, candidate, proposed, state, replayProblem)) break;
+    if (!validateCandidate(spec, candidate, proposed, state, replayProblem)) {
+      rejectActions(quality, deferred, 'Set aside behind a more serious problem that could not be tried.');
+      break;
+    }
     const attempted = paintPass(candidate, 'candidate', proposed.flatMap((a) => a.patches));
     const comparison = attempted.report ? compare(selectedReport, attempted.report) : 'worse';
     if (attempted.report && comparison === 'improved') {
@@ -524,6 +539,7 @@ export function runQualityLoop(
       continue;
     }
     handleRejectedCandidate(selectedSpec, selectedReport, attempted, proposed, state, paintPass, cleanup);
+    rejectActions(quality, deferred, 'Set aside so a more serious problem could be judged on its own; no render pass remained to try it.');
     break;
   }
   return result;

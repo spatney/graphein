@@ -9,6 +9,50 @@ const rows = [
 const paths = (spec: unknown) => validateSpec(spec).errors.map((e) => e.path);
 const warningPaths = (spec: unknown) => validateSpec(spec).warnings.map((e) => e.path);
 
+describe('validateSpec interaction options', () => {
+  const view = (id: string, spec: unknown) => ({ id, spec });
+  const bar = { type: 'bar', encoding: { x: { field: 'region' }, y: { field: 'sales' } } };
+  const page = (interactions: unknown, over = {}) => ({
+    type: 'dashboard', data: rows, interactions, ...over,
+    views: [
+      view('bar', bar), view('total', { type: 'kpi', value: { field: 'sales' } }), view('rows', { type: 'table' }),
+      view('region', { type: 'dropdown', field: 'region' }), view('city', { type: 'list', field: 'category', cascade: true }),
+      view('panels', { ...bar, facet: { field: 'category' } }),
+    ],
+  });
+  const linkWarnings = (link: unknown) => validateSpec(page([link])).warnings.filter(({ path }) => path.startsWith('interactions'));
+
+  it('warns about links that can never do anything', () => {
+    expect(linkWarnings({ source: 'total', target: 'bar' })).toEqual([expect.objectContaining({ path: 'interactions[0].source' })]);
+    expect(linkWarnings({ source: 'bar', target: 'region', as: 'filter' })[0].message).toContain('"cascade": true');
+    expect(linkWarnings({ source: 'bar', target: 'bar', as: 'filter' })).toHaveLength(1);
+    for (const link of [
+      { source: 'rows', target: '*' }, { source: 'panels', target: 'bar' }, { source: 'bar', target: 'bar' }, { source: 'region', target: ['bar', 'city'] }, { source: 'total', target: 'bar', as: 'none' },
+    ]) expect(linkWarnings(link)).toEqual([]);
+  });
+
+  it('warns about an interval param where there is nothing to drag across', () => {
+    const brushed = (spec: object): string[] => warningPaths({ ...spec, data: rows, params: [{ name: 'p', select: { type: 'interval' } }] });
+    const path = 'params[0].select.type';
+    expect(brushed(bar)).not.toContain(path);
+    expect(brushed({ ...bar, facet: { field: 'region' } })).toContain(path);
+    expect(brushed({ type: 'pie', encoding: { theta: { field: 'sales' }, color: { field: 'region' } } })).toContain(path);
+  });
+
+  it('checks the new table, matrix, slicer and dashboard options', () => {
+    expect(paths(page([{ source: 'bar', target: 'rows', fields: 'region' }], { filterBar: 'yes' }))).toEqual(['interactions[0].fields', 'filterBar']);
+    expect(paths({ type: 'table', data: rows, sort: { field: 'sales', order: 'up' } })).toEqual(['sort.order']);
+    expect(paths({ type: 'table', data: rows, selectBy: 3 })).toEqual(['selectBy']);
+    expect(warningPaths({ type: 'table', data: rows, selectBy: ['regoin'], sort: { field: 'salse' } })).toEqual(expect.arrayContaining(['selectBy[0]', 'sort.field']));
+    const matrix = { type: 'matrix', data: rows, rows: ['region'], values: [{ field: 'sales', op: 'sum' }] };
+    expect(paths({ ...matrix, rowSort: { values: ['West'] }, columnSort: { by: 'data' } })).toEqual([]);
+    expect(paths({ ...matrix, rowSort: { by: 'size', values: 'West' } })).toEqual(['rowSort.by', 'rowSort.values']);
+    expect(paths({ type: 'list', data: rows, field: 'region', cascade: 'yes' })).toEqual(['cascade']);
+    expect(paths({ ...bar, data: rows, params: [{ name: 'p', select: { type: 'point', fields: ['region', ''], empty: 'non', toggle: 1 } }] }))
+      .toEqual(['params[0].select.fields', 'params[0].select.empty', 'params[0].select.toggle']);
+  });
+});
+
 describe('validateSpec additional chart branches', () => {
   it('handles root, missing type, unknown type, and assertValidSpec failures', () => {
     expect(validateSpec(null).errors[0].path).toBe('');
@@ -45,7 +89,7 @@ describe('validateSpec additional chart branches', () => {
     );
     expect(paths({ type: 'gauge', value: 1, min: 5, max: 5 })).toContain('max');
     expect(paths({ type: 'bullet', value: { field: '' }, target: false, min: 'x', max: NaN, ranges: [1, 'bad'] })).toEqual(
-      expect.arrayContaining(['value.field', 'target', 'min', 'max', 'ranges[1]']),
+      expect.arrayContaining(['value.field', 'target', 'min', 'max', 'ranges']),
     );
   });
 
@@ -162,7 +206,6 @@ describe('validateSpec additional chart branches', () => {
     expect(matrix.errors.map((e) => e.path)).toEqual(
       expect.arrayContaining([
         'values[0].op',
-        'values[0].conditionalFormat.domain',
         'values[0].conditionalFormat.set',
         'values[0].conditionalFormat.position',
         'values[0].conditionalFormat.rules[0].value',

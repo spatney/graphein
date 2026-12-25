@@ -147,7 +147,7 @@ describe('radial bar update morph', () => {
     expect(frame.map((mark) => [mark.key, mark.alpha])).toEqual([['Revenue', 0.5], ['Pipeline', 0.5], ['Retention', 0.5]]);
     // Three faded tracks and three shrinking arcs, under the empty-state message.
     expect(stub.methodCalls('fill')).toBe(6);
-    expect(owner.overlay.textContent).toContain('No usable values');
+    expect(owner.overlay.textContent).toContain('No values');
   });
 
   it('grows new polar wedges out of the hole and slides existing ones to their new angles', () => {

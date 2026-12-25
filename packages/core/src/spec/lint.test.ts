@@ -35,6 +35,13 @@ describe('lintSpec — temporal typed as categorical', () => {
     expect(ruleIds(typed)).not.toContain('temporal-typed-as-categorical');
     expect(ruleIds(inferred)).not.toContain('temporal-typed-as-categorical');
   });
+
+  it('leaves bars and ordered categories alone: one bar per date is a choice', () => {
+    const encoding = { x: { field: 'month', type: 'nominal' }, y: { field: 'users' } };
+    expect(ruleIds({ type: 'bar', data, encoding } as ChartSpec)).not.toContain('temporal-typed-as-categorical');
+    const [finding] = lintSpec({ type: 'line', data, encoding: { ...encoding, x: { field: 'month', type: 'ordinal' } } } as ChartSpec);
+    expect(finding.fix).toBeUndefined();
+  });
 });
 
 describe('lintSpec — pie too many slices', () => {
@@ -113,6 +120,19 @@ describe('lintSpec — bar non-zero baseline', () => {
       encoding: { x: { field: 'region' }, y: { field: 'sales' } },
     } as ChartSpec;
     expect(ruleIds(spec)).not.toContain('bar-nonzero-baseline');
+  });
+});
+
+describe('lintSpec — network groups', () => {
+  it('names nodes that no row gives a group, and accepts rows that only name a node', () => {
+    const links = [{ from: 'Web', to: 'API', team: 'Shop' }, { from: 'API', to: 'Ledger', team: 'Core' }];
+    const network = (data: object[]) => validateSpec({
+      type: 'network', data, encoding: { source: { field: 'from' }, target: { field: 'to' }, group: { field: 'team' } },
+    }).warnings;
+    expect(network(links)).toEqual([expect.objectContaining({
+      rule: 'network-ungrouped-nodes', severity: 'info', message: expect.stringContaining('1 node has no color of its own ("Ledger")'),
+    })]);
+    expect(network([...links, { from: 'Ledger', team: 'Money' }])).toEqual([]);
   });
 });
 

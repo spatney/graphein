@@ -52,6 +52,16 @@ describe('time ticks', () => {
     expect(timeTickFormat(monthTicks)(monthTicks[1])).toBe('Feb');
     expect(timeTickFormat(yearTicks)(yearTicks[0])).toBe('2024');
   });
+
+  it('keeps ticks distinct across spans from milliseconds to millennia', () => {
+    const start = local(2024, 0, 1, 12);
+    const brief = timeTicks(start, start + 400, 5);
+    expect(brief.length).toBeGreaterThan(2);
+    expect(new Set(brief).size).toBe(brief.length);
+    const long = timeTicks(local(1000, 0, 1), local(2900, 0, 1), 5);
+    expect(long.length).toBeLessThanOrEqual(10);
+    expect(long.every((tick) => new Date(tick).getMonth() === 0)).toBe(true);
+  });
 });
 
 describe('time ticks — timezone alignment (regression)', () => {
@@ -82,5 +92,16 @@ describe('time ticks — timezone alignment (regression)', () => {
     // The April datum (local Apr 1) coincides exactly with a generated tick, so
     // its gridline sits on April's point — not on the next month's.
     expect(ticks).toContain(new Date(2025, 3, 1).getTime());
+  });
+
+  it.each(['America/New_York', 'Asia/Kolkata'])('keeps hourly ticks on round local hours in %s', (zone) => {
+    process.env.TZ = zone;
+    // March 10, 2024 is 23 hours long in New York; Kolkata is 5.5 hours off UTC.
+    const hours = timeTicks(new Date(2024, 2, 9).getTime(), new Date(2024, 2, 12).getTime(), 12).map((tick) => new Date(tick));
+    expect(hours.length).toBeGreaterThan(8);
+    for (const tick of hours) {
+      expect(tick.getMinutes()).toBe(0);
+      expect(tick.getHours() % 6).toBe(0);
+    }
   });
 });

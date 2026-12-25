@@ -107,6 +107,25 @@ describe('calculate · function whitelist', () => {
     expect(ev('coalesce(a, b)', { a: 0, b: 9 })).toBe(0); // 0 is non-null
   });
 
+  it('adds to and measures between dates', () => {
+    expect(ev("dateDiff('2024-01-01', '2024-03-01')")).toBe(60);
+    expect(ev("dateDiff('2024-01-31', '2024-03-30', 'month')")).toBe(1);
+    expect(ev("dateDiff('2024-03-01', '2024-01-01', 'weeks')")).toBeCloseTo(-60 / 7);
+    // Clocks go forward in between; a calendar day is still a day.
+    expect(ev("dateDiff('2024-03-09', '2024-03-11', 'day')")).toBe(2);
+    expect(ev("dateAdd('2024-01-31', 1, 'month')")).toEqual(new Date(2024, 1, 29));
+    expect(ev("dateAdd('2024-01-01', -2, 'week')")).toEqual(new Date(2023, 11, 18));
+    expect(ev("dateDiff('soon', '2024-01-01')")).toBeNull();
+    expect(checkExpression("dateAdd(d, 1, 'fortnight')")?.message).toMatch(/fortnight/);
+  });
+
+  it('formats values and names calendar parts', () => {
+    expect(ev("quarter('2024-05-03')")).toBe(2);
+    expect([ev("weekday('2024-05-06')"), ev("weekday('2024-05-12')")]).toEqual([1, 7]);
+    expect(ev("format(0.256, '.0%') + ' in ' + format('2024-05-03', '%b')")).toBe('26% in May');
+    expect(ev("'due ' + dateAdd('2024-05-03', 1, 'day')")).toBe('due 2024-05-04');
+  });
+
   it('date extraction functions are deterministic', () => {
     expect(ev("year('2024-03-15')")).toBe(2024);
     expect(ev("month('2024-03-15')")).toBe(3);

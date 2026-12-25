@@ -128,6 +128,29 @@ describe('drawPie', () => {
     expect(interaction?.pick?.(320, 70)).toEqual({ kind: 'point', fields: ['category'], tuples: [['A']] });
   });
 
+  it('counts text values instead of dropping them as non-numbers', () => {
+    const orders = [{ region: 'North', id: 'a-1' }, { region: 'North', id: 'a-2' }, { region: 'South', id: 'b-1' }, { region: 'South', id: null }];
+    const surface = makeSurface(fakeContext().ctx);
+    drawPie(surface, pieSpec({
+      data: orders,
+      encoding: { theta: { field: 'id', aggregate: 'count' }, color: { field: 'region' } },
+    }), resolveTheme('light'), { width: 640, height: 420 });
+    expect(pieStateOf(surface)!.map((slice) => [slice.key, slice.value])).toEqual([['North', 2], ['South', 1]]);
+  });
+
+  it('orders slices by value on request without moving their colors', () => {
+    const drawn = (sort?: PieSpec['sort']) => {
+      const surface = makeSurface(fakeContext().ctx);
+      drawPie(surface, pieSpec({ sort, data: [{ category: 'A', value: 20 }, { category: 'B', value: 50 }, { category: 'C', value: 30 }] }),
+        resolveTheme('light'), { width: 640, height: 420 });
+      return pieStateOf(surface)!;
+    };
+    const keys = (sort?: PieSpec['sort']) => drawn(sort).map((slice) => slice.key).join('');
+    expect([keys(), keys('data'), keys('ascending'), keys('descending')]).toEqual(['ABC', 'ABC', 'ACB', 'BCA']);
+    const colorOfB = (sort?: PieSpec['sort']) => drawn(sort).find((slice) => slice.key === 'B')!.color;
+    expect(colorOfB('descending')).toBe(colorOfB());
+  });
+
   it('sweeps wedges in as sweepProgress climbs 0→1', () => {
     const zero = fakeContext();
     drawPie(makeSurface(zero.ctx), pieSpec(), resolveTheme('light'), { width: 640, height: 420 }, { sweepProgress: 0 });

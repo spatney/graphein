@@ -89,6 +89,15 @@ describe('buildGanttModel — rows', () => {
     expect(model.lanes.map((lane) => lane.label)).toEqual(['A', 'E']);
   });
 
+  it('formats Date tasks and groups through their channel format', () => {
+    const at = (m: number) => new Date(2024, m, 1);
+    const model = build(gantt({
+      data: [{ task: at(0), start: '2024-01-01', end: '2024-01-05', team: at(3) }],
+      encoding: { ...gantt().encoding, task: { field: 'task', format: '%b %Y' }, group: { field: 'team', format: '%B' } },
+    }));
+    expect(model.tasks.map((task) => [task.label, task.groupLabel])).toEqual([['Jan 2024', 'April']]);
+  });
+
   it('clamps progress to 0..1 and ignores unusable progress values', () => {
     const model = build(gantt({
       data: [

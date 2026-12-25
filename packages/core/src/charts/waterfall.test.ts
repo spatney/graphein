@@ -5,6 +5,7 @@ import type { ChartSpec, WaterfallSpec } from '../spec/types';
 import { resolveTheme } from '../theme';
 import type { Surface } from '../render/surface';
 import { boxesOverlap, LabelLedger } from '../render/labelLedger';
+import { contrastRatio, parseColor } from '../color';
 import { buildWaterfallModel } from '../runtime/waterfall';
 import { drawWaterfall } from './waterfall';
 import { createCanvasStub, installCanvasStub, restoreCanvasStub } from '../test/canvasStub';
@@ -51,7 +52,7 @@ describe('validateSpec — waterfall', () => {
   });
 
   it('rejects non-string totals entries', () => {
-    expect(errPaths(wfSpec({ totals: [2 as never] }))).toContain('totals');
+    expect(errPaths(wfSpec({ totals: [2 as never] }))).toContain('totals[0]');
   });
 
   it('rejects a non-boolean showTotal', () => {
@@ -106,6 +107,14 @@ describe('buildWaterfallModel', () => {
     expect(sub.base).toBe(0);
     expect(sub.top).toBe(150);
     expect(sub.displayValue).toBe(150);
+  });
+
+  it('starts from the value of a total that comes first', () => {
+    const spec = wfSpec({ data: [{ stage: 'Opening', delta: 80 }, { stage: 'Sales', delta: 50 }, { stage: 'Closing', delta: 130 }], totals: ['Opening', 'Closing'] });
+    expect(build(spec).bars.map(({ kind, base, top }) => [kind, base, top])).toEqual([['total', 0, 80], ['increase', 80, 130], ['total', 0, 130]]);
+    expect(validateSpec(spec).warnings).toEqual([]);
+    const off = { ...spec, data: [...spec.data!.slice(0, 2), { stage: 'Closing', delta: 140 }] };
+    expect(validateSpec(off).warnings).toEqual([expect.objectContaining({ rule: 'waterfall-total-differs', message: expect.stringContaining('has the value 140, but the steps before it add up to 130') })]);
   });
 
   it('appends a grand-total bar when showTotal is set', () => {
@@ -265,7 +274,7 @@ describe('drawWaterfall — smoke', () => {
     const hover =
       model && 'hitTest' in model ? model.hitTest(r.x + r.width / 2, r.y + r.height / 2) : null;
     expect(hover?.content.title).toBe('Q1');
-    expect(hover?.content.rows.some((row) => row.label === 'running total')).toBe(true);
+    expect(hover?.content.rows.some((row) => row.label === 'Running total')).toBe(true);
   });
 
   it('hides value labels when labels:false', () => {
@@ -294,6 +303,14 @@ describe('drawWaterfall — smoke', () => {
     expect(alphas).toContain(1);
   });
 
+  it('keeps a label legible when only the bar itself has room for it', () => {
+    const { surface } = makeSurface();
+    // The bar reaches the top of its axis, so nothing fits above it.
+    drawWaterfall(surface, wfSpec({ data: [{ stage: 'Start', delta: 100 }], increaseColor: '#f87171' }), resolveTheme('dark'), { width: 640, height: 400 });
+    const [label] = surface.labels.byRole('data-label');
+    expect(contrastRatio(parseColor(label.color!)!, parseColor(label.background!)!)).toBeGreaterThanOrEqual(4.5);
+  });
+
   it('keeps dense value labels within the canvas and drops colliding labels', () => {
     const { surface } = makeSurface();
     drawWaterfall(
@@ -319,5 +336,38 @@ describe('drawWaterfall — smoke', () => {
         expect(boxesOverlap(labels[i].box, labels[j].box, 2)).toBe(false);
       }
     }
+  });
+});
+
+describe('buildWaterfallModel — axis options', () => {
+  it('zooms to an explicit value domain, clipping bars and dropping what lies outside it', () => {
+    const spec = wfSpec({
+      data: [{ stage: 'Opening', delta: 1000 }, { stage: 'Refund', delta: -990 }, { stage: 'Recovery', delta: 995 }, { stage: 'Growth', delta: 40 }],
+      encoding: { stage: { field: 'stage' }, value: { field: 'delta', scale: { domain: [900, 1100] } } },
+    });
+    const { base, bars, plot, connectors } = build(spec);
+    expect(base.y.scale.domain).toEqual([900, 1100]);
+    for (const { rect } of bars) {
+      expect(rect.y).toBeGreaterThanOrEqual(plot.y - 1e-6);
+      expect(rect.y + rect.height).toBeLessThanOrEqual(plot.y + plot.height + 1e-6);
+    }
+    expect(bars[3].rect.height).toBeCloseTo((plot.height * 40) / 200, 6);
+    // The level after the refund (10) is off the axis, so no connector is drawn there.
+    expect(connectors.map((connector) => connector.y)).toEqual([base.y.scale.map(1000), base.y.scale.map(1005)]);
+  });
+
+  it('draws the ticks and the label angle it is asked for', () => {
+    const { base, frame } = build(wfSpec({ axes: { x: { labelAngle: 90 }, y: { tickValues: [0, 75, 150] } } }));
+    expect(base.yTicks.map((tick) => tick.value)).toEqual([0, 75, 150]);
+    expect(frame.xLabelAngle).toBe(90);
+  });
+
+  it('shows only the baseline when no level leaves zero', () => {
+    expect(build(wfSpec({ data: [{ stage: 'A', delta: 0 }] })).base.yTicks.map((tick) => tick.value)).toEqual([0]);
+  });
+
+  it('names a Date stage by its local day', () => {
+    const { bars } = build(wfSpec({ data: [{ stage: new Date(2024, 0, 1), delta: 5 }] }));
+    expect(bars[0].label).toBe('Jan 1, 2024');
   });
 });

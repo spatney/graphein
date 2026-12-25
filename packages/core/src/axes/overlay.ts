@@ -4,6 +4,7 @@ import { fontString } from '../render/text';
 import { TICK_SIZE } from '../layout';
 import type { CartesianModel } from '../runtime/cartesian';
 import { CHROME_VISIBLE, chromeMorph, stashChrome, visibleItems } from '../render/chromeMotion';
+import { drawMeasureLegend } from '../charts/measureColors';
 import { drawLegend } from './legend';
 import { drawAxisTitles, drawTitle } from './title';
 import { flatLabelBounds, placeXLabels, resolveXLabels, thinGutterTicks } from './tickLabels';
@@ -30,6 +31,7 @@ export function drawOverlay(surface: Surface, model: CartesianModel): void {
   drawTitle(surface, model.frame, model.spec, model.tokens);
   recordDroppedLegend(surface, model);
   if (model.frame.legendItems) drawLegend(surface, model.frame.legendItems, model);
+  else if (model.measureColors) drawMeasureLegend(surface, model, model.measureColors);
 }
 
 /**
@@ -102,6 +104,7 @@ function gutterTickLabels(surface: Surface, model: CartesianModel): LabelItem[] 
   if (!gutterLabelsOn) return [];
 
   const smallFont = fontString(f.size.small, f.family, f.weight.normal);
+  const { originX } = model.frame;
   const gutterRight = plot.x - TICK_SIZE - 4;
   const kept = thinGutterTicks(gutterTicks, f.size.small);
   const axis = horizontal ? 'x' : 'y';
@@ -123,9 +126,9 @@ function gutterTickLabels(surface: Surface, model: CartesianModel): LabelItem[] 
     plot,
     font: smallFont,
     opts: {
-      left: 0,
+      left: originX,
       top: t.pos,
-      width: Math.max(0, gutterRight),
+      width: Math.max(0, gutterRight - originX),
       text: t.label,
       color: tokens.color.textMuted,
       size: f.size.small,
@@ -146,7 +149,7 @@ function bottomTickLabels(surface: Surface, model: CartesianModel): LabelItem[] 
   const horizontal = model.orientation === 'horizontal';
   // Bottom tick labels: category ticks (vertical) or value ticks (horizontal).
   // Resolve each to a measured box, clamp the first/last so they never overflow
-  // the surface, then drop any that still collide â€” always preserving the final
+  // the surface, then drop any that still collide — always preserving the final
   // (right-edge) label, which is the most informative on a time/linear axis.
   const bottomLabelsOn = horizontal
     ? model.spec.axes?.y?.labels !== false && model.spec.axes?.y?.show !== false

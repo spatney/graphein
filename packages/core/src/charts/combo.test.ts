@@ -164,6 +164,81 @@ describe('buildComboModel', () => {
   });
 });
 
+describe('buildComboModel — axes', () => {
+  const lines = (data: ComboSpec['data'], x: ComboSpec['encoding']['x']): ComboSpec => ({
+    type: 'combo', data, encoding: { x },
+    layers: [{ mark: 'line', encoding: { y: { field: 'a' } } }, { mark: 'line', encoding: { y: { field: 'b' } } }],
+  });
+  const inside = (m: ReturnType<typeof build>) => m.xTicks.every((t) => t.pos >= m.plot.x - 1e-6 && t.pos <= m.plot.x + m.plot.width + 1e-6);
+
+  it('places ISO date strings on a time axis with date ticks', () => {
+    const data = ['2024-01-03', '2024-02-10', '2024-03-28'].map((d, i) => ({ d, a: i, b: 2 - i }));
+    const m = build(lines(data, { field: 'd', type: 'temporal' }));
+    expect(m.x.pixel('2024-01-03')).toBeCloseTo(m.plot.x);
+    expect(m.x.pixel('2024-03-28')).toBeCloseTo(m.plot.x + m.plot.width);
+    expect(m.xTicks.length).toBeGreaterThan(1);
+    expect(m.xTicks.every((t) => /^[A-Z][a-z]{2} \d+$/.test(t.label))).toBe(true);
+    expect(inside(m)).toBe(true);
+  });
+
+  it('keeps ticks inside an explicit x domain and uses log ticks on a log axis', () => {
+    const data = [1, 30, 1000].map((v, i) => ({ v, a: i, b: 2 - i }));
+    expect(inside(build(lines(data, { field: 'v', scale: { domain: [3, 47] } })))).toBe(true);
+    const log = build(lines(data, { field: 'v', scale: { type: 'log' } }));
+    expect(log.xTicks.map((t) => t.value)).toEqual([1, 10, 100, 1000]);
+  });
+
+  it('orders numeric and temporal categories under bars, whatever the row order', () => {
+    const data = ['2024-03', '2024-01', '2024-02'].map((month, i) => ({ month, revenue: i, units: i }));
+    expect(build(comboSpec({ data, encoding: { x: { field: 'month' } } })).x.categories).toEqual(['2024-01', '2024-02', '2024-03']);
+    expect(build(comboSpec({ data, encoding: { x: { field: 'month', type: 'nominal' } } })).x.categories).toEqual(['2024-03', '2024-01', '2024-02']);
+  });
+
+  it('labels dates under bars like those on a time axis', () => {
+    const data = ['2024-01-01', '2024-02-01', '2024-03-01'].map((month) => ({ month, revenue: 1, units: 1 }));
+    const labels = (x: ComboSpec['encoding']['x']): string[] => build(comboSpec({ data, encoding: { x } })).xTicks.map((tick) => tick.label);
+    expect(labels({ field: 'month', type: 'temporal' })).toEqual(['Jan 2024', 'Feb 2024', 'Mar 2024']);
+    expect(labels({ field: 'month' })).toEqual(data.map(({ month }) => month));
+  });
+
+  it('stands bars on the floor of a log axis', () => {
+    const m = build(comboSpec({ layers: [{ mark: 'bar', encoding: { y: { field: 'revenue', scale: { type: 'log' } } } }] }));
+    expect(m.layers[0].model.y.baseline).toBe(m.plot.y + m.plot.height);
+  });
+
+  it('configures the right axis through axes.y2', () => {
+    const m = build(comboSpec({ axes: { y: { tickValues: [0, 100, 200] }, y2: { title: 'Units sold', format: '.1f', tickValues: [0, 5, 10] } } }));
+    expect(m.left.ticks.map((t) => t.value)).toEqual([0, 100, 200]);
+    expect(m.right).toMatchObject({ title: 'Units sold', grid: false });
+    expect(m.right!.ticks.map((t) => t.label)).toEqual(['0.0', '5.0', '10.0']);
+  });
+});
+
+describe('buildComboModel — split layers', () => {
+  const split = (stack: boolean): ComboSpec => comboSpec({
+    data: ['Jan', 'Feb'].flatMap((month) => ['A', 'B'].map((product, i) => ({ month, product, revenue: 60 + i * 20, units: 5 }))),
+    layers: [
+      { mark: 'bar', stack, encoding: { y: { field: 'revenue' }, series: { field: 'product' } } },
+      { mark: 'line', axis: 'right', encoding: { y: { field: 'units' } } },
+    ],
+  });
+
+  it('stacks a bar layer and scales its axis to the stack', () => {
+    expect(build(split(true)).left.ticks.map((t) => t.value as number).pop()).toBeGreaterThanOrEqual(140);
+    expect(build(split(false)).left.ticks.map((t) => t.value as number).pop()).toBeLessThan(140);
+    expect(build(split(true)).legendItems.map((item) => item.label)).toEqual(['A', 'B', 'units']);
+    expect(new Set(build(split(true)).legendItems.map((item) => item.color)).size).toBe(3);
+  });
+
+  it('keeps series colors when one is filtered away', () => {
+    const spec = split(true);
+    const filtered = { ...spec, data: spec.data!.filter((row) => row.product === 'B') };
+    const color = (m: ReturnType<typeof build>) => m.legendItems.find((item) => item.label === 'B')!.color;
+    const m = buildComboModel(filtered, resolveTheme('light'), { width: 600, height: 400 }, spec.data);
+    expect(color(m)).toBe(color(build(spec)));
+  });
+});
+
 // --- End-to-end draw smoke ------------------------------------------------
 
 /** A no-op Canvas2D context that records that draw calls happened. */
@@ -260,6 +335,74 @@ describe('drawCombo — smoke', () => {
 
     expect(labels).toContain('revenue');
     expect(labels).toContain('units');
+  });
+
+  const interact = (spec: ComboSpec) => {
+    const surface = { headless: true, marks: { ctx: fakeContext().ctx }, width: 600, height: 400, labels: new LabelLedger() } as unknown as Surface;
+    return drawCombo(surface, spec, resolveTheme('light'), { width: 600, height: 400 })!;
+  };
+
+  it('resolves one category for every layer when bars sit side by side', () => {
+    const spec = comboSpec({
+      layers: [
+        { mark: 'bar', name: 'Revenue', encoding: { y: { field: 'revenue' } } },
+        { mark: 'bar', name: 'Units', encoding: { y: { field: 'units' } } },
+      ],
+      tooltip: false,
+    });
+    const { x, plot } = build(spec);
+    const model = interact(spec);
+    for (let px = plot.x + 1; px < plot.x + plot.width; px += 3) {
+      const row = [...DATA].sort((a, b) => Math.abs(x.pixel(a.month)! - px) - Math.abs(x.pixel(b.month)! - px))[0];
+      const { content } = model.hitTest(px, plot.y + plot.height - 2)!;
+      expect(content).toEqual({ title: row.month, rows: [
+        expect.objectContaining({ label: 'Revenue', value: String(row.revenue) }),
+        expect.objectContaining({ label: 'Units', value: String(row.units) }),
+      ] });
+      expect(model.pick!(px, plot.y + plot.height - 2)).toEqual({ kind: 'point', fields: ['month'], tuples: [[row.month]] });
+    }
+  });
+
+  it('selects the stacked segment under the pointer, and the category elsewhere', () => {
+    const spec = comboSpec({
+      data: ['A', 'B'].map((product, i) => ({ month: 'Jan', product, revenue: 100 - i * 50 })),
+      layers: [{ mark: 'bar', stack: true, encoding: { y: { field: 'revenue' }, series: { field: 'product' } } }],
+    });
+    const { layers: [{ model: { y } }], x, plot } = build(spec);
+    const model = interact(spec);
+    const at = (level: number) => model.pick!(x.pixel('Jan')!, y.pixel(level));
+    expect(at(90)).toEqual({ kind: 'point', fields: ['month', 'product'], tuples: [['Jan', 'A']] });
+    expect(at(110)).toEqual({ kind: 'point', fields: ['month', 'product'], tuples: [['Jan', 'B']] });
+    expect(model.pick!(plot.x + 1, plot.y + 1)).toEqual({ kind: 'point', fields: ['month'], tuples: [['Jan']] });
+  });
+
+  it('focuses the hovered bars and marks the line in the same frame', () => {
+    const spec = comboSpec();
+    const { x, plot } = build(spec);
+    const hover = interact(spec).hitTest(x.pixel('Feb')!, plot.y + plot.height - 2)!;
+    const ctx = createCanvasStub();
+    hover.paint!(ctx.ctx, { focus: 1, glide: 1 });
+    expect(ctx.methodCalls('fillRect')).toBe(1); // one veil, however many layers
+    expect(ctx.methodCalls('arc')).toBe(2); // the line's dot and its halo
+  });
+
+  it('measures annotations on the left axis unless they ask for the right one', () => {
+    const at = (scale?: 'right') => {
+      let y = NaN;
+      const { ctx } = createCanvasStub({
+        width: 600, height: 400, measure: (text) => String(text).length * 6,
+        onCall(name, args, state) { if (name === 'moveTo' && state.strokeStyle === '#abcdef') y = args[1] as number; },
+      });
+      const spec = comboSpec({ annotations: [{ type: 'line', value: 8, scale, color: '#abcdef' }] });
+      const surface = { headless: true, marks: { ctx }, width: 600, height: 400, labels: new LabelLedger() } as unknown as Surface;
+      drawCombo(surface, spec, resolveTheme('light'), { width: 600, height: 400 });
+      return { y, model: build(spec) };
+    };
+    const left = at();
+    const right = at('right');
+    expect(Math.abs(left.y - left.model.layers[0].model.y.pixel(8))).toBeLessThanOrEqual(1);
+    expect(Math.abs(right.y - right.model.layers[1].model.y.pixel(8))).toBeLessThanOrEqual(1);
+    expect(right.y).not.toBe(left.y);
   });
 
   it('budgets crowded x and dual-axis labels in compact charts', () => {

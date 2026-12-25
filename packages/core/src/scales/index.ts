@@ -1,9 +1,15 @@
 export { bandScale, pointScale } from './band';
 export type { BandScaleOptions, PointScaleOptions } from './band';
+export { continuousScale } from './factory';
+export type { ContinuousScaleOptions, ContinuousScaleType } from './factory';
 export { linearScale } from './linear';
 export type { LinearScaleOptions } from './linear';
 export { logScale } from './log';
 export type { LogScaleOptions } from './log';
+export { powScale } from './power';
+export type { PowScaleOptions } from './power';
+export { symlogScale } from './symlog';
+export type { SymlogScaleOptions } from './symlog';
 export { timeScale } from './time';
 export type { TimeScaleOptions } from './time';
 export type { BandScale, ContinuousScale, PointScale } from './types';

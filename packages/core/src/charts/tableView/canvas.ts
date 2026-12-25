@@ -28,6 +28,7 @@ import {
   type ViewCell,
   type ViewRowInfo,
 } from './types';
+import { word } from '../../format';
 
 export type CanvasTableOptions = TableViewInput & {
   ctx: CanvasRenderingContext2D;
@@ -80,9 +81,11 @@ export function paintTableCanvas(opts: CanvasTableOptions): void {
   const frameHeight = Math.max(0, Math.min(rect.height, headerHeight + bodyRows * m.rowHeight + footerHeight + 2));
   const frameWidth = Math.max(0, Math.min(rect.width, sumWidths(widths) + 2));
 
-  opts.labels?.omit({ role: 'data-label', reason: 'static-viewport', required: true,
-    count: (opts.rowCount - rowsToDraw) * opts.columns.length + rowsToDraw * hiddenColumns, path: '/dimensions' });
-  if (opts.dataRepresentation === 'rows') opts.evidence?.data(opts.columns.length ? rowsToDraw : 0);
+  const hiddenRows = opts.rowCount - rowsToDraw;
+  // Rows the picture counts are not missing from it, as they would be from a chart. Columns take their meaning along.
+  opts.labels?.omit({ role: 'data-label', reason: 'static-viewport', required: !cue, count: hiddenRows * opts.columns.length, path: '/dimensions' });
+  opts.labels?.omit({ role: 'data-label', reason: 'static-viewport', required: true, count: rowsToDraw * hiddenColumns, path: '/columns' });
+  if (opts.dataRepresentation === 'rows') opts.evidence?.data(opts.columns.length ? rowsToDraw : 0, 'rows', 0, cue && opts.columns.length ? hiddenRows : 0);
   else if (opts.dataRepresentation === 'aggregate') {
     opts.evidence?.data(opts.sourceRepresentedRows ?? opts.evidence.snapshot().data.inputRows, 'aggregate');
   }
@@ -103,7 +106,7 @@ export function paintTableCanvas(opts: CanvasTableOptions): void {
   const bodyTop = rect.y + 1 + headerHeight;
   for (let row = 0; row < rowsToDraw; row++) paintRow(f, row, info(row), bodyTop + row * m.rowHeight);
   if (cue) {
-    paintCue(f, bodyTop + rowsToDraw * m.rowHeight, opts.rowCount - rowsToDraw, hiddenColumns);
+    paintCue(f, bodyTop + rowsToDraw * m.rowHeight, hiddenRows, hiddenColumns);
   } else if (clipped && opts.clippedCue !== false) {
     opts.labels?.omit({ role: 'other', reason: 'space', required: false, example: 'Additional rows or columns', path: '/dimensions' });
   }
@@ -162,7 +165,7 @@ function paintHeader(f: Frame, rows: HeaderCell[][]): void {
         const font = fontFor(style, style.weight.bold);
         const label = Math.min(measureText(cell.title, font).width, w - m.paddingX * 2 - arrowRoom);
         const ax = align === 'right' ? x + w - m.paddingX - label - 12 : align === 'center' ? x + (w + label) / 2 + 3 : x + m.paddingX + label + 3;
-        paintCanvasText(f.ctx, { x: ax, y: y + h / 2, text: arrow, font, color: style.color.accent, size: m.fontSize, baseline: 'middle' });
+        paintCanvasText(f.ctx, { x: ax, y: y + h / 2, text: arrow, font, color: style.color.accentText, size: m.fontSize, baseline: 'middle' });
       }
       hRule(f, x, x + w, y + h, band ? style.color.rule : style.color.ruleStrong);
       if (start > 0 && o.columns[start]?.groupStart) vRule(f, x, y, y + h, style.color.rule);
@@ -196,8 +199,10 @@ function paintCell(
   const column = o.columns[col];
   const x = colX(f, col);
   const w = f.widths[col];
-  const bg = paint?.background ?? rowBg;
-  if (paint?.background) fillRect(f, x, y, w, m.rowHeight, paint.background);
+  const picked = o.highlightedCell?.(row, col) ?? false;
+  const bg = paint?.background ?? (picked ? style.color.highlight : rowBg);
+  if (bg !== rowBg) fillRect(f, x, y, w, m.rowHeight, bg);
+  if (picked) outlineCell(f, x, y, w);
   const strong = info.kind !== 'leaf';
   const weight = paint?.weight ?? (strong || column.total ? style.weight.bold : style.weight.normal);
   const color = paint?.color ?? negativeTextColor(cell.value, column, style.color.text, style.color.negative);
@@ -243,6 +248,13 @@ function paintCell(
   recordCanvasLabel(o.labels, command, { fullText: text, budget, background: bg, clip: o.rect });
   if (!shown) o.labels?.omit({ role: 'data-label', reason: 'space', required: false });
   else paintCanvasText(f.ctx, command);
+}
+
+/** A picked cell keeps its own color scale, so an outline marks it. */
+function outlineCell(f: Frame, x: number, y: number, width: number): void {
+  f.ctx.lineWidth = 1;
+  f.ctx.strokeStyle = f.style.color.accent;
+  f.ctx.strokeRect(x + 0.5, y + 0.5, width - 1, f.style.metrics.rowHeight - 1);
 }
 
 function hasHierarchy(o: CanvasTableOptions): boolean {
@@ -376,8 +388,8 @@ function paintCue(f: Frame, y: number, remaining: number, hiddenColumns: number)
   paintText(f, {
     x: f.x0, y, width: f.width - 2, height: m.rowHeight,
     text: hiddenColumns
-      ? `…${remaining ? `${remaining} more rows · ` : ''}${hiddenColumns} more columns`
-      : `…${remaining} more`,
+      ? [...(remaining ? [word('+{n} more rows', { n: remaining })] : []), word('+{n} more columns', { n: hiddenColumns })].join(' · ')
+      : word('+{n} more', { n: remaining }),
     align: 'center', color: style.color.textMuted, weight: style.weight.medium,
     background: style.color.background, padLeft: m.paddingX, padRight: m.paddingX,
   });

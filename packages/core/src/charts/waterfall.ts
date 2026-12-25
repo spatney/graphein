@@ -14,15 +14,17 @@ import type { ChartSpec, WaterfallSpec } from '../spec/types';
 import type { ThemeTokens } from '../theme';
 import type { InteractionModel } from '../interaction/types';
 import { FOCUS_VEIL, hoverFocusEnabled, paintCutoutVeil } from '../interaction/veil';
+import { parseColor, rgbaToCss } from '../color';
 import { roundedRect } from '../shape';
 import { RoughPen } from '../rough';
 import { drawAxesUnderlay, drawOverlay } from '../axes';
 import { addOverlayText } from './chrome';
-import { formatValue, formatNumber } from '../format';
+import { figurePrinter, formatMeasure, word } from '../format';
 import { fontString, measureText } from '../render/text';
 import { buildWaterfallModel, type WaterfallBar, type WaterfallConnector, type WaterfallModel } from '../runtime/waterfall';
 import type { RenderContext } from './index';
 import { rowAlpha } from './emphasis';
+import { inkOn } from './legibility';
 import { toKey } from '../util/data';
 import { lerp, lerpRect, lerpValue, mixColor, morphInput, morphKeyed, stashMorphFrame, switchAt, type MorphPlan } from './morphFrame';
 
@@ -41,12 +43,13 @@ interface WaterfallMorphBar {
 }
 
 function waterfallMorphBars(model: WaterfallModel, emphAlpha: (bar: WaterfallBar) => number): WaterfallMorphBar[] {
-  const y = model.base.y.scale;
+  const { plot } = model;
+  const edge = (level: number): number => clamp(model.base.y.scale.map(level), plot.y, plot.y + plot.height);
   return model.bars.map((bar) => ({
     key: bar.sourceIndex === undefined ? '\u0000total' : toKey(bar.stageValue),
     bar,
-    baseY: y.map(bar.base),
-    endY: y.map(bar.cumulative),
+    baseY: edge(bar.base),
+    endY: edge(bar.cumulative),
     emph: emphAlpha(bar),
     alpha: 1,
   }));
@@ -179,13 +182,10 @@ function drawBars(
   }
 }
 
-/** The signed value label for a bar (steps show ±delta, totals show the level). */
-function barLabelText(bar: WaterfallBar, format?: string): string {
-  if (bar.kind === 'total') {
-    return format ? formatValue(bar.displayValue, format) : formatNumber(bar.displayValue, ',');
-  }
-  const body = format ? formatValue(bar.delta, format) : formatNumber(bar.delta, ',');
-  // formatValue already carries a leading '-' for negatives; only add '+' for rises.
+/** What a bar stands for: a step's signed change, a total's level. */
+function barText(bar: WaterfallBar, print: (value: number) => string): string {
+  if (bar.kind === 'total') return print(bar.displayValue);
+  const body = print(bar.delta);
   return bar.delta > 0 ? `+${body}` : body;
 }
 
@@ -211,12 +211,18 @@ function drawLabels(surface: Surface, model: WaterfallModel): void {
   if (!model.showLabels) return;
   const { tokens, plot } = model;
   const size = tokens.font.size.tiny;
+  // Bars closer together than a line of text could only carry a stray few labels.
+  if (plot.width / Math.max(1, model.slotKeys.length) < size) {
+    surface.labels?.omit({ role: 'data-label', reason: 'space', required: false, count: model.bars.length, path: '/labels' });
+    return;
+  }
   const lineH = size * 1.2;
   const font = fontString(size, tokens.font.family, tokens.font.weight.medium);
   const placed: { x: number; y: number; width: number; height: number }[] = [];
+  const print = figurePrinter(model.bars.map((bar) => (bar.kind === 'total' ? bar.displayValue : bar.delta)), model.format);
   for (const bar of model.bars) {
     if (bar.rect.width <= 0 || bar.rect.height <= 0) continue;
-    const text = barLabelText(bar, model.format);
+    const text = barText(bar, print);
     const textW = measureText(text, font).width;
     const budget = Math.min(Math.max(0, bar.rect.width + 12), Math.max(0, surface.width - 2));
     if (budget < 12 || (textW > budget && budget < textW * 0.5)) {
@@ -230,9 +236,11 @@ function drawLabels(surface: Surface, model: WaterfallModel): void {
       continue;
     }
     const left = clamp(bar.rect.x + bar.rect.width / 2 - budget / 2, 1, surface.width - budget - 1);
+    // Above the bar, else inside its top edge, else below a bar too short for that.
     const above = bar.rect.y - lineH - 3;
-    const top =
-      above >= plot.y ? above : clamp(bar.rect.y + 2, plot.y, plot.y + plot.height - lineH);
+    const inside = above < plot.y && bar.rect.height >= lineH + 4;
+    const top = above >= plot.y ? above : inside ? bar.rect.y + 2 : Math.min(bar.rect.y + bar.rect.height + 3, plot.y + plot.height - lineH);
+    const fill = inside ? parseColor(bar.color) : null;
     const box = { x: left, y: top, width: Math.min(textW, budget), height: lineH };
     if (placed.some((p) => boxesOverlap(p, box))) {
       surface.labels?.omit({
@@ -250,7 +258,8 @@ function drawLabels(surface: Surface, model: WaterfallModel): void {
       top,
       width: budget,
       text,
-      color: tokens.color.text,
+      color: fill ? inkOn(fill, tokens) : tokens.color.text,
+      background: fill ? rgbaToCss(fill) : undefined,
       size,
       weight: tokens.font.weight.medium,
       align: 'center',
@@ -269,12 +278,12 @@ export function drawWaterfall(
   surface.evidence?.begin('derived');
   const waterfall = spec as WaterfallSpec;
   const model = buildWaterfallModel(waterfall, tokens, size);
-  const represented = model.bars.filter((bar) => bar.sourceIndex !== undefined).length;
+  const represented = model.bars.filter((bar) => bar.sourceIndex !== undefined && bar.rect.height > 0).length;
   surface.evidence?.data(represented, 'derived');
   const emphasis = context?.emphasis ?? null;
   const stageField = waterfall.encoding.stage.field;
-  const emphAlpha = (bar: WaterfallBar): number =>
-    bar.stageValue === undefined ? 1 : rowAlpha(emphasis, { [stageField]: bar.stageValue });
+  const rows = waterfall.data ?? [];
+  const emphAlpha = (bar: WaterfallBar): number => (bar.sourceIndex === undefined ? 1 : rowAlpha(emphasis, rows[bar.sourceIndex]));
   // Update morph: bars travel from the ones on screen (new stages grow out of
   // their baseline, removed ones collapse onto it) over the final axes, and a
   // changed highlight fades rather than snapping.
@@ -307,7 +316,7 @@ export function drawWaterfall(
       left: model.plot.x,
       top: model.plot.y + Math.max(0, (model.plot.height - tokens.font.size.small * 1.2) / 2),
       width: model.plot.width,
-      text: 'No usable changes',
+      text: word('No values'),
       color: tokens.color.textMuted,
       size: tokens.font.size.small,
       align: 'center',
@@ -318,7 +327,7 @@ export function drawWaterfall(
 
   const { plot, format } = model;
   const valueLabel = waterfall.encoding.value.title ?? waterfall.encoding.value.field;
-  const fmtNum = (v: number): string => (format ? formatValue(v, format) : formatNumber(v, ','));
+  const fmtNum = (v: number): string => formatMeasure(v, format);
 
   const hitBar = (px: number, py: number): WaterfallBar | null => {
     for (const bar of model.bars) {
@@ -346,8 +355,8 @@ export function drawWaterfall(
         bar.kind === 'total'
           ? [{ swatch: bar.color, label: valueLabel, value: fmtNum(bar.displayValue) }]
           : [
-              { swatch: bar.color, label: 'change', value: barLabelText(bar, format) },
-              { label: 'running total', value: fmtNum(bar.cumulative), muted: true },
+              { swatch: bar.color, label: word('Change'), value: barText(bar, fmtNum) },
+              { label: word('Running total'), value: fmtNum(bar.cumulative), muted: true },
             ];
       return {
         key: bar.key,

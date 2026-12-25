@@ -3,6 +3,22 @@ import { createDiv, fillParentStyle, setStyle } from './dom';
 import { getDevicePixelRatio } from './env';
 import { LabelLedger } from './labelLedger';
 import { EvidenceLedger } from './evidence';
+import type { SelectionValue } from '../spec/selection';
+
+/**
+ * A DOM widget (slicer, table) a renderer keeps mounted from one draw to the next,
+ * so redraws don't cost the user their focus, caret, scroll position or open menu.
+ */
+export interface SurfaceControl {
+  /** The chart type that knows how to update it. */
+  readonly type: string;
+  /** Its element in the overlay, which {@link Surface.clear} leaves in place. */
+  readonly host: HTMLElement;
+  /** Whether it already displays this value for `param`, making a redraw pointless. */
+  shows?(param: string, value: SelectionValue | null): boolean;
+  /** Release listeners, timers and portals. Safe to call twice. */
+  dispose(): void;
+}
 
 /**
  * A rendering Surface mounted inside a user-provided container. It owns a stack
@@ -42,6 +58,8 @@ export class Surface {
   readonly evidence = new EvidenceLedger();
   /** DOM visuals may refresh measurements after scrolling or an in-place control change. */
   collectEvidence?: () => void;
+  /** The widget the current renderer keeps across draws, if it uses one. */
+  control?: SurfaceControl;
 
   constructor(container: HTMLElement) {
     this.container = container;
@@ -64,6 +82,8 @@ export class Surface {
       ...fillParentStyle,
       width: '100%',
       height: '100%',
+      // Sizes are whole pixels: rounded up, the last fraction would be cut off, along with a widget's right border.
+      maxWidth: '100%',
       pointerEvents: 'none',
     });
 
@@ -102,19 +122,28 @@ export class Surface {
     this.evidence.reset({ width: this.width, height: this.height }, 0, undefined, undefined, this.marks.backingStoreEvidence());
   }
 
-  /** Clear both canvas layers, empty the HTML overlay, and reset the ledger. */
+  /** Clear both canvas layers, empty the HTML overlay (except a kept control), and reset the ledger. */
   clear(): void {
     this.marks.clear();
     this.interaction.clear();
-    this.overlay.replaceChildren();
+    for (const child of [...this.overlay.childNodes]) if (child !== this.control?.host) child.remove();
     this.labels.clear();
     this.evidence.reset({ width: this.width, height: this.height }, 0, undefined, undefined, this.marks.backingStoreEvidence());
     this.collectEvidence = undefined;
   }
 
+  /** Dispose the kept control and take it out of the overlay. */
+  releaseControl(): void {
+    const { control } = this;
+    this.control = undefined;
+    control?.dispose();
+    control?.host.remove();
+  }
+
   /** Remove all DOM created by this Surface. */
   destroy(): void {
     try {
+      this.releaseControl();
       this.clear();
     } finally {
       this.root.remove();

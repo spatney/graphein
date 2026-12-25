@@ -3,7 +3,7 @@ import { parseColor } from '../color';
 
 export type EvidenceCoverage = 'complete' | 'partial' | 'none';
 export type MarkKind =
-  | 'point' | 'line-run' | 'area-region' | 'bar' | 'box' | 'slice'
+  | 'point' | 'line-run' | 'area-region' | 'bar' | 'box' | 'violin' | 'slice'
   | 'cell' | 'region' | 'node' | 'link' | 'stage' | 'tile'
   | 'comparison' | 'value' | 'control';
 export type DataRepresentation = 'rows' | 'aggregate' | 'derived' | 'literal' | 'control' | 'unknown';
@@ -39,6 +39,14 @@ export interface BackingStoreEvidence {
   pixelWidth: number;
   pixelHeight: number;
   clamped: boolean;
+}
+
+/** Present when a histogram's requested step or maxbins needed more bars than it can draw. */
+export interface BinningEvidence {
+  requested: number;
+  drawn: number;
+  /** The bin width that was used instead. */
+  step: number;
 }
 
 /**
@@ -81,6 +89,7 @@ export interface RenderEvidence {
   };
   colors: { samples: PaintEvidence[]; truncated: boolean };
   backingStore?: BackingStoreEvidence;
+  binning?: BinningEvidence;
   coverage: {
     marks: EvidenceCoverage;
     data: EvidenceCoverage;
@@ -93,6 +102,7 @@ export interface RenderEvidence {
 }
 
 const MAX_PAINTS = 64;
+const MAX_ALPHAS = 2048;
 
 export function finiteRect(rect: Rect): boolean {
   return Number.isFinite(rect.x) && Number.isFinite(rect.y) &&
@@ -114,7 +124,11 @@ function emptyEvidence(inputRows: number): RenderEvidence {
 export class EvidenceLedger {
   private value = emptyEvidence(0);
   private paints = new Map<string, PaintEvidence>();
+  /** The colors among them. */
+  private sampled = new Set<string>();
   private alphas = new Map<string, number>();
+  /** The previous mark's paint: neighbors usually share one, and its key is costly to build per mark. */
+  private lastPaint?: { sample: PaintEvidence; color: string; opacity: number; background?: string; dim: boolean; boundary?: MarkBoundary };
   private boundsOverflow = false;
   private viewport: Rect = { x: 0, y: 0, width: 0, height: 0 };
   background?: string;
@@ -123,7 +137,9 @@ export class EvidenceLedger {
   reset(size: Size, inputRows = 0, background?: string, clip?: Rect, backingStore = this.backingStoreEvidence): void {
     this.value = emptyEvidence(inputRows);
     this.paints.clear();
+    this.sampled.clear();
     this.alphas.clear();
+    this.lastPaint = undefined;
     this.boundsOverflow = false;
     this.viewport = clip ?? { x: 0, y: 0, ...size };
     this.background = background;
@@ -163,6 +179,11 @@ export class EvidenceLedger {
     this.value.coverage.data = 'complete';
   }
 
+  /** Disclose that bins were widened to keep the bar count drawable. */
+  binning(facts: BinningEvidence): void {
+    this.value.binning = { ...facts };
+  }
+
   unknownData(representation: DataRepresentation): void {
     this.value.data = { inputRows: this.value.data.inputRows, representation };
     this.value.coverage.data = 'none';
@@ -193,14 +214,9 @@ export class EvidenceLedger {
     const top = Math.max(this.viewport.y, c.y);
     const right = Math.min(this.viewport.x + this.viewport.width, c.x + c.width);
     const bottom = Math.min(this.viewport.y + this.viewport.height, c.y + c.height);
-    let paintAlpha = 1;
-    if (color) {
-      const known = this.alphas.get(color);
-      paintAlpha = known ?? parseColor(color)?.a ?? 1;
-      if (known == null && this.alphas.size < MAX_PAINTS) this.alphas.set(color, paintAlpha);
-    }
+    const paintAlpha = color ? this.alphaOf(color, 1) : 1;
     const boundaryVisible = boundary != null && Number.isFinite(boundary.width) && boundary.width > 0 &&
-      Number.isFinite(boundary.opacity) && boundary.opacity * (parseColor(boundary.color)?.a ?? 0) > 0;
+      Number.isFinite(boundary.opacity) && boundary.opacity * this.alphaOf(boundary.color, 0) > 0;
     const visible = right > left && bottom > top && width > 0 && height > 0 && (opacity * paintAlpha > 0 || boundaryVisible) &&
       x < right && x + width > left && y < bottom && y + height > top;
     if (x < left || y < top || x + width > right || y + height > bottom) this.value.geometry.clipped += count;
@@ -227,24 +243,48 @@ export class EvidenceLedger {
     }
   }
 
+  /** A color's own alpha channel (`fallback` when it can't be parsed), remembered per pass. */
+  private alphaOf(color: string, fallback: number): number {
+    const known = this.alphas.get(color);
+    if (known !== undefined) return known;
+    const alpha = parseColor(color)?.a ?? fallback;
+    if (this.alphas.size < MAX_ALPHAS) this.alphas.set(color, alpha);
+    return alpha;
+  }
+
   segments(count: number): void {
     this.value.marks.segments += count;
   }
 
   private paint(color: string, opacity: number, background: string | undefined, count: number, intentionalDim: boolean, boundary?: MarkBoundary): void {
-    const key = `${color}|${opacity}|${background ?? ''}|${intentionalDim}|${boundary?.color ?? ''}|${boundary?.opacity ?? ''}|${boundary?.width ?? ''}`;
-    const existing = this.paints.get(key);
-    if (existing) { existing.count += count; return; }
-    if (this.paints.size >= MAX_PAINTS) {
-      this.value.colors.truncated = true;
-      this.value.coverage.colors = 'partial';
+    const last = this.lastPaint;
+    if (last && last.color === color && last.opacity === opacity && last.background === background && last.dim === intentionalDim &&
+      last.boundary?.color === boundary?.color && last.boundary?.opacity === boundary?.opacity && last.boundary?.width === boundary?.width) {
+      last.sample.count += count;
       return;
     }
+    // Once the samples are complete, only a color among them can have one to add to.
+    if (this.paints.size >= MAX_PAINTS && !this.sampled.has(color)) return this.truncateColors();
+    const key = `${color}|${opacity}|${background ?? ''}|${intentionalDim}|${boundary?.color ?? ''}|${boundary?.opacity ?? ''}|${boundary?.width ?? ''}`;
+    const existing = this.paints.get(key);
+    if (existing) {
+      existing.count += count;
+      this.lastPaint = { sample: existing, color, opacity, background, dim: intentionalDim, boundary };
+      return;
+    }
+    if (this.paints.size >= MAX_PAINTS) return this.truncateColors();
     if (!parseColor(color)) this.value.coverage.colors = 'partial';
     const paint = { color, opacity, background, count, ...(intentionalDim ? { intentionalDim: true } : {}),
       ...(boundary ? { boundary: { ...boundary } } : {}) };
     this.paints.set(key, paint);
+    this.sampled.add(color);
     this.value.colors.samples.push(paint);
+    this.lastPaint = { sample: paint, color, opacity, background, dim: intentionalDim, boundary };
+  }
+
+  private truncateColors(): void {
+    this.value.colors.truncated = true;
+    this.value.coverage.colors = 'partial';
   }
 
   snapshot(): RenderEvidence {
@@ -255,6 +295,7 @@ export class EvidenceLedger {
       geometry: { ...v.geometry, ...(v.geometry.bounds ? { bounds: { ...v.geometry.bounds } } : {}) },
       colors: { samples: v.colors.samples.map((p) => ({ ...p, ...(p.boundary ? { boundary: { ...p.boundary } } : {}) })), truncated: v.colors.truncated },
       ...(v.backingStore ? { backingStore: { ...v.backingStore } } : {}),
+      ...(v.binning ? { binning: { ...v.binning } } : {}),
       coverage: { ...v.coverage },
     };
   }

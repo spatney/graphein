@@ -135,7 +135,7 @@ export function drawAxesUnderlay(surface: Surface, model: CartesianModel): void 
   }
 
   // X tick marks (subtle), drawn only where labels sit.
-  if (model.spec.axes?.x?.show !== false) {
+  if (model.spec.axes?.x?.show !== false && model.spec.axes?.x?.labels !== false) {
     if (pen) {
       for (const p of xPlaced) seg(p.pos, y1, p.pos, y1 + TICK_SIZE, tokens.color.axis);
     } else {
@@ -189,9 +189,10 @@ function drawHorizontalAxesUnderlay(surface: Surface, model: CartesianModel): vo
 
   // Left category spine + outward tick marks anchor the bars.
   if (model.spec.axes?.x?.show !== false) {
+    const marked = model.spec.axes?.x?.labels === false ? [] : model.xTicks;
     if (pen) {
       seg(x0, y0, x0, y1, tokens.color.axis);
-      for (const t of model.xTicks) seg(x0 - TICK_SIZE, t.pos, x0, t.pos, tokens.color.axis);
+      for (const t of marked) seg(x0 - TICK_SIZE, t.pos, x0, t.pos, tokens.color.axis);
     } else {
       ctx.strokeStyle = tokens.color.axis;
       ctx.beginPath();
@@ -199,7 +200,7 @@ function drawHorizontalAxesUnderlay(surface: Surface, model: CartesianModel): vo
       ctx.lineTo(crisp(x0), y1);
       ctx.stroke();
       ctx.beginPath();
-      for (const t of model.xTicks) {
+      for (const t of marked) {
         const y = crisp(t.pos);
         ctx.moveTo(x0 - TICK_SIZE, y);
         ctx.lineTo(x0, y);

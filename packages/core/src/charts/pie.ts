@@ -1,12 +1,12 @@
-import { interpolateRgb, ordinalColorScale, parseColor, rgbaToCss } from '../color';
-import { formatValue } from '../format';
+import { interpolateRgb, parseColor, rgbaToCss } from '../color';
+import { figurePrinter, formatFigure, formatMeasure, formatNumber, formatValue, word } from '../format';
 import type { Surface } from '../render/surface';
 import { arc } from '../shape';
 import { RoughPen } from '../rough';
 import { resolveSketch } from '../spec/sketch';
 import type { ChartSpec, PieSpec } from '../spec/types';
 import type { ThemeTokens } from '../theme';
-import type { RGBA, Size } from '../types';
+import type { Datum, Size } from '../types';
 import { accessor, toKey, toNumber } from '../util/data';
 import { aggregateValues } from '../pivot';
 import type { Hover, HoverPaintState, InteractionModel } from '../interaction/types';
@@ -17,10 +17,13 @@ import {
   addOverlayText,
   CHROME_PAD,
   drawCategoricalLegend,
-  drawTitleBlock,
+  drawTitleBlock, legendTitle,
   type LegendEntry,
 } from './chrome';
 import { fontString, measureText } from '../render/text';
+import { categoryColorOf } from '../runtime/categories';
+import { rowsAlpha } from './emphasis';
+import { perDraw } from './memo';
 import { planPieLabels, type PieLabelContent } from './pieLabels';
 
 const TAU = Math.PI * 2;
@@ -30,7 +33,8 @@ interface PieSlice {
   label: string;
   value: number;
   color: string;
-  rgba: RGBA;
+  /** Highlight opacity: full when any of the slice's rows is selected. */
+  alpha: number;
   /** The raw color-field value backing this slice (for selection identity). */
   category: unknown;
   startAngle: number;
@@ -54,34 +58,34 @@ function resolveLegendPosition(spec: PieSpec, width: number, height: number): Le
   return height > 0 && width / height > 2.2 ? 'bottom' : 'right';
 }
 
-function sliceLabel(value: unknown): string {
-  const key = toKey(value);
-  return key === '' ? '(blank)' : key;
-}
-
-function buildSlices(spec: PieSpec, palette: string[]): PieSlice[] {
-  const readTheta = accessor(spec.encoding.theta.field);
-  const readColor = accessor(spec.encoding.color.field);
-  const colorScale = ordinalColorScale({ palette });
-  const op = spec.encoding.theta.aggregate ?? 'sum';
+function buildSlices(spec: PieSpec, tokens: ThemeTokens, context: RenderContext | undefined): PieSlice[] {
+  const { theta, color } = spec.encoding;
+  const readTheta = accessor(theta.field);
+  const readColor = accessor(color.field);
   const rows = spec.data ?? [];
+  const colorOf = categoryColorOf(spec.palette, tokens, color.field, rows, context?.sourceData);
+  const op = theta.aggregate ?? 'sum';
+  // Counting needs a value to be there, not to be a number.
+  const counts = op === 'count' || op === 'countDistinct';
 
   // Aggregate theta by color category (first-seen order) so repeated categories
   // collapse into one slice — the expected BI behavior for a share chart.
   const order: string[] = [];
-  const groups = new Map<string, { category: unknown; values: number[] }>();
+  const groups = new Map<string, { category: unknown; values: unknown[]; rows: Datum[] }>();
   for (const row of rows) {
-    const value = toNumber(readTheta(row));
-    if (!Number.isFinite(value)) continue;
+    const raw = readTheta(row);
+    const value = counts ? raw : toNumber(raw);
+    if (counts ? raw == null : Number.isNaN(value)) continue;
     const category = readColor(row);
     const key = toKey(category);
     let group = groups.get(key);
     if (!group) {
-      group = { category, values: [] };
+      group = { category, values: [], rows: [] };
       groups.set(key, group);
       order.push(key);
     }
     group.values.push(value);
+    group.rows.push(row);
   }
 
   const raw: Array<Omit<PieSlice, 'startAngle' | 'endAngle'>> = [];
@@ -90,18 +94,19 @@ function buildSlices(spec: PieSpec, palette: string[]): PieSlice[] {
     const group = groups.get(key)!;
     const value = aggregateValues(group.values, op) ?? 0;
     if (!Number.isFinite(value) || value <= 0) continue;
-    const rgba = colorScale.map(key);
     raw.push({
       key,
-      label: sliceLabel(group.category),
+      label: formatValue(group.category, color.format) || word('(blank)'),
       value,
-      color: rgbaToCss(rgba),
-      rgba,
+      color: colorOf(key),
+      alpha: rowsAlpha(context?.emphasis, group.rows),
       category: group.category,
       sourceRows: group.values.length,
     });
     total += value;
   }
+  if (spec.sort === 'ascending') raw.sort((a, b) => a.value - b.value);
+  else if (spec.sort === 'descending') raw.sort((a, b) => b.value - a.value);
 
   let angle = 0;
   return raw.map((s, i) => {
@@ -125,13 +130,6 @@ function uniqueLegendEntries(slices: readonly PieSlice[]): LegendEntry[] {
 
 function totalOf(slices: readonly PieSlice[]): number {
   return slices.reduce((sum, slice) => sum + slice.value, 0);
-}
-
-function pieTooltipEnabled(spec: PieSpec): boolean {
-  const tt = spec.tooltip;
-  if (tt === false) return false;
-  if (tt && typeof tt === 'object' && tt.show === false) return false;
-  return true;
 }
 
 interface ResolvedPieLabels {
@@ -189,9 +187,9 @@ function resolvePieLabels(spec: PieSpec): ResolvedPieLabels | null {
   return { placement: 'auto', minShare: 0.01, connector: 'slice' };
 }
 
-function preparePieFrame(surface: Surface, pie: PieSpec, tokens: ThemeTokens, size: Size): PieFrame {
-  const content = drawTitleBlock(surface, tokens, size, pie.title);
-  const slices = buildSlices(pie, tokens.color.palette);
+function preparePieFrame(surface: Surface, pie: PieSpec, tokens: ThemeTokens, size: Size, context: RenderContext | undefined): PieFrame {
+  const content = drawTitleBlock(surface, tokens, size, pie.title, pie.padding);
+  const slices = perDraw(context, 'pie', () => buildSlices(pie, tokens, context));
   const labelCfg = resolvePieLabels(pie);
   const labelFont = fontString(tokens.font.size.small, tokens.font.family, tokens.font.weight.normal);
   const legendEntries = uniqueLegendEntries(slices);
@@ -205,7 +203,7 @@ function preparePieFrame(surface: Surface, pie: PieSpec, tokens: ThemeTokens, si
   });
   return {
     area: legendPosition
-      ? drawCategoricalLegend(surface, tokens, content, legendEntries, legendPosition)
+      ? drawCategoricalLegend(surface, tokens, content, legendEntries, legendPosition, legendTitle(pie.legend))
       : content,
     slices,
     labelCfg,
@@ -232,7 +230,7 @@ function drawEmptyPie(surface: Surface, tokens: ThemeTokens, area: PieFrame['are
     left: area.x,
     top: area.y + Math.max(CHROME_PAD.top, area.height / 2 - tokens.font.size.small / 2),
     width: area.width,
-    text: 'No positive values',
+    text: word('No positive values'),
     color: tokens.color.textMuted,
     size: tokens.font.size.small,
     align: 'center',
@@ -247,6 +245,7 @@ function planLabelsForPie(
 ): ReturnType<typeof planPieLabels> | null {
   const { labelCfg, labelFont, area, slices } = frame;
   if (!labelCfg) return null;
+  const insideFont = fontString(tokens.font.size.small, tokens.font.family, tokens.font.weight.bold);
   return planPieLabels({
     slices: slices.map((s, i) => ({
       index: i,
@@ -265,8 +264,8 @@ function planLabelsForPie(
     content: labelCfg.content,
     minShare: labelCfg.minShare,
     lineHeight: Math.round(tokens.font.size.small * 1.5),
-    measure: (t) => measureText(t, labelFont).width,
-    formatValue: (v) => formatValue(v, pie.encoding.theta.format),
+    measure: (t, place) => measureText(t, place === 'inside' ? insideFont : labelFont).width,
+    formatValue: figurePrinter(slices.map(({ value }) => value), pie.encoding.theta.format),
   });
 }
 
@@ -369,17 +368,26 @@ function drawPieLabelPlan(
 
   for (const o of labelPlan.outside) {
     const alpha = sliceAlpha(frame.slices[o.index]);
-    addOverlayText(surface, tokens, {
+    const { size, weight } = tokens.font;
+    const shift = o.below === undefined ? 0 : size.small * 0.62;
+    const line = {
       left: o.x,
-      top: o.y,
+      top: o.y - shift,
       text: o.text,
+      fullText: o.fullText,
       color: tokens.color.text,
-      size: tokens.font.size.small,
+      size: size.small,
       transform: o.align === 'right' ? 'translate(-100%,-50%)' : 'translateY(-50%)',
       opacity: alpha === 1 ? undefined : alpha,
-      pill: { background: tokens.color.surface, border: tokens.color.border, padX: 6 },
       maxWidth: o.maxWidth,
-    });
+      ...(labelPlan.pills
+        ? { pill: { background: tokens.color.surface, border: tokens.color.border, padX: 6 } }
+        : { background: surface.evidence?.background }),
+    };
+    addOverlayText(surface, tokens, line);
+    if (o.below !== undefined) {
+      addOverlayText(surface, tokens, { ...line, top: o.y + shift, text: o.below, fullText: o.below, weight: weight.medium });
+    }
   }
 
   for (const l of labelPlan.inside) {
@@ -405,7 +413,7 @@ function drawDonutCenter(surface: Surface, pie: PieSpec, tokens: ThemeTokens, ge
   addOverlayText(surface, tokens, {
     left: geometry.cx,
     top: geometry.cy - tokens.font.size.small - 2,
-    text: pie.encoding.theta.title ?? 'Total',
+    text: pie.encoding.theta.title ?? word('Total'),
     color: tokens.color.textMuted,
     size: tokens.font.size.tiny,
     transform: 'translate(-50%,-50%)',
@@ -414,7 +422,7 @@ function drawDonutCenter(surface: Surface, pie: PieSpec, tokens: ThemeTokens, ge
   addOverlayText(surface, tokens, {
     left: geometry.cx,
     top: geometry.cy + tokens.font.size.base / 2,
-    text: formatValue(geometry.total, pie.encoding.theta.format),
+    text: formatFigure(geometry.total, pie.encoding.theta.format),
     color: tokens.color.text,
     size: tokens.font.size.large,
     weight: tokens.font.weight.bold,
@@ -536,8 +544,8 @@ function buildPieInteraction(
         content: {
           title: slice.label,
           rows: [
-            { swatch: slice.color, label: measureLabel, value: formatValue(slice.value, pie.encoding.theta.format) },
-            { label: 'Share', value: `${(share * 100).toFixed(1)}%`, muted: true },
+            { swatch: slice.color, label: measureLabel, value: formatMeasure(slice.value, pie.encoding.theta.format) },
+            { label: word('Share'), value: formatNumber(share, '.1%'), muted: true },
           ],
         },
         paint: (ictx, state) => paintHover(ictx, slice, state),
@@ -565,14 +573,12 @@ export function drawPie(
   surface.evidence?.data(0, 'aggregate');
   const pie = spec as PieSpec;
   const colorField = pie.encoding.color.field;
-  const emphasis = context?.emphasis ?? null;
-  const sliceAlpha = (slice: PieSlice): number =>
-    emphasis ? (emphasis.match({ [colorField]: slice.category }) ? 1 : emphasis.dim) : 1;
+  const sliceAlpha = (slice: PieSlice): number => slice.alpha;
   // Entrance: wedges sweep clockwise as `sweepProgress` climbs 0→1. Labels and the
   // donut total appear only on the final frame so they don't jitter mid-sweep.
   const sweepT = context?.sweepProgress ?? 1;
   const sweepEnd = TAU * sweepT;
-  const frame = preparePieFrame(surface, pie, tokens, size);
+  const frame = preparePieFrame(surface, pie, tokens, size, context);
   let geometry = initialPieGeometry(pie, frame.area, frame.slices);
   const separator = parseColor(tokens.color.background) ? tokens.color.background : tokens.color.border;
 
@@ -607,7 +613,6 @@ export function drawPie(
     drawDonutCenter(surface, pie, tokens, geometry);
   }
 
-  if (!pieTooltipEnabled(pie)) return;
   return buildPieInteraction(pie, frame, geometry, colorField, tokens);
 }
 
@@ -619,9 +624,7 @@ function morphSlices(from: readonly PieSliceState[], to: readonly PieSlice[], t:
     return ca && cb ? rgbaToCss(interpolateRgb(ca, cb)(u)) : u < 0.5 ? a : b;
   };
   return interpolatePieSlices(from, to, t, mix).map((slice): PieSlice => {
-    if ('rgba' in slice) return slice as PieSlice;
-    const rgba = parseColor(slice.color) ?? { r: 0, g: 0, b: 0, a: 1 };
-    // A slice that is leaving: keep its look while it closes.
-    return { ...slice, label: slice.key, rgba, category: slice.key, sourceRows: 0 };
+    // A slice that is leaving keeps its look while it closes.
+    return { alpha: 1, label: slice.key, category: slice.key, sourceRows: 0, ...slice };
   });
 }

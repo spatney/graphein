@@ -5,6 +5,7 @@ import { buildCartesianModel, seriesColorDomain, type CartesianChartSpec } from 
 import type { BarSpec, LineSpec, ScatterSpec } from '../spec/types';
 import { categorical, parseColor, rgbaToCss } from '../color';
 import { installCanvasStub, restoreCanvasStub } from '../test/canvasStub';
+import { resolveXLabels } from '../axes/tickLabels';
 
 // Stub canvas so measureText uses the deterministic SSR heuristic.
 beforeAll(() => {
@@ -448,5 +449,102 @@ describe('cartesian difficult numeric and temporal data', () => {
     expect(model.x.continuous?.domain).toEqual([data[0].x, data[data.length - 1].x]);
     expect(model.y.scale.domain[0]).toBe(1);
     expect(model.xTicks.every((tick) => Number.isFinite(tick.pos))).toBe(true);
+  });
+});
+
+describe('temporal and year axes', () => {
+  const daily = (start: string, days: number) => {
+    const [y, m, d] = start.split('-').map(Number);
+    return Array.from({ length: days }, (_, i) => ({ d: new Date(y, m - 1, d + i), v: i }));
+  };
+  const line = (data: LineSpec['data'], over: Partial<LineSpec> = {}): LineSpec => ({
+    type: 'line',
+    data,
+    encoding: { x: { field: 'd', type: 'temporal' }, y: { field: 'v' } },
+    ...over,
+  });
+
+  it.each([
+    ['2024-03-10', 16],
+    ['2023-04-27', 342],
+    ['2024-01-03', 3],
+    ['2024-01-31', 60],
+    ['2020-02-29', 1500],
+  ])('never labels a date outside the data (%s + %i days)', (start, days) => {
+    const data = daily(start, days);
+    const model = build(line(data));
+    const times = tickValues(model.xTicks);
+    expect(times.length).toBeGreaterThanOrEqual(2);
+    expect(Math.min(...times)).toBeGreaterThanOrEqual(data[0].d.getTime());
+    expect(Math.max(...times)).toBeLessThanOrEqual(data[days - 1].d.getTime());
+  });
+
+  it('writes ticks in the axis format, else in the channel\'s without idle decimals', () => {
+    const labels = (axis?: string): string[] => build({
+      type: 'line', data: [{ x: 1, y: 0 }, { x: 2, y: 4000 }],
+      encoding: { x: { field: 'x' }, y: { field: 'y', format: '$,.2f' } }, ...(axis ? { axes: { y: { format: axis } } } : {}),
+    }).yTicks.map(({ label }) => label);
+    expect(labels()).toContain('$4,000');
+    expect(labels('.1s')).toContain('4k');
+  });
+
+  it('honors axes.x.format and tickValues on a temporal axis', () => {
+    const picks = [new Date(2024, 2, 12).getTime(), new Date(2024, 2, 20).getTime(), new Date(2024, 5, 1).getTime()];
+    const model = build(line(daily('2024-03-10', 16), { axes: { x: { format: '%m/%d', tickValues: picks } } }));
+    expect(model.xTicks.map((t) => t.label)).toEqual(['03/12', '03/20']);
+  });
+
+  it('labels numeric years as whole, ungrouped numbers', () => {
+    const model = build(line([2019, 2020, 2021, 2022].map((d) => ({ d, v: d })), {
+      encoding: { x: { field: 'd' }, y: { field: 'v' } },
+    }));
+    expect(model.xTicks.map((t) => t.label)).toEqual(['2019', '2020', '2021', '2022']);
+  });
+
+  it('drops ticks an explicit format cannot tell apart instead of repeating labels', () => {
+    const model = build(line([{ d: 1, v: 0 }, { d: 2, v: 3 }], {
+      encoding: { x: { field: 'd' }, y: { field: 'v', format: ',.0f' } },
+    }));
+    expect(model.yTicks.map((t) => t.label)).toEqual(['0', '1', '2', '3']);
+    expect(tickValues(model.yTicks)).toEqual([0, 1, 2, 3]);
+  });
+
+  it('reverses either axis with scale.reverse', () => {
+    const model = build(line([{ d: 1, v: 0 }, { d: 9, v: 10 }], {
+      encoding: { x: { field: 'd', scale: { reverse: true } }, y: { field: 'v', scale: { reverse: true } } },
+    }));
+    expect(model.x.pixel(1)!).toBeGreaterThan(model.x.pixel(9)!);
+    expect(model.y.pixel(0)).toBeLessThan(model.y.pixel(10));
+    expect(resolveXLabels(model).map((label) => label.text)).toEqual([...model.xTicks].reverse().map((tick) => tick.label));
+  });
+
+  it('reads a descending domain as a reversed axis', () => {
+    const model = build(line([{ d: 1, v: 1 }, { d: 9, v: 3 }], {
+      encoding: { x: { field: 'd' }, y: { field: 'v', scale: { domain: [4, 0] } } },
+    }));
+    expect(model.y.pixel(0)).toBeCloseTo(model.plot.y);
+    expect(model.y.pixel(4)).toBeCloseTo(model.plot.y + model.plot.height);
+    expect(tickValues(model.yTicks)).toEqual(expect.arrayContaining([0, 2, 4]));
+  });
+
+  it.each([
+    [{ type: 'sqrt' }, [0, 25, 100], 0.5],
+    [{ type: 'pow', exponent: 2 }, [0, 50, 100], 0.25],
+    [{ type: 'symlog', constant: 1 }, [-99, 0, 99], 0.5],
+  ] as const)('spaces values along a %o axis', (scale, [lo, mid, hi], share) => {
+    const model = build(line([{ d: 1, v: lo }, { d: 2, v: mid }, { d: 3, v: hi }], {
+      encoding: { x: { field: 'd' }, y: { field: 'v', scale: { ...scale, domain: [lo, hi] } } },
+    }));
+    expect((model.y.pixel(lo) - model.y.pixel(mid)) / model.plot.height).toBeCloseTo(share, 5);
+  });
+
+  it('puts ticks at requested dates and labels only the requested categories', () => {
+    const dated = build(line(daily('2024-03-10', 16), { axes: { x: { format: '%m/%d', tickValues: ['2024-03-12', '2024-03-20', '2024-06-01'] } } }));
+    expect(dated.xTicks.map((t) => t.label)).toEqual(['03/12', '03/20']);
+    const bars = build({
+      type: 'bar', data: ['a', 'b', 'c'].map((k, i) => ({ k, v: i + 1 })), encoding: { x: { field: 'k' }, y: { field: 'v' } }, axes: { x: { tickValues: ['c', 'a', 'z'] } },
+    });
+    expect(bars.xTicks.map((t) => t.label)).toEqual(['a', 'c']);
+    expect(bars.x.categories).toEqual(['a', 'b', 'c']);
   });
 });

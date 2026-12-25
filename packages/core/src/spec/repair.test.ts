@@ -75,6 +75,13 @@ describe('repairSpec', () => {
     expect(applied).toContainEqual({ op: 'replace', path: '/encoding/x/type', value: 'temporal' });
   });
 
+  it('sums a number, and counts anything else, in a matrix that does not say how to combine it', () => {
+    const matrix = (field: string) => ({ type: 'matrix', data: [{ r: 'a', s: 1, t: 'x' }], rows: ['r'], values: [{ field }] });
+    expect(repairSpec(matrix('s')).spec).toMatchObject({ values: [{ field: 's', op: 'sum' }] });
+    expect(repairSpec(matrix('t')).remaining).toHaveLength(1);
+    expect(repairSpec(matrix('t'), { level: 'data' }).spec).toMatchObject({ values: [{ field: 't', op: 'count' }] });
+  });
+
   it('applies several independent fixes in one pass', () => {
     const { spec, remaining } = repairSpec({
       type: 'matrix',

@@ -18,7 +18,7 @@
  */
 
 import { contrastRatio, parseColor, rgbaToCss } from '../color';
-import { formatValue } from '../format';
+import { figurePrinter, formatMeasure, formatValue, word } from '../format';
 import type { Hover, HoverPaintState, InteractionModel, TooltipRow } from '../interaction/types';
 import { FOCUS_VEIL, hoverFocusEnabled, paintCutoutVeil } from '../interaction/veil';
 import type { MarkBoundary } from '../render/evidence';
@@ -30,7 +30,6 @@ import {
   buildRadialBarModel,
   minArcSpan,
   polarRadius,
-  radialBarPalette,
   radialTracks,
   sectorBounds,
   sectorExtents,
@@ -43,9 +42,9 @@ import { arc, type PathSink } from '../shape';
 import { resolveSketch } from '../spec/sketch';
 import type { ChartSpec, RadialBarSpec } from '../spec/types';
 import type { ThemeTokens } from '../theme';
-import type { Insets, Rect, RGBA, Size } from '../types';
-import { addOverlayText, drawCategoricalLegend, drawTitleBlock, type LegendEntry } from './chrome';
-import { rowAlpha } from './emphasis';
+import type { Rect, RGBA, Size } from '../types';
+import { addOverlayText, drawCategoricalLegend, drawTitleBlock, legendTitle, type LegendEntry } from './chrome';
+import { rowsAlpha } from './emphasis';
 import type { RenderContext } from './index';
 import { compositeOver, contrastTarget, inkOn, knownBackdrop, toneForContrast } from './legibility';
 import { lerp, lerpValue, mixColor, morphInput, morphKeyed, stashMorphFrame, switchAt, type MorphPlan } from './morphFrame';
@@ -138,24 +137,6 @@ function finiteOr(value: unknown, fallback: number): number {
 function valueFormat(spec: RadialBarSpec): string | undefined {
   const format = spec.format ?? spec.encoding?.value?.format;
   return typeof format === 'string' ? format : undefined;
-}
-
-function insetRect(rect: Rect, padding: Partial<Insets> | undefined): Rect {
-  const pad = (side: unknown): number => (typeof side === 'number' && Number.isFinite(side) ? Math.max(0, side) : 0);
-  const p = padding && typeof padding === 'object' ? padding : {};
-  const left = pad(p.left);
-  const top = pad(p.top);
-  return {
-    x: rect.x + left,
-    y: rect.y + top,
-    width: Math.max(0, rect.width - left - pad(p.right)),
-    height: Math.max(0, rect.height - top - pad(p.bottom)),
-  };
-}
-
-function tooltipEnabled(spec: RadialBarSpec): boolean {
-  const tooltip = spec.tooltip;
-  return tooltip !== false && !(tooltip && typeof tooltip === 'object' && tooltip.show === false);
 }
 
 // ---------------------------------------------------------------------------
@@ -327,8 +308,8 @@ function planFrame(surface: Surface, spec: RadialBarSpec, tokens: ThemeTokens, c
   const n = model.items.length;
   const sweep = layout === 'polar' ? TAU : (clamp(finiteOr(spec.sweep, 270), 30, 360) * Math.PI) / 180;
   const holeFrac = clamp(finiteOr(spec.innerRadius, 0.25), 0, 0.9);
-  const format = valueFormat(spec);
-  const texts = model.items.map((item) => ({ name: item.label, value: formatValue(item.value, format) }));
+  const print = figurePrinter(model.items.map(({ value }) => value), valueFormat(spec));
+  const texts = model.items.map((item) => ({ name: item.label, value: print(item.value) }));
   // Widest label column per font size: names alone (polar) or name + value (radial).
   const columns = new Map<number, number>();
   const columnFor = (style: LabelStyle): number => {
@@ -378,7 +359,7 @@ function planFrame(surface: Surface, spec: RadialBarSpec, tokens: ThemeTokens, c
   let area = content;
   if (showLegend) {
     const entries: LegendEntry[] = model.items.map((item) => ({ label: item.label, color: item.color, symbol: 'circle' }));
-    area = drawCategoricalLegend(surface, tokens, content, entries, legend.position);
+    area = drawCategoricalLegend(surface, tokens, content, entries, legend.position, legendTitle(spec.legend));
     if (labels) labels = readable(area);
   }
   if (labels === null && spec.labels !== false) {
@@ -396,8 +377,6 @@ function buildMarks(frame: Frame, model: RadialBarModel, spec: RadialBarSpec, co
   const progress = clamp(finiteOr(context?.sweepProgress, 1), 0, 1);
   const n = model.items.length;
   const stagger = n > 1 ? Math.min(0.08, 0.35 / (n - 1)) : 0;
-  const categoryField = spec.encoding.category.field;
-  const emphasis = context?.emphasis ?? null;
   const corner = (thickness: number): number => Math.max(0, Math.min(4, thickness * 0.22));
   return model.items.map((item, i): RadialBarMark => {
     const local = progress >= 1 ? 1 : clamp((progress - i * stagger) / (1 - (n - 1) * stagger), 0, 1);
@@ -411,7 +390,7 @@ function buildMarks(frame: Frame, model: RadialBarModel, spec: RadialBarSpec, co
       cx: frame.cx,
       cy: frame.cy,
       over: item.value > model.max && local >= 1 ? 1 : 0,
-      emph: rowAlpha(emphasis, { [categoryField]: item.category }),
+      emph: rowsAlpha(context?.emphasis, item.rows),
       alpha: 1,
     };
     if (frame.layout === 'radial') {
@@ -553,6 +532,23 @@ function paintArc(surface: Surface, ctx: CanvasRenderingContext2D, mark: RadialB
     undefined, 1, undefined, alpha < 1, boundary);
 }
 
+/** Where the "»" of an arc that exceeds `max` sits, or null when the arc is too thin for one. */
+function overflowSpot(mark: RadialBarMark): { a: number; r: number; size: number } | null {
+  const s = mark.arc;
+  if (!(mark.over > 0) || !drawable(s)) return null;
+  const thickness = s.outer - s.inner;
+  if (mark.layout === 'radial') {
+    const r = (s.inner + s.outer) / 2;
+    // Centered on the round end cap.
+    const a = s.end - minArcSpan(r, thickness) / 2;
+    return thickness < 7 || a <= s.start ? null : { a, r, size: Math.min(thickness * 0.5, 12) };
+  }
+  const size = Math.min(thickness * 0.3, 12);
+  const r = s.outer - size * 1.1;
+  const room = 2 * r * Math.sin(Math.min(Math.PI / 2, (s.end - s.start - s.pad) / 2));
+  return size < 5 || room < size + 6 || r - size <= s.inner ? null : { a: (s.start + s.end) / 2, r, size };
+}
+
 /**
  * A "»" inside the end of an arc that exceeds `max` — pointing along the sweep
  * (radial) or out of the rim (polar) — so a clamped value never reads as
@@ -560,29 +556,12 @@ function paintArc(surface: Surface, ctx: CanvasRenderingContext2D, mark: RadialB
  * and tooltip.
  */
 function paintOverflow(ctx: CanvasRenderingContext2D, mark: RadialBarMark, style: PaintStyle): void {
-  const s = mark.arc;
+  const spot = overflowSpot(mark);
   const alpha = mark.over * mark.emph * mark.alpha;
-  if (!drawable(s) || !(alpha > 0)) return;
-  const thickness = s.outer - s.inner;
-  let size: number;
-  let a: number;
-  let r: number;
-  let tangential: boolean;
-  if (mark.layout === 'radial') {
-    r = (s.inner + s.outer) / 2;
-    size = Math.min(thickness * 0.5, 12);
-    // Centered on the round end cap.
-    a = s.end - minArcSpan(r, thickness) / 2;
-    if (thickness < 7 || a <= s.start) return;
-    tangential = true;
-  } else {
-    size = Math.min(thickness * 0.3, 12);
-    r = s.outer - size * 1.1;
-    a = (s.start + s.end) / 2;
-    const room = 2 * r * Math.sin(Math.min(Math.PI / 2, (s.end - s.start - s.pad) / 2));
-    if (size < 5 || room < size + 6 || r - size <= s.inner) return;
-    tangential = false;
-  }
+  if (!spot || !(alpha > 0)) return;
+  const { a, r, size } = spot;
+  const thickness = mark.arc.outer - mark.arc.inner;
+  const tangential = mark.layout === 'radial';
   const radial = { x: Math.sin(a), y: -Math.cos(a) };
   const along = { x: Math.cos(a), y: Math.sin(a) };
   // Point along the sweep (radial) or out of the rim (polar).
@@ -658,13 +637,13 @@ function labelPaint(ctx: LabelContext, mark: RadialBarMark): { opacity?: number;
 /** Name + value right-aligned against the 12 o'clock line, at the start of each track. */
 function drawRadialLabels(ctx: LabelContext, marks: readonly RadialBarMark[]): void {
   const { surface, tokens, frame, style } = ctx;
-  const format = valueFormat(ctx.spec);
+  const print = figurePrinter(marks.map(({ value }) => value), valueFormat(ctx.spec));
   const rings = marks.map((m) => (m.track.inner + m.track.outer) / 2);
   for (const mark of marks) {
     const r = (mark.track.inner + mark.track.outer) / 2;
     const y = mark.cy - r;
     const right = mark.cx - LABEL_GAP;
-    const valueText = formatValue(mark.value, format);
+    const valueText = print(mark.value);
     const budget = radialLabelBudget(frame.area, mark.cx, frame.sweep, r, rings, mark.track.outer - mark.track.inner, style.lineH);
     const valueW = measureText(valueText, style.valueFont).width;
     const nameBudget = budget - valueW - NAME_GAP;
@@ -735,6 +714,23 @@ function drawPolarLabels(ctx: LabelContext, marks: readonly RadialBarMark[]): vo
   drawPolarValues(ctx, marks, format);
 }
 
+/** Whether text centered `r` out on a wedge's midline lies inside it, clear of every edge. */
+function wedgeHolds(s: Sector, r: number, width: number, height: number): boolean {
+  const gap = 2.5;
+  const a = (s.start + s.end) / 2;
+  const half = (s.end - s.start - s.pad) / 2;
+  const x = Math.abs(r * Math.sin(a));
+  const y = Math.abs(r * Math.cos(a));
+  if (r <= 0 || Math.hypot(Math.max(0, x - width / 2), Math.max(0, y - height / 2)) < s.inner + gap) return false;
+  if (Math.hypot(x + width / 2, y + height / 2) > s.outer - gap) return false;
+  // Every corner stays on the inner side of both straight edges (a wedge past a half turn has room to spare).
+  return half >= Math.PI / 2 || [-width / 2, width / 2].every((dx) => [-height / 2, height / 2].every((dy) => {
+    const out = r + dx * Math.sin(a) - dy * Math.cos(a);
+    const across = Math.abs(dx * Math.cos(a) + dy * Math.sin(a));
+    return out * Math.sin(half) - across * Math.cos(half) >= gap;
+  }));
+}
+
 /**
  * Each wedge's value, centered inside it in contrast-aware ink. Values show
  * where they fit as long as most wedges can carry theirs; otherwise none do,
@@ -745,15 +741,17 @@ function drawPolarValues(ctx: LabelContext, marks: readonly RadialBarMark[], for
   const size = tokens.font.size.tiny;
   const font = fontString(size, tokens.font.family, tokens.font.weight.bold);
   const lineH = size * 1.2;
+  const print = figurePrinter(marks.map(({ value }) => value), format);
   const plans = marks.filter((mark) => drawable(mark.arc)).map((mark) => {
     const s = mark.arc;
-    const text = formatValue(mark.value, format);
-    const thickness = s.outer - s.inner;
-    const r = s.inner + thickness * 0.55;
-    const half = Math.min(Math.PI / 2, (s.end - s.start - s.pad) / 2);
-    const chord = 2 * Math.max(0, r - lineH / 2) * Math.sin(Math.max(0, half));
-    const fits = thickness >= lineH + 6 && chord >= measureText(text, font).width + 6;
-    return { mark, text, r, fits };
+    const text = print(mark.value);
+    const width = measureText(text, font).width;
+    const a = (s.start + s.end) / 2;
+    const along = (width * Math.abs(Math.sin(a)) + lineH * Math.abs(Math.cos(a))) / 2;
+    const chevron = overflowSpot(mark);
+    // An overflowing wedge's value moves in to clear the chevron at its rim.
+    const r = Math.min(s.inner + (s.outer - s.inner) * 0.55, chevron ? chevron.r - chevron.size * 0.6 - 3 - along : Infinity);
+    return { mark, text, r, fits: wedgeHolds(s, r, width, lineH) };
   });
   const fitting = plans.filter((plan) => plan.fits);
   const shown = fitting.length * 3 >= plans.length * 2 ? fitting : [];
@@ -793,7 +791,6 @@ function buildInteraction(
   const categoryField = spec.encoding.category.field;
   const format = valueFormat(spec);
   const measureLabel = spec.encoding.value.title ?? spec.encoding.value.field;
-  const tooltips = tooltipEnabled(spec);
   const focusOn = hoverFocusEnabled(spec);
   const veil = spec.background ?? tokens.color.background;
   const region = frame.area;
@@ -847,14 +844,13 @@ function buildInteraction(
   return {
     region: { ...region },
     hitTest: (px, py) => {
-      if (!tooltips) return null;
       const i = indexAt(px, py);
       if (i < 0) return null;
       const item = model.items[i];
       const ratio = item.value / model.max;
       const rows: TooltipRow[] = [
-        { swatch: item.color, label: measureLabel, value: formatValue(item.value, format) },
-        { label: '% of max', value: formatValue(ratio, ratio >= 10 ? ',.0%' : '.1%'), muted: true },
+        { swatch: item.color, label: measureLabel, value: formatMeasure(item.value, format) },
+        { label: word('% of max'), value: formatValue(ratio, ratio >= 10 ? ',.0%' : '.1%'), muted: true },
       ];
       const hover: Hover = {
         key: item.key,
@@ -889,8 +885,8 @@ export function drawRadialBar(
   surface.evidence?.begin('aggregate');
   surface.evidence?.data(0, 'aggregate');
   const rb = spec as RadialBarSpec;
-  const content = insetRect(drawTitleBlock(surface, tokens, size, rb.title), rb.padding);
-  const model = buildRadialBarModel(rb, radialBarPalette(rb, tokens));
+  const content = drawTitleBlock(surface, tokens, size, rb.title, rb.padding);
+  const model = buildRadialBarModel(rb, tokens, context?.sourceData);
   const sketch = resolveSketch(rb);
   const paint: PaintStyle = {
     tokens,
@@ -905,7 +901,7 @@ export function drawRadialBar(
     const leaving = morph ? morphKeyed(morph.from, [], morph.t, RADIAL_BAR_MORPH).exits : [];
     paintMarks(surface, leaving, paint);
     stashMorphFrame(surface, 'radialBar', leaving);
-    drawNoData(surface, tokens, content, (rb.data?.length ?? 0) > 0 ? 'No usable values' : 'No data', 'aggregate');
+    drawNoData(surface, tokens, content, (rb.data?.length ?? 0) > 0 ? 'No values' : 'No data', 'aggregate');
     return;
   }
 

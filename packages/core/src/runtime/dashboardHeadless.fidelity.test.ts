@@ -66,6 +66,16 @@ describe('headless dashboard flat-label allocation', () => {
     expect(collisions.length, JSON.stringify({ examples: collisions.map((finding) => finding.details?.examples), pairs })).toBe(0);
   });
 
+  it('draws views from the rows its own transform makes', () => {
+    const probe = paintProbe(600, 300);
+    const report = renderDashboardToContext({ marks: probe.ctx, width: 600, height: 300 }, {
+      type: 'dashboard', data: [{ price: '$1,000' }, { price: '$234' }], transform: [{ parse: { price: 'number' } }],
+      views: [{ id: 'total', spec: { type: 'kpi', value: { field: 'price', aggregate: 'sum' } } }],
+    });
+    expect(report.ok).toBe(true);
+    expect(probe.text.map(({ text }) => text)).toContain('1,234');
+  });
+
   it('actually paints the sidebar and chart headers at separate card positions', () => {
     const fixture = fixtures.find((value) => value.id === 'six-view-sidebar-empty')!;
     const probe = paintProbe(fixture.size.width, fixture.size.height);
@@ -79,6 +89,39 @@ describe('headless dashboard flat-label allocation', () => {
       expect(probe.text.filter((paint) => paint.text === label.text &&
         paint.x === label.box.x && paint.y === label.box.y)).toHaveLength(1);
     }
+  });
+
+  it('stacks wrapped slicer rows below the tallest card of the row above', () => {
+    const rects: { y: number; h: number }[] = [];
+    const probe = stressContext(500, 900);
+    probe.ctx.strokeRect = (_x, y, _w, h) => { rects.push({ y, h }); };
+    renderDashboardToContext({ marks: probe.ctx, width: 500, height: 900 }, {
+      type: 'dashboard', data: [{ region: 'West', day: '2024-01-01' }, { region: 'East', day: '2024-03-01' }],
+      views: [
+        { id: 'dates', spec: { type: 'dateRange', field: 'day' } }, { id: 'a', spec: { type: 'dropdown', field: 'region' } },
+        { id: 'b', spec: { type: 'search', field: 'region' } }, { id: 'c', spec: { type: 'dropdown', field: 'region', param: 'c' } },
+      ],
+    });
+    const [dates, , below, last] = rects;
+    expect(below.y).toBeGreaterThan(dates.y + dates.h);
+    expect(last.y).toBe(below.y);
+  });
+
+  it('lists seeded selections in the filter bar, above the views', () => {
+    const paint = (filterBar: boolean, seeded: boolean) => {
+      const probe = paintProbe(800, 500);
+      const report = renderDashboardToContext({ marks: probe.ctx, width: 800, height: 500 }, {
+        type: 'dashboard', title: 'Sales', filterBar, data: [{ order_region: 'West', sales: 3 }, { order_region: 'East', sales: 4 }],
+        params: seeded ? [{ name: 'order_region', select: { type: 'point' }, value: { kind: 'set', field: 'order_region', values: ['West'] } }] : [],
+        views: [{ id: 'region', spec: { type: 'list', field: 'order_region' } }, { id: 'total', title: 'Total', spec: { type: 'kpi', value: { field: 'sales' } } }],
+      });
+      return { report, chip: probe.text.find(({ text }) => text === 'Order region: West'), card: probe.text.find(({ text }) => text === 'Total')! };
+    };
+    const { chip, card, report } = paint(true, true);
+    expect(chip!.y).toBeLessThan(card.y);
+    expect(report.diagnostics.filter(({ severity }) => severity !== 'info')).toEqual([]);
+    expect(card.y).toBeGreaterThan(paint(false, true).card.y);
+    expect(paint(true, false).chip).toBeUndefined();
   });
 
   it('keeps default chrome text readable on the explicitly light page in dark mode', () => {

@@ -12,7 +12,7 @@
  * (dashboard cell) and `sketch` (hand-drawn).
  */
 
-import { formatNumber, formatValue, formatCountUp } from '../format';
+import { formatCountUp, formatMeasure, formatNumber, formatValue, isNumberFormat, roundFigure } from '../format';
 import { resolveValueRef } from '../pivot';
 import type { Surface } from '../render/surface';
 import { getDevicePixelRatio } from '../render/env';
@@ -23,7 +23,9 @@ import type { ThemeTokens } from '../theme';
 import type { Datum, Point, Rect, Size } from '../types';
 import { accessor, extentOf, toNumber } from '../util/data';
 import { lerp, unlerp } from '../util/math';
-import { CHROME_PAD, drawTitleBlock } from './chrome';
+import { drawTitleBlock } from './chrome';
+import { contrastTarget, knownBackdrop, toneForContrast } from './legibility';
+import { perDraw } from './memo';
 import { ellipsize, fontString, measureText } from '../render/text';
 import { paintCanvasText, type CanvasTextCmd } from '../render/overlayText';
 import { recordCanvasLabel, recordDomLabels } from '../render/labelLedger';
@@ -49,6 +51,23 @@ export function formatDelta(delta: number, specFormat?: string): string {
   return sign + formatNumber(abs, ',.0f');
 }
 
+function isPercentFormat(format: string | undefined): boolean {
+  return format !== undefined && isNumberFormat(format) && format.trim().endsWith('%');
+}
+
+/**
+ * The format a delta inherits from the KPI's value, or undefined when it should
+ * read as a percentage. A fraction like 0.124 next to a "$82,395" value is a rate
+ * of change; printing it as "$0" would say nothing changed.
+ */
+function inheritedDeltaFormat(delta: number, valueFormat: string | undefined): string | undefined {
+  return isPercentFormat(valueFormat) || Math.abs(delta) > 1 ? valueFormat : undefined;
+}
+
+function primaryDelta(delta: number, kpi: KpiSpec): string {
+  return `${delta >= 0 ? '▲' : '▼'} ${formatDelta(delta, kpi.deltaFormat ?? inheritedDeltaFormat(delta, kpi.format))}`;
+}
+
 function flexAlign(align: KpiSpec['align']): string {
   return align === 'start' ? 'flex-start' : align === 'end' ? 'flex-end' : 'center';
 }
@@ -57,19 +76,16 @@ function textAlignOf(align: KpiSpec['align']): CanvasTextAlign {
   return align === 'start' ? 'left' : align === 'end' ? 'right' : 'center';
 }
 
-function statusTextColor(positive: boolean, tokens: ThemeTokens): string {
-  if (tokens.dark) return positive ? tokens.color.positive : tokens.color.negative;
-  return positive ? '#15803d' : '#b91c1c';
+/** The theme's up/down colors, deepened as far as text on this background needs. */
+interface StatusInk {
+  up: string;
+  down: string;
 }
 
-function cardRectFor(surface: Surface, tokens: ThemeTokens, size: Size, spec: KpiSpec): Rect {
-  if (spec.title) return drawTitleBlock(surface, tokens, size, spec.title);
-  return {
-    x: CHROME_PAD.left,
-    y: CHROME_PAD.top,
-    width: Math.max(0, size.width - CHROME_PAD.left - CHROME_PAD.right),
-    height: Math.max(0, size.height - CHROME_PAD.top - CHROME_PAD.bottom),
-  };
+function statusInk(surface: Surface, tokens: ThemeTokens): StatusInk {
+  const backdrop = knownBackdrop(surface, tokens);
+  const readable = (color: string): string => toneForContrast(color, contrastTarget(backdrop, tokens), backdrop, 4.5);
+  return { up: readable(tokens.color.positive), down: readable(tokens.color.negative) };
 }
 
 /**
@@ -125,6 +141,31 @@ function sparklineValues(data: readonly Datum[], field: string): number[] {
   return values;
 }
 
+/**
+ * Keep the lowest and highest value of every stretch, in order: about two points
+ * per pixel, so a long series draws at once and no spike disappears. The first and
+ * last values stay exact.
+ */
+function thinSeries(values: number[], width: number): number[] {
+  const stretches = Math.max(1, Math.ceil(width));
+  const inner = values.length - 2;
+  if (inner <= stretches * 2) return values;
+  const out = [values[0]];
+  for (let s = 0; s < stretches; s++) {
+    const start = 1 + Math.floor((s * inner) / stretches);
+    const end = 1 + Math.floor(((s + 1) * inner) / stretches);
+    let lo = start;
+    let hi = start;
+    for (let i = start + 1; i < end; i++) {
+      if (values[i] < values[lo]) lo = i;
+      if (values[i] > values[hi]) hi = i;
+    }
+    out.push(values[Math.min(lo, hi)], values[Math.max(lo, hi)]);
+  }
+  out.push(values[values.length - 1]);
+  return out;
+}
+
 /** The resolved sparkline series for a KPI spec (empty when it has no sparkline). */
 export function kpiSparklineSeries(spec: KpiSpec, data: readonly Datum[]): number[] {
   const field = sparklineField(spec);
@@ -163,7 +204,11 @@ function resolveComparison(
   if (delta == null || !Number.isFinite(delta)) return null;
   const rawPositive = delta >= 0;
   const tri = rawPositive ? '▲' : '▼';
-  let text = `${tri} ${formatValue(delta, cmp.format ?? '.0%')}`;
+  const format = cmp.format ?? inheritedDeltaFormat(delta, parentFormat);
+  // Rows are short on room, so a percentage drops a zero decimal (-0.02 → -2%).
+  const change = format ? formatValue(delta, format)
+    : formatNumber(delta, Math.abs(delta) > 1 ? ',.0f' : '.1~%');
+  let text = `${tri} ${change}`;
   if (cmp.amount !== undefined) {
     const amount = resolveValueRef(cmp.amount, data);
     if (amount != null && Number.isFinite(amount)) text += ` : ${formatValue(amount, cmp.amountFormat ?? parentFormat ?? ',.0f')}`;
@@ -553,6 +598,30 @@ function paintSparklineCanvas(
 
 // --- Renderer --------------------------------------------------------------
 
+/** Everything the tile reads from its rows. */
+interface KpiFacts {
+  value: number | null;
+  delta: number | null;
+  /** The trend, thinned to what `width` pixels can show. */
+  sparkValues: number[];
+  comparisons: ResolvedComparison[];
+}
+
+function resolveFacts(kpi: KpiSpec, data: readonly Datum[], width: number): KpiFacts {
+  const finite = (ref: ValueRef | undefined): number | null => {
+    const value = resolveValueRef(ref, data);
+    return value != null && Number.isFinite(value) ? value : null;
+  };
+  return {
+    value: finite(kpi.value),
+    delta: finite(kpi.delta),
+    sparkValues: thinSeries(kpiSparklineSeries(kpi, data), width),
+    comparisons: (kpi.comparisons ?? [])
+      .map((comparison) => resolveComparison(comparison, data, kpi.format))
+      .filter((comparison): comparison is ResolvedComparison => comparison !== null),
+  };
+}
+
 export function drawKpi(
   surface: Surface,
   spec: ChartSpec,
@@ -564,24 +633,18 @@ export function drawKpi(
   surface.evidence?.begin(typeof kpi.value === 'number' ? 'literal' : 'aggregate');
   if (typeof kpi.value === 'number') surface.evidence?.data(0, 'literal');
   const data = kpi.data ?? [];
-  const resolvedValue = resolveValueRef(kpi.value, data);
-  const resolvedDelta = resolveValueRef(kpi.delta, data);
-  const value = resolvedValue != null && Number.isFinite(resolvedValue) ? resolvedValue : null;
-  const delta = resolvedDelta != null && Number.isFinite(resolvedDelta) ? resolvedDelta : null;
-  const sparkField = sparklineField(kpi);
-  const sparkValues = sparkField ? sparklineValues(data, sparkField) : [];
+  const framed = context?.framed === true;
+  const rect = drawTitleBlock(surface, tokens, size, kpi.title, kpi.padding);
+  const pad = framed ? 0 : tokens.spacing.lg;
+  const contentWidth = Math.max(1, rect.width - pad * 2);
+  const { value, delta, sparkValues, comparisons } = perDraw(context, 'kpi', () => resolveFacts(kpi, data, contentWidth));
   const hasSparkline = sparkValues.length > 0;
   const markers = sparklineMarkers(kpi);
-  const comparisons =
-    kpi.comparisons?.map((c) => resolveComparison(c, data, kpi.format)).filter((c): c is ResolvedComparison => c != null) ??
-    [];
   const hasDelta = delta != null;
   const isRich = hasDelta || hasSparkline || comparisons.length > 0;
 
   const align = kpi.align ?? 'center';
   const labelAbove = kpi.labelPosition === 'above' || (kpi.labelPosition == null && isRich);
-  const framed = context?.framed === true;
-  const rect = cardRectFor(surface, tokens, size, kpi);
 
   // Roll the number from `valueFrom` (0 on entrance, previously-displayed value
   // on a data update) to `value`. Size the box from the FINAL text so it never
@@ -592,16 +655,21 @@ export function drawKpi(
     value != null && progress != null && progress < 1 ? lerp(from, value, progress) : value;
   // Morph the trend line toward its final shape in step with the count-up (see
   // morphSparkline): a smooth shape tween on data update, an unfold on entrance.
-  const displaySparkValues = morphSparkline(sparkValues, context?.sparklineFrom, progress);
-  const valueText = value == null ? '—' : formatValue(value, kpi.format);
+  const sparkFrom = context?.sparklineFrom;
+  const displaySparkValues = morphSparkline(
+    sparkValues,
+    sparkFrom && perDraw(context, 'kpi:from', () => thinSeries(sparkFrom, contentWidth)),
+    progress,
+  );
+  // A number written into the spec has the digits its author wants; a total has whatever adding up left.
+  const figure = (v: number): number => (kpi.format || typeof kpi.value === 'number' ? v : roundFigure(v));
+  const valueText = value == null ? '—' : formatMeasure(figure(value), kpi.format);
   const displayText =
-    displayValue == null ? '—' : formatCountUp(displayValue, value as number, kpi.format);
+    displayValue == null ? '—' : formatCountUp(displayValue, figure(value as number), kpi.format);
   const fromText =
-    context?.valueFrom != null && value != null ? formatValue(context.valueFrom, kpi.format) : valueText;
+    context?.valueFrom != null && value != null ? formatMeasure(figure(context.valueFrom), kpi.format) : valueText;
   const sizingText = fromText.length > valueText.length ? fromText : valueText;
 
-  const pad = framed ? 0 : tokens.spacing.lg;
-  const contentWidth = Math.max(1, rect.width - pad * 2);
   const valueSize = valueFontSize(rect, contentWidth, sizingText, kpi.unit, isRich, tokens);
   const unitBudget = kpi.unit ? Math.min(contentWidth * 0.4,
     measureText(kpi.unit, fontString(unitFontSize(valueSize), tokens.font.family, tokens.font.weight.medium)).width) : 0;
@@ -631,6 +699,7 @@ export function drawKpi(
   recordPrimaryValue();
 
   const sketch = resolveSketch(spec);
+  const status = statusInk(surface, tokens);
 
   if (surface.headless) {
     drawKpiCanvas(surface, kpi, tokens, {
@@ -641,6 +710,7 @@ export function drawKpi(
       unitBudget,
       delta,
       comparisons,
+      status,
       sparkValues: displaySparkValues,
       markers,
       geom,
@@ -657,6 +727,7 @@ export function drawKpi(
       unitBudget,
       delta,
       comparisons,
+      status,
       sparkValues: displaySparkValues,
       markers,
       geom,
@@ -824,11 +895,10 @@ function addKpiDelta(
 ): void {
   const { geom, delta, align } = p;
   if (delta == null || geom.deltaY < 0) return;
-  const positive = delta >= 0;
   const el = document.createElement('div');
-  el.textContent = `${positive ? '▲' : '▼'} ${formatDelta(delta, kpi.format)}`;
+  el.textContent = primaryDelta(delta, kpi);
   Object.assign(el.style, {
-    color: statusTextColor(positive, tokens),
+    color: delta >= 0 ? p.status.up : p.status.down,
     fontFamily: tokens.font.family,
     fontSize: `${geom.deltaSize}px`,
     fontWeight: String(tokens.font.weight.medium),
@@ -865,11 +935,11 @@ function addKpiComparisons(
   divider.style.background = tokens.color.border;
   addAt(divider, geom.left, geom.dividerY, geom.contentWidth);
   p.comparisons.forEach((c, i) => {
-    addAt(comparisonRow(tokens, geom, c), geom.left, geom.compStartY + i * geom.compRowH, geom.contentWidth);
+    addAt(comparisonRow(tokens, geom, c, p.status), geom.left, geom.compStartY + i * geom.compRowH, geom.contentWidth);
   });
 }
 
-function comparisonRow(tokens: ThemeTokens, geom: KpiGeometry, c: ResolvedComparison): HTMLDivElement {
+function comparisonRow(tokens: ThemeTokens, geom: KpiGeometry, c: ResolvedComparison, status: StatusInk): HTMLDivElement {
   const row = document.createElement('div');
   row.style.display = 'flex';
   row.style.alignItems = 'baseline';
@@ -877,7 +947,7 @@ function comparisonRow(tokens: ThemeTokens, geom: KpiGeometry, c: ResolvedCompar
   row.style.height = `${geom.compRowH}px`;
   row.style.overflow = 'hidden';
   row.appendChild(comparisonSpan(tokens, geom, c.label, tokens.color.text, true));
-  row.appendChild(comparisonSpan(tokens, geom, c.text, statusTextColor(c.positive, tokens), false));
+  row.appendChild(comparisonSpan(tokens, geom, c.text, c.positive ? status.up : status.down, false));
   return row;
 }
 
@@ -922,6 +992,7 @@ interface KpiPaint {
   unitBudget: number;
   delta: number | null;
   comparisons: ResolvedComparison[];
+  status: StatusInk;
   sparkValues: number[];
   markers: boolean;
   geom: KpiGeometry;
@@ -963,13 +1034,12 @@ function drawKpiCanvas(surface: Surface, kpi: KpiSpec, tokens: ThemeTokens, p: K
   paintKpiCanvasValue(ctx, kpi, tokens, p, paint);
 
   if (p.delta != null && geom.deltaY >= 0) {
-    const positive = p.delta >= 0;
     paint({
       x: alignX(),
       y: geom.deltaY,
-      text: `${positive ? '▲' : '▼'} ${formatDelta(p.delta, kpi.format)}`,
+      text: primaryDelta(p.delta, kpi),
       font: fontString(geom.deltaSize, tokens.font.family, tokens.font.weight.medium),
-      color: statusTextColor(positive, tokens),
+      color: p.delta >= 0 ? p.status.up : p.status.down,
       size: geom.deltaSize,
       align: alignCanvas,
       baseline: 'top',
@@ -1074,7 +1144,7 @@ function paintKpiCanvasComparisons(
       y: rowY,
       text: c.text,
       font: compFont,
-      color: statusTextColor(c.positive, tokens),
+      color: c.positive ? p.status.up : p.status.down,
       size: geom.compSize,
       align: 'left',
       baseline: 'middle',

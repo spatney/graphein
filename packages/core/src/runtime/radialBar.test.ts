@@ -24,15 +24,25 @@ const spec = (data: Array<Record<string, unknown>>, extra: Partial<RadialBarSpec
   ...extra,
 });
 
-const model = (s: RadialBarSpec) => buildRadialBarModel(s, radialBarPalette(s, tokens));
+const model = (s: RadialBarSpec) => buildRadialBarModel(s, tokens);
 
 describe('buildRadialBarModel', () => {
+  it('names Date categories, honoring their format, and keeps palette slots through a filter', () => {
+    const rows = [0, 2, 4].map((m) => ({ k: new Date(2024, m, 1), v: m + 1 }));
+    const dated = { type: 'radialBar', data: rows, encoding: { category: { field: 'k' }, value: { field: 'v' } } } as RadialBarSpec;
+    expect(model(dated).items.map((item) => item.label)).toEqual(['Jan 2024', 'Mar 2024', 'May 2024']);
+    const formatted = { ...dated, encoding: { ...dated.encoding, category: { field: 'k', format: '%Y-%m' } } };
+    expect(model(formatted).items[0].label).toBe('2024-01');
+    const filtered = buildRadialBarModel({ ...dated, data: rows.slice(2) }, tokens, rows);
+    expect(filtered.items[0].color).toBe(model(dated).items[2].color);
+  });
+
   it('sums finite, nonnegative values per category in first-seen order', () => {
     const m = model(spec([
       { k: 'B', v: 2 }, { k: 'A', v: 3 }, { k: 'B', v: '4' }, { k: 'A', v: -5 },
       { k: 'C', v: null }, { k: 'D', v: 0 }, { k: 'E', v: 'n/a' }, { k: 'F', v: -1 },
     ]));
-    expect(m.items.map((item) => [item.key, item.value, item.rows])).toEqual([['B', 6, 2], ['A', 3, 1], ['D', 0, 1]]);
+    expect(m.items.map((item) => [item.key, item.value, item.rows.length])).toEqual([['B', 6, 2], ['A', 3, 1], ['D', 0, 1]]);
     expect(m.max).toBe(6);
     // Only rows behind a drawn (positive) arc are represented; D's zero draws nothing.
     expect(m.represented).toBe(3);
@@ -47,7 +57,7 @@ describe('buildRadialBarModel', () => {
   it('cycles the theme palette, or an explicit palette (skipping invalid colors)', () => {
     const rows = ['A', 'B', 'C'].map((k) => ({ k, v: 1 }));
     expect(model(spec(rows)).items.map((item) => item.color)).toEqual(
-      tokens.color.palette.slice(0, 3).map((color) => buildRadialBarModel(spec([{ k: 'x', v: 1 }]), radialBarPalette({ palette: [color] }, tokens)).items[0].color),
+      tokens.color.palette.slice(0, 3).map((color) => buildRadialBarModel({ ...spec([{ k: 'x', v: 1 }]), palette: [color] }, tokens).items[0].color),
     );
     const explicit = model(spec(rows, { palette: ['#ff0000', 'not-a-color', '#0000ff'] }));
     expect(explicit.items.map((item) => item.color)).toEqual(['rgb(255, 0, 0)', 'rgb(0, 0, 255)', 'rgb(255, 0, 0)']);

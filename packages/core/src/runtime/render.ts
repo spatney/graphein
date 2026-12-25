@@ -8,11 +8,16 @@
  * facade small.
  */
 
+import type { Datum } from '../types';
 import type { ChartSpec } from '../spec/types';
 import type { SelectionValue } from '../spec/selection';
 import type { SelectionStore } from '../interaction/store';
+import type { SelectionInput } from '../interaction/select';
 import { Surface } from '../render/surface';
 import type { RenderReport } from './report';
+import type { PngOptions, SvgOptions } from './export';
+import { allCharts } from '../charts';
+import type { ChartSet } from '../charts/registry';
 import { ChartRuntime } from './chartRuntime';
 
 /** A change to a named selection: the param name and its new value (or null). */
@@ -49,6 +54,12 @@ export interface RenderOptions {
   inspect?: boolean;
 }
 
+/** Options for a live chart's `append()`. */
+export interface AppendOptions {
+  /** Drop the oldest rows beyond this many. */
+  maxRows?: number;
+}
+
 export interface ChartInstance {
   /** Re-render with a new spec (data or config changes). No-op after destroy. */
   update(spec: ChartSpec): void;
@@ -69,12 +80,40 @@ export interface ChartInstance {
    * redraw before reading; after destroy it returns the last report.
    */
   report(): RenderReport;
+  /**
+   * Add rows to the end of the chart's data, for live feeds. Calls in quick
+   * succession are drawn together, once per frame, so it is safe to append every
+   * message as it arrives. `maxRows` keeps only the latest rows. No-op after destroy.
+   */
+  append(rows: readonly Datum[], options?: AppendOptions): void;
+  /**
+   * Show part of a chart whose spec allows `zoom`: `[from, to]` in x values
+   * (numbers, dates or date strings), or `null` for all of it. No-op after destroy.
+   */
+  zoomTo(range: readonly [number | string | Date, number | string | Date] | null): void;
+  /**
+   * The chart as it is now, as a standalone SVG document. Current selections and
+   * zoom are kept; hover state and animations are not. Sized like the chart by default.
+   */
+  toSVG(options?: Omit<SvgOptions, 'store' | 'view'>): string;
+  /** The chart as it is now, as a PNG image (twice the chart's size in pixels by default). */
+  toPNG(options?: PngOptions): Promise<Blob>;
+  /** The rows the chart shows, after transforms and filters, as CSV. */
+  toCSV(): string;
   /** The selection bus this chart is bound to (advanced/linking use). */
   readonly store: SelectionStore;
   /** Read a param's current value, or a snapshot of all params when omitted. Flushes pending redraws. */
   getSelection(name?: string): SelectionValue | null | Record<string, SelectionValue | null>;
   /** Set a param's value (drives highlight/filter across linked visuals). No-op after destroy. */
   setSelection(name: string, value: SelectionValue | null): void;
+  /**
+   * Set several params as one change. Each entry is a selection, `null` to clear, or a
+   * bare array: the values to select (`{ region: ['West'] }`), `[min, max]` for a
+   * `range`/`dateRange` slicer, or `[query]` for a `search` slicer. Bare values apply to
+   * the first field the param is keyed by, or to a field named like the param. Params
+   * that aren't mentioned keep their value.
+   */
+  setSelection(values: Record<string, SelectionInput>): void;
   /** Clear one param, or every param when `name` is omitted. No-op after destroy. */
   clearSelection(name?: string): void;
   /** Subscribe to selection changes; returns an unsubscribe function. */
@@ -107,5 +146,10 @@ export function render(
   spec: ChartSpec,
   options?: RenderOptions,
 ): ChartInstance {
-  return new ChartRuntime(resolveContainer(target), spec, options).instance();
+  return mountChart(target, spec, allCharts, options);
+}
+
+/** {@link render} for a page that only loads some chart types. */
+export function mountChart(target: HTMLElement | string, spec: ChartSpec, charts: ChartSet, options?: RenderOptions): ChartInstance {
+  return new ChartRuntime(resolveContainer(target), spec, charts, options).instance();
 }

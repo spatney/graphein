@@ -1,11 +1,13 @@
 import type { Datum, Rect } from '../../types';
 import type { Annotation, ChartSpec } from '../../spec/types';
 import type { ThemeTokens } from '../../theme';
-import { accessor, extentOf, toNumber } from '../../util/data';
+import { accessor } from '../../util/data';
 import { measureText, fontString } from '../../render/text';
 import type { LabelRecord } from '../../render/labelLedger';
 import { autoInsightAnnotations } from '../../analyze/autoInsights';
-import type { CartesianModel } from '../cartesian';
+import { pointLabelTop } from '../../charts/pointMarkers';
+import { drawnExtent, within, type CartesianModel } from '../cartesian';
+import { columnsOf } from '../columns';
 import { DEFAULT_POINT_MARKER_RADIUS, MAX_READABLE_CATEGORIES } from './constants';
 import type { RenderDiagnostic } from './types';
 import { round } from './utils';
@@ -46,29 +48,22 @@ export function checkDegenerateAxis(model: CartesianModel, add: (d: RenderDiagno
 
 /** Data whose y-extent falls outside the y scale's range is clipped at the plot edge. */
 export function checkClippedMarks(model: CartesianModel, spec: ChartSpec, add: (d: RenderDiagnostic) => void): void {
-  const field = model.y.field;
-  if (!field) return;
-  const read = accessor(field);
-  const values: number[] = [];
-  for (const s of model.series) {
-    for (const row of s.rows) {
-      const v = toNumber(read(row));
-      if (Number.isFinite(v)) values.push(v);
-    }
-  }
-  if (values.length === 0) return;
-  const ex = extentOf(values);
-  if (!ex) return;
-  const [lo, hi] = ex;
+  if (!model.y.field) return;
+  // What lies past either end of the x-axis is out of view, not clipped.
+  const view = model.x.continuous?.domain as [number, number] | undefined;
+  const columns = model.series.map((series) => columnsOf(model, series)).map((column) => (view ? within(column, view) : column));
+  const reach = drawnExtent(spec, model.series, columns, model.stacked);
+  if (!reach) return;
+  const [lo, hi] = reach;
   const top = model.plot.y;
   const bottom = model.plot.y + model.plot.height;
-  const pHi = model.y.pixel(hi); // largest value → topmost pixel
-  const pLo = model.y.pixel(lo); // smallest value → bottommost pixel
+  const pHi = model.y.pixel(hi);
+  const pLo = model.y.pixel(lo);
   const EPS = 0.75;
   const clipped =
     model.orientation === 'horizontal'
-      ? pLo < model.plot.x - EPS || pHi > model.plot.x + model.plot.width + EPS
-      : pHi < top - EPS || pLo > bottom + EPS;
+      ? Math.min(pHi, pLo) < model.plot.x - EPS || Math.max(pHi, pLo) > model.plot.x + model.plot.width + EPS
+      : Math.min(pHi, pLo) < top - EPS || Math.max(pHi, pLo) > bottom + EPS;
   if (clipped) {
     add({
       code: 'marks-clipped',
@@ -124,8 +119,7 @@ export function checkAnnotationOverflow(
     if (!ann.label) continue;
     const gap = r + 4;
     const width = measureText(ann.label, font).width + 6;
-    const aboveTop = py - gap - fontSize;
-    const top = aboveTop < plot.y ? py + gap : aboveTop;
+    const top = pointLabelTop(plot, py, gap, fontSize, ann.labelPosition === 'start');
     const labelSides = overflowSides(px - width / 2, top, px + width / 2, top + fontSize, plot, EPS);
     if (labelSides.length) {
       clippedArtifacts++;
@@ -295,13 +289,15 @@ export function checkTruncatedBaseline(
   const y = isRecord(enc) ? enc.y : undefined;
   const scale = isRecord(y) ? y.scale : undefined;
   const domain = isRecord(scale) ? scale.domain : undefined;
-  if (!Array.isArray(domain) || typeof domain[0] !== 'number' || domain[0] <= 0) return;
+  if (!Array.isArray(domain) || typeof domain[0] !== 'number' || typeof domain[1] !== 'number') return;
+  const start = Math.min(domain[0], domain[1]);
+  if (start <= 0) return;
   add({
     code: 'truncated-baseline',
     severity: 'warning',
     axis: 'y',
-    message: `The bar value axis starts at ${domain[0]} rather than 0, so bar lengths no longer encode magnitude and small differences look large.`,
-    details: { start: domain[0] },
+    message: `The bar value axis starts at ${start} rather than 0, so bar lengths no longer encode magnitude and small differences look large.`,
+    details: { start },
     fix: [{ op: 'remove', path: '/encoding/y/scale/domain' }],
   });
 }
@@ -330,11 +326,13 @@ function legendPositionFix(spec: ChartSpec): Pick<RenderDiagnostic, 'fix'> | und
   return { fix: [{ op, path: '/legend/position', value: 'bottom' }] };
 }
 
-export function tooManyColorsRepair(spec: ChartSpec): Pick<RenderDiagnostic, 'fix' | 'hint'> {
-  const palette = (spec as { palette?: unknown }).palette;
-  const hint = 'Switch to the colorblind palette, facet the chart, filter series, or group the long tail.';
-  if (Array.isArray(palette) || palette === 'colorblind') return { hint };
-  return { fix: [{ op: palette === undefined ? 'add' : 'replace', path: '/palette', value: 'colorblind' }], hint };
+/**
+ * A palette swap only helps when the current one repeats: the default palette
+ * gives every series its own color, so dropping an explicit one does too.
+ */
+export function tooManyColorsRepair(spec: ChartSpec, repeats: boolean): Pick<RenderDiagnostic, 'fix' | 'hint'> {
+  const hint = 'Facet the chart, filter series, or group the long tail with a "top" transform.';
+  return repeats && spec.palette !== undefined ? { fix: [{ op: 'remove', path: '/palette' }], hint } : { hint };
 }
 
 function manualYDomainFix(spec: ChartSpec): Pick<RenderDiagnostic, 'fix'> | undefined {

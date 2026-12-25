@@ -2,22 +2,25 @@
  * Dashboard runtime — `renderDashboard(container, spec)`.
  *
  * Lays views out on responsive CSS grids, shares one {@link SelectionStore}
- * across them, and auto-wires cross-interaction (slicers filter charts; chart
- * clicks cross-highlight charts that share the field). Each view is mounted with
- * the same `render()` used for standalone charts — the dashboard is mostly a
- * spec rewriter (see {@link wireViews}) plus layout and a shared bus, so all of
- * Phase 1's filter/highlight machinery is reused unchanged.
+ * across them, and auto-wires cross-interaction (slicers, clicks and interactive
+ * legends filter the views that use the field). Each view runs in the same chart
+ * runtime as a standalone chart — the dashboard is mostly a spec rewriter (see
+ * {@link wireViews}) plus layout and a shared bus.
  *
  * The implementation is decomposed into shared layout/placement/chrome/selection
  * modules so DOM and headless dashboards plan the same page before painting
  * through their respective backends.
  */
 
+import { allCharts } from '../charts';
+import type { ChartSet } from '../charts/registry';
 import type { DashboardSpec } from '../spec/dashboard';
 import type { SelectionValue } from '../spec/selection';
 import { type SelectionStore } from '../interaction/store';
+import type { SelectionInput } from '../interaction/select';
 import { type ChartInstance, type SelectionChangeListener } from './render';
 import type { DashboardRenderReport } from './report';
+import type { PngOptions, SvgOptions } from './export';
 import { createDashboardInstance, resolveDashboardContainer } from './dashboardDom';
 export {
   defaultSpan,
@@ -61,8 +64,21 @@ export interface DashboardInstance {
   readonly views: ChartInstance[];
   /** Aggregate current child diagnostics/evidence, with original view IDs and scoped patches. */
   report(): DashboardRenderReport;
+  /**
+   * The page as it is now, selections included, as a standalone SVG document. As wide
+   * as the live page and as tall as its views need, unless given a size.
+   */
+  toSVG(options?: Omit<SvgOptions, 'store' | 'view'>): string;
+  /** The page as it is now, as a PNG image (two pixels per CSS pixel by default). */
+  toPNG(options?: PngOptions): Promise<Blob>;
   getSelection(name?: string): SelectionValue | null | Record<string, SelectionValue | null>;
   setSelection(name: string, value: SelectionValue | null): void;
+  /**
+   * Set several params as one change. Entries are selections, `null` to clear, or bare
+   * values shaped by the view publishing the param: `{ region: ['West'], sales: [10, 50] }`.
+   * See {@link ChartInstance.setSelection}.
+   */
+  setSelection(values: Record<string, SelectionInput>): void;
   clearSelection(name?: string): void;
   on(event: 'selectionchange', listener: SelectionChangeListener): () => void;
   off(event: 'selectionchange', listener: SelectionChangeListener): void;
@@ -74,5 +90,10 @@ export function renderDashboard(
   spec: DashboardSpec,
   options?: RenderDashboardOptions,
 ): DashboardInstance {
-  return createDashboardInstance(resolveDashboardContainer(target), spec, options);
+  return mountDashboard(target, spec, allCharts, options);
+}
+
+/** {@link renderDashboard} for a page that only loads some chart types. */
+export function mountDashboard(target: HTMLElement | string, spec: DashboardSpec, charts: ChartSet, options?: RenderDashboardOptions): DashboardInstance {
+  return createDashboardInstance(resolveDashboardContainer(target), spec, charts, options);
 }

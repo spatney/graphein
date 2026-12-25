@@ -54,6 +54,14 @@ describe('matchesValue', () => {
     expect(matchesValue(rows[2], value)).toBe(false); // 50
   });
 
+  it('leaves the upper bound out of a maxExclusive range', () => {
+    const bin: SelectionValue = { kind: 'range', field: 'sales', min: 75, max: 100, maxExclusive: true };
+    expect(rows.filter((row) => matchesValue(row, bin)).map((row) => row.sales)).toEqual([75]);
+    const day: SelectionValue = { kind: 'range', field: 'at', min: '2024-01-01T00:00', max: '2024-01-02T00:00', maxExclusive: true };
+    expect(matchesValue({ at: '2024-01-01T23:59' }, day)).toBe(true);
+    expect(matchesValue({ at: '2024-01-02T00:00' }, day)).toBe(false);
+  });
+
   it('matches temporal ranges from ISO strings', () => {
     const value: SelectionValue = {
       kind: 'range',
@@ -89,6 +97,12 @@ describe('filterRows', () => {
 
   it('returns all rows when no active constraints', () => {
     expect(filterRows(rows, [null, { kind: 'set', field: 'region', values: [] }])).toEqual(rows);
+  });
+
+  it('matches text whatever its case and accents', () => {
+    const names = [{ name: 'Zoë' }, { name: 'ZOE' }, { name: 'Ada' }];
+    expect(filterRows(names, [{ kind: 'text', field: 'name', query: 'zoe' }])).toEqual(names.slice(0, 2));
+    expect(filterRows(names, [{ kind: 'text', field: 'name', query: 'zoë' }])).toEqual(names.slice(0, 2));
   });
 
   it('ignores a clause whose field is absent from the data (not-applicable)', () => {

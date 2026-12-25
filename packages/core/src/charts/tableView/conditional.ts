@@ -19,6 +19,7 @@ import {
   type Interpolator,
 } from '../../color';
 import { lerp, unlerp } from '../../util/math';
+import { adaptRampForDark } from '../colorRamp';
 import { evalRules, iconForValue, toneColor } from '../condFormat';
 
 /** How a single cell is painted beyond its plain formatted value. */
@@ -225,23 +226,6 @@ function divergingRamp(scheme: string | undefined): Interpolator {
   if (divergingSchemes.includes(name) || !sequentialSchemes.includes(name)) return namedDiverging(name);
   const high = toHex(sequential(name)(0.85));
   return rampFromStops([DIVERGING_NEGATIVE, DIVERGING_NEUTRAL, high]);
-}
-
-/**
- * On dark surfaces a ramp whose neutral end is near-white glares, and its most
- * intense end is darkest. Mirror lightness (keeping hue/chroma) so "more" reads
- * brighter and the neutral end sinks toward the background.
- */
-export function adaptRampForDark(interpolator: Interpolator, neutralAt: number): Interpolator {
-  const neutral = rgbToOklab(interpolator(neutralAt));
-  if (neutral.L < 0.72) return interpolator;
-  return (t: number): RGBA => {
-    const color = interpolator(t);
-    const lab = rgbToOklab(color);
-    const L = Math.max(0.24, Math.min(0.9, 1.17 - 0.93 * lab.L));
-    const chroma = Math.min(1, 0.35 + L);
-    return oklabToRgb({ L, a: lab.a * chroma, b: lab.b * chroma }, color.a);
-  };
 }
 
 /** Nudge a text color's lightness until it reaches `min` contrast on `bg`. */

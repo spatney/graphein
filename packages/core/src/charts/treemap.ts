@@ -1,9 +1,9 @@
-import { ordinalColorScale, sequentialColorScale, sequential, rgbaToCss, parseColor, contrastRatio } from '../color';
-import { formatValue } from '../format';
+import { rgbaToCss, parseColor, contrastRatio } from '../color';
+import { figurePrinter, formatMeasure, formatNumber, formatValue, word } from '../format';
 import { fontString, measureText, ellipsize } from '../render/text';
 import type { MarkBoundary } from '../render/evidence';
 import { roundedRect } from '../shape';
-import { accessor, toNumber, toKey } from '../util/data';
+import { accessor, extentOf, toNumber, toKey } from '../util/data';
 import { RoughPen } from '../rough';
 import { resolveSketch } from '../spec/sketch';
 import { addOverlayText, drawTitleBlock } from './chrome';
@@ -15,8 +15,12 @@ import type { HoverPaintState, InteractionModel } from '../interaction/types';
 import { FOCUS_VEIL, hoverFocusEnabled, paintCutoutVeil } from '../interaction/veil';
 import type { RenderContext } from './index';
 import type { Datum, Rect, RGBA, Size } from '../types';
+import { categoryColorOf } from '../runtime/categories';
+import { colorRamp, themedScheme } from './colorRamp';
+import { rowsAlpha } from './emphasis';
+import { perDraw } from './memo';
 import { addCenteredEmptyMessage } from './emptyOverlay';
-import { lerp, lerpRect, lerpValue, mixFill, morphInput, morphKeyed, rampAt, stashMorphFrame, switchAt, type MorphPlan, type RampStop } from './morphFrame';
+import { lerp, lerpRect, lerpValue, mixFill, morphInput, morphKeyed, stashMorphFrame, switchAt, type MorphPlan, type RampStop } from './morphFrame';
 
 export interface TreemapLayoutInput {
   value: number;
@@ -42,7 +46,8 @@ interface Leaf extends TreemapLayoutInput {
   fillCss: string;
   /** Where a quantitative color sits on the scheme's ramp, so a morph can travel along it. */
   ramp?: RampStop;
-  sourceRows: number;
+  /** Source rows summed into the tile. */
+  rows: Datum[];
 }
 
 interface GroupItem extends TreemapLayoutInput {
@@ -91,17 +96,22 @@ function cleanRect(rect: Rect): Rect {
   };
 }
 
-function worst(row: readonly number[], side: number): number {
-  if (row.length === 0 || side <= 0) return Infinity;
-  let sum = 0;
-  let min = Infinity;
-  let max = 0;
-  for (const area of row) {
-    sum += area;
-    min = Math.min(min, area);
-    max = Math.max(max, area);
-  }
-  if (sum <= 0 || min <= 0) return Infinity;
+/** Running totals of a row's tile areas, so testing one more tile doesn't rescan the row. */
+interface RowAreas {
+  sum: number;
+  min: number;
+  max: number;
+}
+
+const EMPTY_ROW: RowAreas = { sum: 0, min: Infinity, max: 0 };
+
+function withArea({ sum, min, max }: RowAreas, area: number): RowAreas {
+  return { sum: sum + area, min: Math.min(min, area), max: Math.max(max, area) };
+}
+
+/** The most elongated aspect ratio in a row laid along `side`. */
+function worst({ sum, min, max }: RowAreas, side: number): number {
+  if (side <= 0 || sum <= 0 || min <= 0) return Infinity;
   const side2 = side * side;
   return Math.max((side2 * max) / (sum * sum), (sum * sum) / (side2 * min));
 }
@@ -148,25 +158,20 @@ export function layoutTreemap<T extends TreemapLayoutInput>(items: readonly T[],
   const out: TreemapLayoutNode<T>[] = [];
   let rest = box;
   let row: { item: T; area: number }[] = [];
-  let rowAreas: number[] = [];
+  let areas = EMPTY_ROW;
 
   const flush = () => {
     if (row.length === 0) return;
     rest = layoutRow(row, rest, out);
     row = [];
-    rowAreas = [];
+    areas = EMPTY_ROW;
   };
 
   for (const next of pending) {
     const side = Math.min(rest.width, rest.height);
-    if (row.length === 0 || worst([...rowAreas, next.area], side) <= worst(rowAreas, side)) {
-      row.push(next);
-      rowAreas.push(next.area);
-    } else {
-      flush();
-      row.push(next);
-      rowAreas.push(next.area);
-    }
+    if (row.length > 0 && worst(withArea(areas, next.area), side) > worst(areas, side)) flush();
+    row.push(next);
+    areas = withArea(areas, next.area);
   }
   flush();
   return out;
@@ -181,9 +186,8 @@ function insetRect(rect: Rect, pad: number): Rect {
   };
 }
 
-function labelFor(value: unknown): string {
-  const key = toKey(value);
-  return key === '' ? '(blank)' : key;
+function labelFor(value: unknown, format?: string): string {
+  return formatValue(value, format) || word('(blank)');
 }
 
 /**
@@ -213,7 +217,7 @@ function buildLeaves(treemap: TreemapSpec): Leaf[] {
     const groupKey = readGroup ? toKey(rawGroup) : undefined;
     const key = groupKey === undefined ? categoryKey : `${groupKey}\u0000${categoryKey}`;
     const value = toNumber(readValue(row));
-    if (!Number.isFinite(value) || value <= 0) continue;
+    if (!Number.isFinite(value)) continue;
 
     let leaf = totals.get(key);
     if (!leaf) {
@@ -222,59 +226,52 @@ function buildLeaves(treemap: TreemapSpec): Leaf[] {
       leaf = {
         key,
         category: rawCategory,
-        categoryLabel: labelFor(rawCategory),
+        categoryLabel: labelFor(rawCategory, treemap.encoding.category.format),
         value: 0,
         group: rawGroup,
         groupKey,
-        groupLabel: groupKey === undefined ? undefined : labelFor(rawGroup),
+        groupLabel: groupKey === undefined ? undefined : labelFor(rawGroup, treemap.encoding.group?.format),
         colorValue,
         colorNumber: Number.isFinite(colorNumber) ? colorNumber : undefined,
         fill: { r: 0, g: 0, b: 0, a: 1 },
         fillCss: '#000',
-        sourceRows: 0,
+        rows: [],
       };
       totals.set(key, leaf);
       order.push(key);
     }
     leaf.value += value;
-    leaf.sourceRows++;
+    leaf.rows.push(row);
   }
 
-  return order.map((key) => totals.get(key)!);
+  // A refund can outweigh its sale: only the total decides whether a tile has area.
+  return order.map((key) => totals.get(key)!).filter((leaf) => leaf.value > 0);
 }
 
-function colorLeaves(leaves: Leaf[], treemap: TreemapSpec, tokens: ThemeTokens): void {
-  const fallback = parseColor(tokens.color.surface) ?? parseColor(tokens.color.palette[0] ?? '#14b8a6') ?? { r: 20, g: 184, b: 166, a: 1 };
-  const color = treemap.encoding.color;
-  const ordinal = ordinalColorScale({ palette: tokens.color.palette });
-  const numericValues = color ? leaves.map((leaf) => leaf.colorNumber).filter((n): n is number => n !== undefined) : [];
-  const numericColor = Boolean(color && (color.type === 'quantitative' || (numericValues.length > 0 && numericValues.length === leaves.length)));
-  const domain: [number, number] = numericValues.length
-    ? [Math.min(...numericValues), Math.max(...numericValues)]
-    : [0, 1];
-  const continuous = sequentialColorScale({ domain, interpolator: sequential(treemap.scheme ?? 'teal') });
-
-  for (const leaf of leaves) {
-    let fill: RGBA = fallback;
-    if (color) {
-      if (numericColor) {
-        if (leaf.colorNumber === undefined) {
-          fill = parseColor(tokens.color.border) ?? fallback;
-          leaf.colorNoData = true;
-        } else {
-          fill = continuous.map(leaf.colorNumber);
-          leaf.ramp = { scheme: treemap.scheme ?? 'teal', at: rampAt(domain, leaf.colorNumber) };
-        }
-      }
-      else fill = ordinal.map(toKey(leaf.colorValue));
-    } else if (treemap.encoding.group && leaf.groupKey !== undefined) {
-      fill = ordinal.map(leaf.groupKey);
-    } else {
-      fill = ordinal.map(leaf.categoryLabel);
+function colorLeaves(leaves: Leaf[], treemap: TreemapSpec, tokens: ThemeTokens, context: RenderContext | undefined): Leaf[] {
+  const { color, group, category } = treemap.encoding;
+  const fallback = parseColor(tokens.color.surface) ?? { r: 20, g: 184, b: 166, a: 1 };
+  const numbers = leaves.map((leaf) => leaf.colorNumber ?? NaN);
+  const quantitative = color?.type
+    ? color.type === 'quantitative'
+    : color !== undefined && leaves.length > 0 && numbers.every((n) => !Number.isNaN(n));
+  if (color && quantitative) {
+    const ramp = colorRamp(themedScheme(treemap.scheme, tokens), extentOf(numbers) ?? [0, 1], color.scale);
+    for (const leaf of leaves) {
+      leaf.colorNoData = leaf.colorNumber === undefined;
+      if (leaf.colorNumber !== undefined) leaf.ramp = { scheme: ramp.scheme, at: ramp.at(leaf.colorNumber) };
+      leaf.fill = leaf.colorNumber === undefined ? parseColor(tokens.color.border) ?? fallback : ramp.fill(leaf.colorNumber);
+      leaf.fillCss = rgbaToCss(leaf.fill);
     }
-    leaf.fill = fill;
-    leaf.fillCss = rgbaToCss(fill);
+    return leaves;
   }
+  const field = (color ?? group ?? category).field;
+  const colorOf = categoryColorOf(treemap.palette, tokens, field, treemap.data ?? [], context?.sourceData);
+  for (const leaf of leaves) {
+    leaf.fillCss = colorOf(color ? toKey(leaf.colorValue) : group ? leaf.groupKey ?? '' : toKey(leaf.category));
+    leaf.fill = parseColor(leaf.fillCss) ?? fallback;
+  }
+  return leaves;
 }
 
 function buildGroups(leaves: readonly Leaf[]): GroupItem[] {
@@ -284,7 +281,7 @@ function buildGroups(leaves: readonly Leaf[]): GroupItem[] {
     const key = leaf.groupKey ?? '';
     let group = groups.get(key);
     if (!group) {
-      group = { key, label: leaf.groupLabel ?? '(blank)', value: 0, leaves: [] };
+      group = { key, label: leaf.groupLabel ?? word('(blank)'), value: 0, leaves: [] };
       groups.set(key, group);
       order.push(key);
     }
@@ -292,13 +289,6 @@ function buildGroups(leaves: readonly Leaf[]): GroupItem[] {
     group.leaves.push(leaf);
   }
   return order.map((key) => groups.get(key)!);
-}
-
-function tileProbe(treemap: TreemapSpec, tile: Leaf): Datum {
-  const probe: Datum = { [treemap.encoding.category.field]: tile.category };
-  const groupField = treemap.encoding.group?.field;
-  if (groupField) probe[groupField] = tile.group;
-  return probe;
 }
 
 /** A pale tile's identifying hairline: its own hue, deepened just enough to read. */
@@ -354,7 +344,8 @@ function addTileLabels(
   tokens: ThemeTokens,
   tile: Tile,
   backdrop: RGBA | null,
-  valueFormat?: string,
+  showValue: boolean,
+  print: (value: number) => string,
 ): void {
   const rect = tile.paint;
   const compact = rect.width < MIN_LABEL_WIDTH || rect.height < MIN_LABEL_HEIGHT;
@@ -396,7 +387,8 @@ function addTileLabels(
     background,
   });
 
-  const valueText = formatValue(tile.value, valueFormat);
+  if (!showValue) return;
+  const valueText = print(tile.value);
   // Show the value only when the whole number fits (a truncated number would
   // mislead) and the tile is tall enough for a second line.
   if (
@@ -501,7 +493,7 @@ function drawNoPositiveTreemap(
   tokens: ThemeTokens,
   content: Rect,
 ): void {
-  addCenteredEmptyMessage(surface, tokens, content, 'No positive values');
+  addCenteredEmptyMessage(surface, tokens, content, word('No positive values'));
 }
 
 function layoutTreemapTiles(
@@ -512,13 +504,12 @@ function layoutTreemapTiles(
   sketched: boolean,
   context?: RenderContext,
 ): { tiles: Tile[]; groupRects: GroupRect[] } {
-  const emphasis = context?.emphasis ?? null;
   const tiles: Tile[] = [];
   const groupRects: GroupRect[] = [];
   // Modern tiles are separated by gutters and softly rounded; the hand-drawn
   // sketch style keeps its abutting tiles and wobbly outlines.
   const addTile = (leaf: Leaf, cell: Rect) => {
-    const alpha = emphasis ? (emphasis.match(tileProbe(treemap, leaf)) ? 1 : emphasis.dim) : 1;
+    const alpha = rowsAlpha(context?.emphasis, leaf.rows);
     const paint = sketched ? cell : tilePaintRect(cell, TILE_GUTTER);
     tiles.push({ ...leaf, rect: cell, paint, radius: sketched ? 0 : tileRadius(paint), alpha });
   };
@@ -560,7 +551,7 @@ function paintTreemapTiles(
     drawTileShape(ctx, pen, tile, stroke, boundary);
     if (paint.width > 0 && paint.height > 0) {
       surface.evidence?.mark('tile', paint.x, paint.y, paint.width, paint.height, tile.fillCss, alpha, undefined, 1, undefined, alpha < 1, boundary);
-      represented += tile.sourceRows;
+      represented += tile.rows.length;
     }
     if (alpha !== 1) ctx.globalAlpha = 1;
   }
@@ -571,7 +562,6 @@ function paintTreemapTiles(
 function drawGroupFrames(
   surface: Surface,
   tokens: ThemeTokens,
-  treemap: TreemapSpec,
   groups: readonly GroupRect[],
   pen: RoughPen | null,
   sketch: ReturnType<typeof resolveSketch>,
@@ -594,7 +584,7 @@ function drawGroupFrames(
         weight: tokens.font.weight.bold,
         opacity: 0.78,
       });
-    } else if (treemap.labels !== false) {
+    } else {
       surface.labels?.omit({ role: 'data-label', reason: 'space', required: true, example: group.label, path: '/encoding/group' });
     }
   }
@@ -650,17 +640,17 @@ function buildTreemapInteraction(
         anchorX: px,
         anchorY: py,
         content: {
-          title: groupField ? `${tile.groupLabel ?? '(blank)'} ▸ ${tile.categoryLabel}` : tile.categoryLabel,
+          title: groupField ? `${tile.groupLabel ?? word('(blank)')} ▸ ${tile.categoryLabel}` : tile.categoryLabel,
           rows: [
-            { swatch: tile.fillCss, label: valueLabel, value: formatValue(tile.value, treemap.encoding.value.format) },
+            { swatch: tile.fillCss, label: valueLabel, value: formatMeasure(tile.value, treemap.encoding.value.format) },
             ...(colorLabel
               ? [{
                   label: colorLabel,
-                  value: tile.colorNoData ? 'no data' : formatValue(tile.colorValue, treemap.encoding.color?.format),
+                  value: tile.colorNoData ? word('No data') : formatMeasure(tile.colorValue, treemap.encoding.color?.format),
                   muted: true,
                 }]
               : []),
-            { label: 'share', value: `${((tile.value / total) * 100).toFixed(1)}%`, muted: true },
+            { label: word('Share'), value: formatNumber(tile.value / total, '.1%'), muted: true },
           ],
         },
         paint: (ictx: CanvasRenderingContext2D, state: HoverPaintState) => paintTileHover(ictx, tile, state.focus),
@@ -687,9 +677,8 @@ export function drawTreemap(
   surface.evidence?.begin('aggregate');
   surface.evidence?.data(0, 'aggregate');
   const treemap = spec as TreemapSpec;
-  const content = drawTitleBlock(surface, tokens, size, treemap.title);
-  const leaves = buildLeaves(treemap);
-  colorLeaves(leaves, treemap, tokens);
+  const content = drawTitleBlock(surface, tokens, size, treemap.title, treemap.padding);
+  const leaves = perDraw(context, 'treemap', () => colorLeaves(buildLeaves(treemap), treemap, tokens, context));
   const total = leaves.reduce((sum, leaf) => sum + leaf.value, 0);
 
   if (leaves.length === 0 || total <= 0 || content.width <= 0 || content.height <= 0) {
@@ -726,13 +715,12 @@ export function drawTreemap(
 
   if (treemap.encoding.group) {
     const groups = movedGroups ? movedGroups.items.filter((item) => item.alpha >= 0.5).map((item) => item.group) : groupRects;
-    drawGroupFrames(surface, tokens, treemap, groups, pen, sketch);
+    drawGroupFrames(surface, tokens, groups, pen, sketch);
   }
 
-  if (treemap.labels !== false) {
-    const labelled = moved ? moved.items.filter((item) => item.alpha >= 0.5).map(fadedTile) : tiles;
-    for (const tile of labelled) addTileLabels(surface, tokens, tile, backdrop, treemap.encoding.value.format);
-  }
+  const labelled = moved ? moved.items.filter((item) => item.alpha >= 0.5).map(fadedTile) : tiles;
+  const print = figurePrinter(labelled.map(({ value }) => value), treemap.encoding.value.format);
+  for (const tile of labelled) addTileLabels(surface, tokens, tile, backdrop, treemap.labels !== false, print);
 
   return buildTreemapInteraction(treemap, tokens, content, tiles, total);
 }

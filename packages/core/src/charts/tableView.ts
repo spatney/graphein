@@ -1,4 +1,4 @@
-export { mountTable, RENDER_ALL_CELLS } from './tableView/dom';
+export { showTable, RENDER_ALL_CELLS } from './tableView/dom';
 export type { DomTableOptions, DomTableView } from './tableView/dom';
 export { paintTableCanvas } from './tableView/canvas';
 export type { CanvasTableOptions } from './tableView/canvas';

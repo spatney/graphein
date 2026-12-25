@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { beforeAll, describe, expect, it } from 'vitest';
+import { beforeAll, describe, expect, it, vi } from 'vitest';
 import { createSelectionStore } from '../../interaction/store';
 import { validateSpec } from '../../spec/validate';
 import { resolveTheme } from '../../theme';
@@ -62,7 +62,7 @@ describe('drawList', () => {
   it('collects initial option evidence before selection and refreshes it after search', () => {
     const s = surface();
     drawList(s, { type: 'list', field: 'region', data: rows, searchThreshold: 2 }, tokens, size);
-    expect(s.collectEvidence).toBeTypeOf('function');
+    s.collectEvidence?.();
     expect(s.evidence.snapshot().marks.drawn).toBe(5);
     const search = s.overlay.querySelector<HTMLInputElement>('input[type="search"]')!;
     search.value = 'o';
@@ -161,6 +161,28 @@ describe('drawList', () => {
     expect(s.overlay.textContent).toContain('No matches');
   });
 
+  it('keeps the scroll position and the focused row when it scrolls or is updated', () => {
+    const data = Array.from({ length: 1000 }, (_, i) => ({ region: `Region ${i}` }));
+    const s = surface();
+    document.body.appendChild(s.overlay);
+    const draw = (rowsNow: typeof data) =>
+      drawList(s, { type: 'list', field: 'region', data: rowsNow }, tokens, size, { store: createSelectionStore(), sourceData: rowsNow });
+    draw(data);
+    const scroller = s.overlay.querySelector<HTMLElement>('[role="list"]')!;
+    // A browser resets the position of an element that is emptied and then measured.
+    const replaceChildren = vi.spyOn(scroller, 'replaceChildren');
+    scroller.scrollTop = 6000;
+    scroller.dispatchEvent(new Event('scroll'));
+    const row = [...scroller.querySelectorAll('label')].find((label) => label.textContent === 'Region 200')!;
+    row.querySelector('input')!.focus();
+    draw([...data, { region: 'New' }]);
+    expect(document.activeElement).toBe(row.querySelector('input'));
+    expect(row.closest('[role="listitem"]')!.getAttribute('aria-setsize')).toBe('1001');
+    expect(scroller.scrollTop).toBe(6000);
+    expect(replaceChildren).not.toHaveBeenCalled();
+    s.overlay.remove();
+  });
+
   it('respects selectAll:false and initializes from the store', () => {
     const spec = { type: 'list', field: 'region', data: rows, selectAll: false } as const;
     expectValid(spec);
@@ -201,7 +223,7 @@ describe('drawList', () => {
       sourceData: data,
     });
     expect(s.overlay.querySelectorAll('input[type="checkbox"]').length).toBeLessThan(100);
-    const first = s.overlay.querySelector('label')!;
+    const first = s.overlay.querySelector('[role="listitem"]')!;
     expect(first.getAttribute('aria-setsize')).toBe('351');
 
     const search = s.overlay.querySelector('input[type="search"]') as HTMLInputElement;

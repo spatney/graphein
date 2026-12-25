@@ -96,6 +96,34 @@ describe('drawRange', () => {
     expect(c.store.get('sales')).toBeNull();
   });
 
+  it('separates thumbs stacked at the maximum by the direction they are dragged', () => {
+    const s = surface();
+    const c = context(rows, { sales: { kind: 'range', field: 'sales', min: 30, max: 30 } });
+    drawRange(s, { type: 'range', field: 'sales', data: rows, step: 10 }, tokens, size, c);
+    const [, high] = s.overlay.querySelectorAll<HTMLElement>('[role="slider"]');
+    const track = s.overlay.querySelector('[role="slider"]')!.parentElement!.firstElementChild as HTMLElement;
+    track.getBoundingClientRect = () => ({ left: 0, width: 300 }) as DOMRect;
+    // Only the maximum's thumb can be grabbed: it lies on top of the other one.
+    high.dispatchEvent(new MouseEvent('pointerdown', { bubbles: true, clientX: 300 }));
+    window.dispatchEvent(new MouseEvent('pointermove', { clientX: 100 }));
+    window.dispatchEvent(new MouseEvent('pointerup', { clientX: 100 }));
+    expect(c.store.get('sales')).toEqual({ kind: 'range', field: 'sales', min: 10, max: 30 });
+  });
+
+  it('publishes only the moved end of a cascading track, which spans the rows left', () => {
+    const s = surface();
+    const c = context();
+    const draw = (left: typeof rows) => drawRange(s, { type: 'range', field: 'sales', data: left, cascade: true, step: 5 }, tokens, size, c);
+    draw(rows.slice(1, 3));
+    const [low, high] = s.overlay.querySelectorAll<HTMLElement>('[role="slider"]');
+    expect([low.getAttribute('aria-valuemin'), low.getAttribute('aria-valuemax')]).toEqual(['10', '20']);
+    low.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowRight', bubbles: true }));
+    expect(c.store.get('sales')).toEqual({ kind: 'range', field: 'sales', min: 15 });
+    // The upper end was never picked, so it follows the track when that grows back.
+    draw(rows);
+    expect([low.getAttribute('aria-valuenow'), high.getAttribute('aria-valuenow')]).toEqual(['15', '30']);
+  });
+
   it('shows an empty numeric-range notice for degenerate data', () => {
     const spec = { type: 'range', field: 'sales', data: [{ sales: 5 }] } as const;
     expectValid(spec);

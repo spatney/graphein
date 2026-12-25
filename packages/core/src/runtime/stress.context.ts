@@ -1,4 +1,4 @@
-import { measureText } from '../render/text';
+import { estimateWidth } from '../render/text';
 import { createCanvasStub } from '../test/canvasStub';
 
 const GEOMETRY_OPS = new Set([
@@ -30,7 +30,7 @@ export function stressContext(width: number, height: number) {
   const stub = createCanvasStub({
     width,
     height,
-    measure: (text, font) => measureText(String(text), font).width,
+    measure: estimateWidth,
     onCall(name, args) {
       if (PAINT_OPS.has(name)) paints += 1;
       if (GEOMETRY_OPS.has(name) && args.some((arg) => typeof arg === 'number' && !Number.isFinite(arg))) {

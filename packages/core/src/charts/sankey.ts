@@ -1,5 +1,5 @@
 import { interpolateOklab, ordinalColorScale, parseColor, rgbaToCss } from '../color';
-import { formatValue } from '../format';
+import { figurePrinter, formatMeasure, formatNumber, word } from '../format';
 import type { Surface } from '../render/surface';
 import { fontString, measureText } from '../render/text';
 import { roundedRect } from '../shape';
@@ -9,6 +9,7 @@ import type { ChartSpec, SankeySpec } from '../spec/types';
 import type { ThemeTokens } from '../theme';
 import type { Datum, Rect, Size } from '../types';
 import { accessor, toKey, toNumber } from '../util/data';
+import { categoryRecords, paletteFor } from '../runtime/categories';
 import type { HoverPaintState, InteractionModel, TooltipRow } from '../interaction/types';
 import { FOCUS_VEIL, hoverFocusEnabled, paintFocusVeil } from '../interaction/veil';
 import { boxesOverlap, fitLabel } from '../render/labelLedger';
@@ -21,9 +22,10 @@ import { spreadCenters } from './labelLayout';
 import { lerp, lerpValue, mixColor, morphInput, morphKeyed, stashMorphFrame, type KeyedMorph, type MorphPlan } from './morphFrame';
 
 export interface SNode {
+  /** Canonical identity (see toKey). */
   name: string;
-  sourceValue?: unknown;
-  targetValue?: unknown;
+  /** What the node is called on screen: a formatted date, else its name. */
+  label: string;
   index: number;
   layer: number;
   value: number;
@@ -45,6 +47,10 @@ export interface SLink {
   ty: number;
   sourceValue: unknown;
   targetValue: unknown;
+  /** The data row behind the link, so a highlight on any column can match it. */
+  row: Datum;
+  /** Position among the drawn links; parallel links share their endpoints. */
+  index: number;
 }
 
 export interface Graph {
@@ -92,6 +98,7 @@ interface SankeyMorphLink extends LinkShape {
 /** A node as drawn, keyed by name so an update carries it to its new place and size. */
 interface SankeyMorphNode {
   key: string;
+  label: string;
   /** Column, so a leaving node can still place its label. */
   layer: number;
   x0: number;
@@ -120,6 +127,7 @@ function heldNode(node: SankeyMorphNode, k: number, alpha: number): SankeyMorphN
 const NODE_MORPH: MorphPlan<SankeyMorphNode> = {
   lerp: (a, b, t) => ({
     key: b.key,
+    label: b.label,
     layer: b.layer,
     x0: lerp(a.x0, b.x0, t),
     y0: lerp(a.y0, b.y0, t),
@@ -205,19 +213,39 @@ function clamp(value: number, min: number, max: number): number {
   return Math.min(max, Math.max(min, value));
 }
 
-function buildGraph(spec: SankeySpec, palette: string[]): Graph {
+/** Read a row as a link, or null when it has no two distinct ends or no positive flow. */
+function linkReader(spec: SankeySpec): (row: Datum) => { source: string; target: string; value: number; ends: [unknown, unknown] } | null {
   const readS = accessor(spec.encoding.source.field);
   const readT = accessor(spec.encoding.target.field);
   const readV = accessor(spec.encoding.value.field);
+  return (row) => {
+    const ends: [unknown, unknown] = [readS(row), readT(row)];
+    const source = toKey(ends[0]);
+    const target = toKey(ends[1]);
+    const value = toNumber(readV(row));
+    return source === '' || target === '' || source === target || !(value > 0) ? null : { source, target, value, ends };
+  };
+}
+
+/** `colorRows` — the unfiltered rows — keep node colors stable while a cross-filter subsets the links. */
+function buildGraph(spec: SankeySpec, tokens: ThemeTokens, colorRows: readonly Datum[] = spec.data ?? []): Graph {
+  const read = linkReader(spec);
+  const named = new Set<string>();
+  for (const row of colorRows) {
+    const link = read(row);
+    if (link) named.add(link.source).add(link.target);
+  }
+  const scale = ordinalColorScale({ domain: [...named], palette: paletteFor(spec.palette, tokens, [...named]) });
   const nodeByName = new Map<string, SNode>();
   const order: SNode[] = [];
-  const scale = ordinalColorScale({ palette });
+  const rawNames: unknown[] = [];
 
-  const ensure = (name: string): SNode => {
+  const ensure = (name: string, raw: unknown): SNode => {
     let n = nodeByName.get(name);
     if (!n) {
       n = {
         name,
+        label: name,
         index: order.length,
         layer: 0,
         value: 0,
@@ -231,36 +259,31 @@ function buildGraph(spec: SankeySpec, palette: string[]): Graph {
       };
       nodeByName.set(name, n);
       order.push(n);
+      rawNames.push(raw);
     }
     return n;
   };
 
-  const links: SLink[] = [];
+  const all: SLink[] = [];
   for (const row of spec.data ?? []) {
-    const rawSource = readS(row);
-    const rawTarget = readT(row);
-    const sName = toKey(rawSource);
-    const tName = toKey(rawTarget);
-    const value = toNumber(readV(row));
-    if (sName === '' || tName === '' || sName === tName || !Number.isFinite(value) || value <= 0) {
-      continue;
-    }
-    const source = ensure(sName);
-    const target = ensure(tName);
-    source.sourceValue ??= rawSource;
-    target.targetValue ??= rawTarget;
-    const link: SLink = { source, target, value, width: 0, sy: 0, ty: 0, sourceValue: rawSource, targetValue: rawTarget };
+    const entry = read(row);
+    if (!entry) continue;
+    const [sourceValue, targetValue] = entry.ends;
+    const source = ensure(entry.source, sourceValue);
+    const target = ensure(entry.target, targetValue);
+    const link: SLink = { source, target, value: entry.value, width: 0, sy: 0, ty: 0, sourceValue, targetValue, row, index: all.length };
     source.sourceLinks.push(link);
     target.targetLinks.push(link);
-    links.push(link);
+    all.push(link);
   }
+  // Both columns name nodes, so their labels are resolved as one category list.
+  const format = spec.encoding.source.format ?? spec.encoding.target.format;
+  categoryRecords([], '', rawNames, format).forEach((record, i) => {
+    order[i].label = record.label;
+  });
 
   const feedback = removeFeedbackLinks(order);
-  if (feedback.size > 0) {
-    for (let i = links.length - 1; i >= 0; i -= 1) {
-      if (feedback.has(links[i])) links.splice(i, 1);
-    }
-  }
+  const links = feedback.size > 0 ? all.filter((link) => !feedback.has(link)) : all;
   computeNodeValues(order);
   assignLayers(order);
   const maxLayer = order.reduce((m, n) => Math.max(m, n.layer), 0);
@@ -277,8 +300,8 @@ function assignLayers(nodes: SNode[]): void {
   for (const n of nodes) indeg.set(n, n.targetLinks.length);
   const queue = nodes.filter((n) => (indeg.get(n) ?? 0) === 0);
   const seen = new Set<SNode>();
-  while (queue.length) {
-    const n = queue.shift()!;
+  for (let head = 0; head < queue.length; head += 1) {
+    const n = queue[head];
     seen.add(n);
     for (const l of n.sourceLinks) {
       const t = l.target;
@@ -302,27 +325,34 @@ function assignLayers(nodes: SNode[]): void {
   }
 }
 
+/**
+ * Drop the links that close a cycle (depth first, so the first path into a node
+ * wins). An explicit stack: a chain can be longer than the call stack is deep.
+ */
 function removeFeedbackLinks(nodes: SNode[]): Set<SLink> {
-  const visiting = new Set<SNode>();
+  const open = new Set<SNode>();
   const visited = new Set<SNode>();
   const feedback = new Set<SLink>();
-
-  const visit = (n: SNode) => {
-    visiting.add(n);
-    for (const link of n.sourceLinks) {
-      const target = link.target;
-      if (visiting.has(target)) {
+  for (const root of nodes) {
+    if (visited.has(root)) continue;
+    const stack = [{ node: root, next: 0 }];
+    visited.add(root);
+    open.add(root);
+    while (stack.length > 0) {
+      const frame = stack[stack.length - 1];
+      const link = frame.node.sourceLinks[frame.next];
+      frame.next += 1;
+      if (!link) {
+        open.delete(frame.node);
+        stack.pop();
+      } else if (open.has(link.target)) {
         feedback.add(link);
-        continue;
+      } else if (!visited.has(link.target)) {
+        visited.add(link.target);
+        open.add(link.target);
+        stack.push({ node: link.target, next: 0 });
       }
-      if (!visited.has(target)) visit(target);
     }
-    visiting.delete(n);
-    visited.add(n);
-  };
-
-  for (const n of nodes) {
-    if (!visited.has(n)) visit(n);
   }
   if (feedback.size === 0) return feedback;
   for (const n of nodes) {
@@ -391,11 +421,11 @@ function layout(graph: Graph, area: Rect, nodeWidth: number, pad: number): void 
 
 export function buildSankeyLayout(
   spec: SankeySpec,
-  palette: string[],
+  tokens: ThemeTokens,
   area: Rect,
   options: { nodeWidth?: number; nodePadding?: number } = {},
 ): Graph {
-  const graph = buildGraph(spec, palette);
+  const graph = buildGraph(spec, tokens);
   layout(graph, area, options.nodeWidth ?? spec.nodeWidth ?? 16, options.nodePadding ?? spec.nodePadding ?? 14);
   return graph;
 }
@@ -475,12 +505,23 @@ function computeLinkBreadths(graph: Graph): void {
   }
 }
 
+/** Gradients of one paint pass: links between the same columns in the same hues share theirs. */
+type LinkPaints = Map<string, string | CanvasGradient>;
+
+function linkPaint(ctx: CanvasRenderingContext2D, link: LinkShape, sourceAlpha: number, targetAlpha: number, paints?: LinkPaints): string | CanvasGradient {
+  if (!paints) return createLinkPaint(ctx, link, sourceAlpha, targetAlpha);
+  const key = `${link.source.x1}|${link.target.x0}|${link.source.color}|${link.target.color}|${sourceAlpha}|${targetAlpha}`;
+  let paint = paints.get(key);
+  if (!paint) paints.set(key, (paint = createLinkPaint(ctx, link, sourceAlpha, targetAlpha)));
+  return paint;
+}
+
 /**
  * A link's paint: a horizontal gradient from the source node's color to the
  * target's, each stop at its own legibility-checked opacity. Falls back to the
  * flat source color when a gradient cannot be built (degenerate span).
  */
-function linkPaint(
+function createLinkPaint(
   ctx: CanvasRenderingContext2D,
   link: LinkShape,
   sourceAlpha: number,
@@ -517,22 +558,19 @@ function strokeLink(ctx: CanvasRenderingContext2D, l: SLink, alpha: number): voi
   ctx.stroke();
 }
 
-function paintLink(ctx: CanvasRenderingContext2D, link: LinkShape, sourceAlpha: number, targetAlpha: number, alpha = 1): void {
+function paintLink(ctx: CanvasRenderingContext2D, link: LinkShape, sourceAlpha: number, targetAlpha: number, paints?: LinkPaints): void {
   const x0 = link.source.x1;
   const x1 = link.target.x0;
   const middle = (x0 + x1) / 2;
   const half = link.width / 2;
-  ctx.save();
   ctx.beginPath();
   ctx.moveTo(x0, link.sy - half);
   ctx.bezierCurveTo(middle, link.sy - half, middle, link.ty - half, x1, link.ty - half);
   ctx.lineTo(x1, link.ty + half);
   ctx.bezierCurveTo(middle, link.ty + half, middle, link.sy + half, x0, link.sy + half);
   ctx.closePath();
-  ctx.fillStyle = linkPaint(ctx, link, sourceAlpha, targetAlpha);
-  ctx.globalAlpha = alpha;
+  ctx.fillStyle = linkPaint(ctx, link, sourceAlpha, targetAlpha, paints);
   ctx.fill();
-  ctx.restore();
 }
 
 interface SankeyFrame {
@@ -555,8 +593,10 @@ interface SankeyLabelRow {
   maxWidth: number;
 }
 
+const nodePrinter = (graph: Graph, { encoding }: SankeySpec): PrintValue => figurePrinter(graph.nodes.map(({ value }) => value), encoding.value.format);
+
 function prepareSankeyFrame(surface: Surface, sankey: SankeySpec, tokens: ThemeTokens, size: Size, graph: Graph): SankeyFrame {
-  const content = drawTitleBlock(surface, tokens, size, sankey.title);
+  const content = drawTitleBlock(surface, tokens, size, sankey.title, sankey.padding);
   const f = tokens.font;
   const labelFont = fontString(f.size.small, f.family, f.weight.medium);
   const valueFont = fontString(f.size.tiny, f.family, f.weight.normal);
@@ -567,9 +607,10 @@ function prepareSankeyFrame(surface: Surface, sankey: SankeySpec, tokens: ThemeT
   // labels draw inward over the flows. So reserve horizontal room for the first
   // and last columns' labels only — not a symmetric gutter on both edges, which
   // previously left the whole opposite side empty.
+  const print = nodePrinter(graph, sankey);
   const labelExtent = (n: SNode): number => {
-    const nameW = measureText(n.name, labelFont).width;
-    const valW = valuesRequested ? measureText(formatValue(n.value, sankey.encoding.value.format), valueFont).width : 0;
+    const nameW = measureText(n.label, labelFont).width;
+    const valW = valuesRequested ? measureText(print(n.value), valueFont).width : 0;
     return Math.max(nameW, valW <= capGutter - labelGap - 4 ? valW : 0);
   };
   const colExtent = (col: SNode[]): number => col.reduce((m, n) => Math.max(m, labelExtent(n)), 0);
@@ -594,18 +635,6 @@ function prepareSankeyFrame(surface: Surface, sankey: SankeySpec, tokens: ThemeT
   };
 }
 
-function sankeyProbes(sankey: SankeySpec): {
-  node: (n: SNode) => Datum;
-  link: (l: SLink) => Datum;
-} {
-  const sourceField = sankey.encoding.source.field;
-  const targetField = sankey.encoding.target.field;
-  return {
-    node: (n) => ({ [sourceField]: n.sourceValue ?? n.name, [targetField]: n.targetValue ?? n.name }),
-    link: (l) => ({ [sourceField]: l.sourceValue, [targetField]: l.targetValue }),
-  };
-}
-
 /** A laid-out graph's marks: links widest-first (underneath), then nodes. */
 function sankeyMarks(
   surface: Surface,
@@ -613,7 +642,7 @@ function sankeyMarks(
   graph: Graph,
   sorted: readonly SLink[],
   frame: SankeyFrame,
-  alpha: { node: (n: SNode) => number; link: (l: SLink) => number },
+  emphasis: RenderContext['emphasis'],
 ): SankeyMarks {
   // Pale hues get just enough extra opacity to stay identifiable on the backdrop.
   const backdrop = knownBackdrop(surface, tokens);
@@ -627,8 +656,12 @@ function sankeyMarks(
     }
     return a;
   };
-  return {
-    links: sorted.map((l) => ({
+  // A node is lit when a highlighted flow touches it, as hovering it would show.
+  const lit = new Set<SNode>();
+  const links = sorted.map((l): SankeyMorphLink => {
+    const emph = rowAlpha(emphasis, l.row);
+    if (emph === 1) lit.add(l.source).add(l.target);
+    return {
       key: `${l.source.name}\u0000${l.target.name}`,
       source: { key: l.source.name, x1: l.source.x1, color: l.source.color },
       target: { key: l.target.name, x0: l.target.x0, color: l.target.color },
@@ -637,22 +670,24 @@ function sankeyMarks(
       width: l.width,
       sourceAlpha: linkAlpha(l.source.color),
       targetAlpha: linkAlpha(l.target.color),
-      emph: alpha.link(l),
+      emph,
       alpha: 1,
-    })),
-    nodes: graph.nodes.map((n) => ({
-      key: n.name,
-      layer: n.layer,
-      x0: n.x0,
-      y0: n.y0,
-      y1: n.y1,
-      width: frame.nodeWidth,
-      color: n.color,
-      value: n.value,
-      emph: alpha.node(n),
-      alpha: 1,
-    })),
-  };
+    };
+  });
+  const nodes = graph.nodes.map((n): SankeyMorphNode => ({
+    key: n.name,
+    label: n.label,
+    layer: n.layer,
+    x0: n.x0,
+    y0: n.y0,
+    y1: n.y1,
+    width: frame.nodeWidth,
+    color: n.color,
+    value: n.value,
+    emph: emphasis && !lit.has(n) ? emphasis.dim : 1,
+    alpha: 1,
+  }));
+  return { links, nodes };
 }
 
 function paintSankeyMarks(surface: Surface, spec: ChartSpec, marks: SankeyMarks): void {
@@ -661,9 +696,11 @@ function paintSankeyMarks(surface: Surface, spec: ChartSpec, marks: SankeyMarks)
   ctx.lineCap = 'butt';
 
   // Links first (widest underneath): a source→target gradient with no outline.
+  const paints: LinkPaints = new Map();
   for (const l of marks.links) {
     const a = l.emph * l.alpha;
-    paintLink(ctx, l, l.sourceAlpha, l.targetAlpha, a);
+    ctx.globalAlpha = a;
+    paintLink(ctx, l, l.sourceAlpha, l.targetAlpha, paints);
     surface.evidence?.mark('link', Math.min(l.source.x1, l.target.x0), Math.min(l.sy, l.ty) - l.width / 2,
       Math.abs(l.target.x0 - l.source.x1), Math.abs(l.ty - l.sy) + l.width,
       l.source.color, l.sourceAlpha * a, undefined, 1, undefined, a < 1);
@@ -674,8 +711,7 @@ function paintSankeyMarks(surface: Surface, spec: ChartSpec, marks: SankeyMarks)
   const pen = sketch ? new RoughPen(ctx, sketch) : null;
   for (const n of marks.nodes) {
     const a = n.emph * n.alpha;
-    const prev = ctx.globalAlpha;
-    if (a !== 1) ctx.globalAlpha = a;
+    ctx.globalAlpha = a;
     const h = Math.max(1, n.y1 - n.y0);
     if (pen) {
       pen.rect(n.x0, n.y0, n.width, h, { fill: n.color, fillStyle: 'solid' });
@@ -686,7 +722,6 @@ function paintSankeyMarks(surface: Surface, spec: ChartSpec, marks: SankeyMarks)
       ctx.fill();
     }
     surface.evidence?.mark('node', n.x0, n.y0, n.width, h, n.color, a, undefined, 1, undefined, a < 1);
-    if (a !== 1) ctx.globalAlpha = prev;
   }
   ctx.restore();
 }
@@ -705,6 +740,7 @@ function framedGraph(graph: Graph, moved: KeyedMorph<SankeyMorphNode>): Graph {
   });
   const leaving = moved.exits.filter((m) => m.alpha >= 0.5).map((m, i): SNode => ({
     name: m.key,
+    label: m.label,
     index: graph.nodes.length + i,
     layer: Math.min(m.layer, graph.maxLayer),
     value: m.value,
@@ -727,6 +763,8 @@ function framedGraph(graph: Graph, moved: KeyedMorph<SankeyMorphNode>): Graph {
 function buildSankeyLabelRows(graph: Graph, frame: SankeyFrame): SankeyLabelRow[] {
   const labelGap = 6;
   const mid = frame.area.x + frame.area.width / 2;
+  const columnLeft = graph.columns.map((col) => col.reduce((x, node) => Math.min(x, node.x0), Infinity));
+  const columnRight = graph.columns.map((col) => col.reduce((x, node) => Math.max(x, node.x1), -Infinity));
   // Labels: outermost columns sit outside the plot in their gutter; interior
   // nodes draw toward the chart center so text stays over the flows, not clipped.
   return graph.nodes.map((n) => {
@@ -735,14 +773,10 @@ function buildSankeyLabelRows(graph: Graph, frame: SankeyFrame): SankeyLabelRow[
     const centered = !outerLeft && !outerRight;
     const labelRight = outerRight ? true : outerLeft ? false : n.x0 < mid;
     let left = labelRight ? n.x1 + labelGap : n.x0 - labelGap;
-    const nextCol = graph.columns[n.layer + 1] ?? [];
-    const prevCol = graph.columns[n.layer - 1] ?? [];
-    const rightLimit =
-      outerRight || nextCol.length === 0
-        ? frame.content.x + frame.content.width
-        : Math.min(...nextCol.map((node) => node.x0)) - labelGap;
-    const leftLimit =
-      outerLeft || prevCol.length === 0 ? frame.content.x : Math.max(...prevCol.map((node) => node.x1)) + labelGap;
+    const next = columnLeft[n.layer + 1] ?? Infinity;
+    const previous = columnRight[n.layer - 1] ?? -Infinity;
+    const rightLimit = Number.isFinite(next) ? next - labelGap : frame.content.x + frame.content.width;
+    const leftLimit = Number.isFinite(previous) ? previous + labelGap : frame.content.x;
     let maxWidth = labelRight ? rightLimit - left : left - leftLimit;
     maxWidth = Math.max(0, Math.min(frame.content.width * 0.32, maxWidth));
     if (centered) {
@@ -756,23 +790,27 @@ function buildSankeyLabelRows(graph: Graph, frame: SankeyFrame): SankeyLabelRow[
   });
 }
 
-function showSankeyValues(graph: Graph, frame: SankeyFrame, sankey: SankeySpec, tokens: ThemeTokens, rows: SankeyLabelRow[]): boolean {
+type PrintValue = (value: number) => string;
+
+interface SankeyLabelLayout {
+  print: PrintValue;
+  showValues: boolean;
+  /** Rows whose name still reads in the room it has. */
+  readable: SankeyLabelRow[];
+  accepted: SankeyLabelRow[];
+  adjustedY: Map<SNode, number>;
+}
+
+function showSankeyValues(graph: Graph, frame: SankeyFrame, print: PrintValue, tokens: ThemeTokens, rows: SankeyLabelRow[]): boolean {
   const rowGap = 2;
   const fullRowHeight = tokens.font.size.small * 1.2 + rowGap + tokens.font.size.tiny * 1.2;
   const densest = graph.columns.reduce((n, column) => Math.max(n, column.length), 0);
   return frame.valuesRequested && densest * fullRowHeight <= frame.content.height &&
-    rows.every((row) => measureText(formatValue(row.node.value, sankey.encoding.value.format), frame.valueFont).width <= row.maxWidth);
+    rows.every((row) => measureText(print(row.node.value), frame.valueFont).width <= row.maxWidth);
 }
 
-function chooseSankeyLabelRows(
-  surface: Surface,
-  sankey: SankeySpec,
-  graph: Graph,
-  frame: SankeyFrame,
-  rows: SankeyLabelRow[],
-  showValues: boolean,
-  tokens: ThemeTokens,
-): { accepted: SankeyLabelRow[]; adjustedY: Map<SNode, number> } {
+function chooseSankeyLabelRows(graph: Graph, frame: SankeyFrame, rows: SankeyLabelRow[], print: PrintValue, tokens: ThemeTokens): SankeyLabelLayout {
+  const showValues = showSankeyValues(graph, frame, print, tokens, rows);
   const rowGap = 2;
   const rowHeight = showValues
     ? tokens.font.size.small * 1.2 + rowGap + tokens.font.size.tiny * 1.2
@@ -780,7 +818,11 @@ function chooseSankeyLabelRows(
   const keep = new Set<SNode>();
   const adjustedY = new Map<SNode, number>();
   const groups = new Map<string, SankeyLabelRow[]>();
-  for (const row of rows) groups.set(row.key, [...(groups.get(row.key) ?? []), row]);
+  for (const row of rows) {
+    const group = groups.get(row.key);
+    if (group) group.push(row);
+    else groups.set(row.key, [row]);
+  }
   for (const groupRows of groups.values()) {
     const capacity = Math.max(1, Math.floor(frame.content.height / rowHeight));
     const selected = groupRows.length <= capacity ? groupRows : [...groupRows]
@@ -794,17 +836,13 @@ function chooseSankeyLabelRows(
       adjustedY.set(row.node, centers[i]);
     });
   }
-  const drawableRows = rows.filter((row) => {
-    const fitted = fitLabel(row.node.name, row.maxWidth, frame.labelFont).text;
-    return keep.has(row.node) && row.maxWidth >= 8 && fitted !== '…' &&
-      fitted.length / Math.max(1, row.node.name.length) >= 0.5;
+  const readable = rows.filter((row) => {
+    if (!keep.has(row.node) || row.maxWidth < 8) return false;
+    const fitted = fitLabel(row.node.label, row.maxWidth, frame.labelFont).text;
+    return fitted !== '…' && fitted.length / Math.max(1, row.node.label.length) >= 0.5;
   });
-  const accepted = nonCollidingSankeyLabels(drawableRows, adjustedY, showValues, frame, graph, tokens, sankey.encoding.value.format);
-  surface.labels?.omit({ role: 'data-label', reason: 'unreadable', required: true,
-    count: rows.length - drawableRows.length, path: '/encoding/source' });
-  surface.labels?.omit({ role: 'data-label', reason: 'collision', required: true,
-    count: drawableRows.length - accepted.length, path: '/encoding/source' });
-  return { accepted, adjustedY };
+  const accepted = nonCollidingSankeyLabels(readable, adjustedY, frame, graph, tokens, showValues ? print : undefined);
+  return { print, showValues, readable, accepted, adjustedY };
 }
 
 function sankeyLabelBox(row: SankeyLabelRow, text: string, font: string, sizePx: number, top: number): Rect {
@@ -820,11 +858,11 @@ function sankeyLabelBox(row: SankeyLabelRow, text: string, font: string, sizePx:
 function nonCollidingSankeyLabels(
   drawableRows: SankeyLabelRow[],
   adjustedY: Map<SNode, number>,
-  showValues: boolean,
   frame: SankeyFrame,
   graph: Graph,
   tokens: ThemeTokens,
-  valueFormat?: string,
+  /** Writes the value under each name, when there is room for them. */
+  print?: PrintValue,
 ): SankeyLabelRow[] {
   const accepted: SankeyLabelRow[] = [];
   const occupied: Rect[] = [];
@@ -834,8 +872,8 @@ function nonCollidingSankeyLabels(
     return bOuter - aOuter || b.node.value - a.node.value || a.node.index - b.node.index;
   })) {
     const cy = adjustedY.get(row.node) ?? row.cy;
-    const boxes = [sankeyLabelBox(row, row.node.name, frame.labelFont, tokens.font.size.small, showValues ? cy - tokens.font.size.small * 0.62 : cy)];
-    if (showValues) boxes.push(sankeyLabelBox(row, formatValue(row.node.value, valueFormat), frame.valueFont, tokens.font.size.tiny, cy + tokens.font.size.small * 0.62));
+    const boxes = [sankeyLabelBox(row, row.node.label, frame.labelFont, tokens.font.size.small, print ? cy - tokens.font.size.small * 0.62 : cy)];
+    if (print) boxes.push(sankeyLabelBox(row, print(row.node.value), frame.valueFont, tokens.font.size.tiny, cy + tokens.font.size.small * 0.62));
     if (boxes.some((box) => occupied.some((other) => boxesOverlap(box, other, 1)))) continue;
     occupied.push(...boxes);
     accepted.push(row);
@@ -843,15 +881,7 @@ function nonCollidingSankeyLabels(
   return accepted;
 }
 
-function drawAcceptedSankeyLabels(
-  surface: Surface,
-  tokens: ThemeTokens,
-  sankey: SankeySpec,
-  frame: SankeyFrame,
-  accepted: SankeyLabelRow[],
-  adjustedY: Map<SNode, number>,
-  showValues: boolean,
-): void {
+function drawAcceptedSankeyLabels(surface: Surface, tokens: ThemeTokens, { accepted, adjustedY, print, showValues }: SankeyLabelLayout): void {
   for (const row of accepted.sort((a, b) => a.node.index - b.node.index)) {
     const n = row.node;
     const cy = adjustedY.get(n) ?? row.cy;
@@ -860,7 +890,7 @@ function drawAcceptedSankeyLabels(
     addOverlayText(surface, tokens, {
       left: row.left,
       top: showValues ? cy - tokens.font.size.small * 0.62 : cy,
-      text: n.name,
+      text: n.label,
       color: tokens.color.text,
       size: tokens.font.size.small,
       weight: tokens.font.weight.medium,
@@ -872,7 +902,7 @@ function drawAcceptedSankeyLabels(
       addOverlayText(surface, tokens, {
         left: row.left,
         top: cy + tokens.font.size.small * 0.62,
-        text: formatValue(n.value, sankey.encoding.value.format),
+        text: print(n.value),
         color: tokens.color.textMuted,
         size: tokens.font.size.tiny,
         transform,
@@ -885,35 +915,59 @@ function drawAcceptedSankeyLabels(
 
 function drawSankeyLabels(surface: Surface, tokens: ThemeTokens, sankey: SankeySpec, graph: Graph, frame: SankeyFrame): void {
   const rows = buildSankeyLabelRows(graph, frame);
-  const showValues = showSankeyValues(graph, frame, sankey, tokens, rows);
-  const { accepted, adjustedY } = chooseSankeyLabelRows(surface, sankey, graph, frame, rows, showValues, tokens);
+  const { format } = sankey.encoding.value;
+  const layOut = (print: PrintValue): SankeyLabelLayout => chooseSankeyLabelRows(graph, frame, rows, print, tokens);
+  let layout = layOut(nodePrinter(graph, sankey));
+  // Long numbers may crowd out the names, or each other; 1.2M leaves both room.
+  if (!format && frame.valuesRequested && (!layout.showValues || layout.accepted.length < layout.readable.length)) {
+    const compact = layOut((value) => formatNumber(value, 's'));
+    if (compact.showValues && compact.accepted.length >= layout.accepted.length) layout = compact;
+  }
+  const { accepted, readable, showValues } = layout;
+  surface.labels?.omit({ role: 'data-label', reason: 'unreadable', required: true, count: rows.length - readable.length, path: '/encoding/source' });
+  surface.labels?.omit({ role: 'data-label', reason: 'collision', required: true, count: readable.length - accepted.length, path: '/encoding/source' });
   if (frame.valuesRequested && !showValues) surface.labels?.omit({
     role: 'data-label', reason: 'space', required: false, count: accepted.length, path: '/nodeValues',
   });
-  drawAcceptedSankeyLabels(surface, tokens, sankey, frame, accepted, adjustedY, showValues);
+  drawAcceptedSankeyLabels(surface, tokens, layout);
+}
+
+/** How far outside a thin ribbon the pointer still catches it, once no ribbon is directly under it. */
+const LINK_HIT_SLOP = 4;
+const LINK_BUCKET = 32;
+
+/**
+ * The curve parameter at fraction `u` of a ribbon's horizontal span. Both control
+ * points sit at mid-span, so x(t)/span = 1.5·t·(1 − t) + t³ — far from linear, and
+ * monotonic, so a bisection inverts it.
+ */
+function curveParameter(u: number): number {
+  let lo = 0;
+  let hi = 1;
+  for (let i = 0; i < 24; i += 1) {
+    const t = (lo + hi) / 2;
+    if (1.5 * t * (1 - t) + t * t * t < u) lo = t;
+    else hi = t;
+  }
+  return (lo + hi) / 2;
 }
 
 function sankeyHitIndex(graph: Graph, content: Rect, sorted: readonly SLink[]): {
   nodeAt: (px: number, py: number) => SNode | null;
   linkAt: (px: number, py: number) => SLink | null;
 } {
-  const linkBucketSize = 32;
-  const maxHitBuckets = 4096;
-  const linkBuckets = new Map<number, SLink[]>();
-  const minBucket = Math.floor((content.x - content.x) / linkBucketSize);
-  const maxBucket = Math.min(maxHitBuckets, Math.ceil((content.x + content.width - content.x) / linkBucketSize));
+  const buckets = new Map<number, SLink[]>();
   for (const link of sorted) {
-    const c0 = Math.floor((Math.min(link.source.x1, link.target.x0) - content.x) / linkBucketSize);
-    const c1 = Math.floor((Math.max(link.source.x1, link.target.x0) - content.x) / linkBucketSize);
-    if (!Number.isFinite(c0) || !Number.isFinite(c1)) continue;
-    for (let c = Math.max(minBucket, c0); c <= Math.min(maxBucket, c1); c += 1) {
-      const bucket = linkBuckets.get(c);
+    const first = Math.floor((link.source.x1 - content.x) / LINK_BUCKET);
+    const last = Math.floor((link.target.x0 - content.x) / LINK_BUCKET);
+    for (let c = first; c <= last; c += 1) {
+      const bucket = buckets.get(c);
       if (bucket) bucket.push(link);
-      else linkBuckets.set(c, [link]);
+      else buckets.set(c, [link]);
     }
   }
   const nodeAt = (px: number, py: number): SNode | null => {
-    const col = graph.columns.find((nodes) => nodes.some((node) => px >= node.x0 - 1 && px <= node.x1 + 1));
+    const col = graph.columns.find(([node]) => node && px >= node.x0 - 1 && px <= node.x1 + 1);
     if (!col) return null;
     let lo = 0;
     let hi = col.length - 1;
@@ -926,18 +980,26 @@ function sankeyHitIndex(graph: Graph, content: Rect, sorted: readonly SLink[]): 
     }
     return null;
   };
+  /** The ribbon painted topmost under the point, else the nearest one within reach. */
   const linkAt = (px: number, py: number): SLink | null => {
-    const candidates = linkBuckets.get(Math.floor((px - content.x) / linkBucketSize)) ?? [];
-    for (const l of candidates) {
-      const x0 = l.source.x1;
-      const x1 = l.target.x0;
-      if (px < x0 || px > x1) continue;
-      const t = x1 === x0 ? 0 : (px - x0) / (x1 - x0);
-      const omt = 1 - t;
-      const y = omt * omt * omt * l.sy + 3 * omt * omt * t * l.sy + 3 * omt * t * t * l.ty + t * t * t * l.ty;
-      if (Math.abs(py - y) <= Math.max(4, l.width / 2)) return l;
+    const candidates = buckets.get(Math.floor((px - content.x) / LINK_BUCKET)) ?? [];
+    let nearest: SLink | null = null;
+    let nearestGap = LINK_HIT_SLOP;
+    for (let i = candidates.length - 1; i >= 0; i -= 1) {
+      const link = candidates[i];
+      const x0 = link.source.x1;
+      const span = link.target.x0 - x0;
+      if (px < x0 || px > x0 + span) continue;
+      const t = span > 0 ? curveParameter((px - x0) / span) : 0;
+      const y = link.sy + (link.ty - link.sy) * t * t * (3 - 2 * t);
+      const gap = Math.abs(py - y) - link.width / 2;
+      if (gap <= 0) return link;
+      if (gap < nearestGap) {
+        nearest = link;
+        nearestGap = gap;
+      }
     }
-    return null;
+    return nearest;
   };
   return { nodeAt, linkAt };
 }
@@ -948,37 +1010,35 @@ function buildSankeyInteraction(
   frame: SankeyFrame,
   sorted: readonly SLink[],
   tokens: ThemeTokens,
-): InteractionModel | void {
-  const tt = sankey.tooltip;
-  if (tt === false || (tt && typeof tt === 'object' && tt.show === false)) return;
-
-  const sourceField = sankey.encoding.source.field;
-  const targetField = sankey.encoding.target.field;
+): InteractionModel {
+  const fields = [sankey.encoding.source.field, sankey.encoding.target.field];
   const valueLabel = sankey.encoding.value.title ?? sankey.encoding.value.field;
-  const { nodeAt, linkAt } = sankeyHitIndex(graph, frame.content, sorted);
+  let index: ReturnType<typeof sankeyHitIndex> | undefined;
+  const hits = () => (index ??= sankeyHitIndex(graph, frame.content, sorted));
   const focus: SankeyFocus | null = hoverFocusEnabled(sankey)
     ? { area: frame.content, veil: sankey.background ?? tokens.color.background }
     : null;
+  const tupleOf = (l: SLink): unknown[] => [l.sourceValue, l.targetValue];
   return {
     region: frame.content,
     hitTest: (px, py) => {
-      const n = nodeAt(px, py);
-      if (!n) return sankeyLinkTooltip(px, py, linkAt(px, py), valueLabel, sankey, focus);
+      const n = hits().nodeAt(px, py);
+      if (!n) return sankeyLinkTooltip(px, py, hits().linkAt(px, py), valueLabel, sankey, focus);
       return sankeyNodeTooltip(n, valueLabel, sankey, focus);
     },
     pick: (px, py) => {
-      const n = nodeAt(px, py);
-      if (n) {
-        const field = n.sourceLinks.length > 0 || n.sourceValue !== undefined ? sourceField : targetField;
-        const value = field === sourceField ? n.sourceValue ?? n.name : n.targetValue ?? n.name;
-        return { kind: 'point', fields: [field], tuples: [[value]] };
-      }
-      const l = linkAt(px, py);
-      return l
-        ? { kind: 'point', fields: [sourceField, targetField], tuples: [[l.sourceValue, l.targetValue]] }
-        : null;
+      const n = hits().nodeAt(px, py);
+      // A node stands for every flow through it, whichever column names it.
+      if (n) return { kind: 'point', fields, tuples: distinctTuples([...n.sourceLinks, ...n.targetLinks]).map(tupleOf) };
+      const l = hits().linkAt(px, py);
+      return l ? { kind: 'point', fields, tuples: [tupleOf(l)] } : null;
     },
   };
+}
+
+/** One link per source/target pair: parallel links select the same rows. */
+function distinctTuples(links: readonly SLink[]): SLink[] {
+  return [...new Map(links.map((l) => [`${l.source.name}\u0000${l.target.name}`, l])).values()];
 }
 
 /** Where and with what color hover focus recedes the diagram (null when opted out). */
@@ -1010,7 +1070,8 @@ function paintSankeyFlows(
   ictx.save();
   if (focus) {
     paintFocusVeil(ictx, focus.area, focus.veil, FOCUS_VEIL * strength);
-    for (const l of links) paintLink(ictx, l, LINK_HOVER_ALPHA, LINK_HOVER_ALPHA);
+    const paints: LinkPaints = new Map();
+    for (const l of links) paintLink(ictx, l, LINK_HOVER_ALPHA, LINK_HOVER_ALPHA, paints);
   } else {
     ictx.lineCap = 'butt';
     for (const l of links) strokeLink(ictx, l, LINK_HOVER_ALPHA);
@@ -1023,12 +1084,12 @@ function sankeyLinkTooltip(px: number, py: number, link: SLink | null, valueLabe
   if (!link) return null;
   const nodes = focus ? [link.source, link.target] : [];
   return {
-    key: `${link.source.name}\u0000${link.target.name}`,
+    key: `link:${link.index}`,
     anchorX: px,
     anchorY: py,
     content: {
-      title: `${link.source.name} → ${link.target.name}`,
-      rows: [{ swatch: link.source.color, label: valueLabel, value: formatValue(link.value, sankey.encoding.value.format) }],
+      title: `${link.source.label} → ${link.target.label}`,
+      rows: [{ swatch: link.source.color, label: valueLabel, value: formatMeasure(link.value, sankey.encoding.value.format) }],
     },
     paint: (ictx: CanvasRenderingContext2D, state: HoverPaintState) => paintSankeyFlows(ictx, [link], nodes, focus, state.focus),
     draw: (ictx: CanvasRenderingContext2D) => paintSankeyFlows(ictx, [link], nodes, focus, 1),
@@ -1039,10 +1100,10 @@ function sankeyNodeTooltip(n: SNode, valueLabel: string, sankey: SankeySpec, foc
   const out = n.sourceLinks.reduce((s, l) => s + l.value, 0);
   const inc = n.targetLinks.reduce((s, l) => s + l.value, 0);
   const rows: TooltipRow[] = [
-    { swatch: n.color, label: valueLabel, value: formatValue(n.value, sankey.encoding.value.format) },
+    { swatch: n.color, label: valueLabel, value: formatMeasure(n.value, sankey.encoding.value.format) },
   ];
-  if (inc > 0) rows.push({ label: 'In', value: formatValue(inc, sankey.encoding.value.format), muted: true });
-  if (out > 0) rows.push({ label: 'Out', value: formatValue(out, sankey.encoding.value.format), muted: true });
+  if (inc > 0) rows.push({ label: word('In'), value: formatMeasure(inc, sankey.encoding.value.format), muted: true });
+  if (out > 0) rows.push({ label: word('Out'), value: formatMeasure(out, sankey.encoding.value.format), muted: true });
   // Every flow through the node lights up, along with the nodes at their other ends.
   const links = [...n.sourceLinks, ...n.targetLinks];
   const nodes = focus ? [...new Set([n, ...n.sourceLinks.map((l) => l.target), ...n.targetLinks.map((l) => l.source)])] : [n];
@@ -1050,7 +1111,7 @@ function sankeyNodeTooltip(n: SNode, valueLabel: string, sankey: SankeySpec, foc
     key: n.name,
     anchorX: (n.x0 + n.x1) / 2,
     anchorY: center(n),
-    content: { title: n.name, rows },
+    content: { title: n.label, rows },
     paint: (ictx: CanvasRenderingContext2D, state: HoverPaintState) => paintSankeyFlows(ictx, links, nodes, focus, state.focus),
     draw: (ictx: CanvasRenderingContext2D) => paintSankeyFlows(ictx, links, nodes, focus, 1),
   };
@@ -1066,8 +1127,7 @@ export function drawSankey(
   surface.evidence?.begin('rows');
   surface.evidence?.data(0);
   const sankey = spec as SankeySpec;
-  const emphasis = context?.emphasis ?? null;
-  const graph = buildGraph(sankey, tokens.color.palette);
+  const graph = buildGraph(sankey, tokens, context?.sourceData);
   const frame = prepareSankeyFrame(surface, sankey, tokens, size, graph);
   const { content } = frame;
   if (graph.nodes.length === 0 || content.width <= 0 || content.height <= 0) {
@@ -1082,13 +1142,10 @@ export function drawSankey(
   layout(graph, frame.area, frame.nodeWidth, frame.pad);
   surface.evidence?.data(graph.representedRows);
 
-  const probes = sankeyProbes(sankey);
-  const nodeAlpha = (n: SNode): number => rowAlpha(emphasis, probes.node(n));
-  const linkAlpha = (l: SLink): number => rowAlpha(emphasis, probes.link(l));
   const sorted = [...graph.links].sort((a, b) => b.width - a.width);
   // Update morph: nodes and flows travel from the ones on screen to this
   // (statically relaxed) layout; new ones grow in, removed ones thin away.
-  const finals = sankeyMarks(surface, tokens, graph, sorted, frame, { node: nodeAlpha, link: linkAlpha });
+  const finals = sankeyMarks(surface, tokens, graph, sorted, frame, context?.emphasis);
   const { shown, moved } = sankeyMorph(context, finals);
   paintSankeyMarks(surface, spec, shown);
   stashMorphFrame(surface, 'sankey', shown);

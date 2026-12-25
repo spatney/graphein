@@ -9,11 +9,4 @@ export { drawSearch } from './search';
 export { drawList } from './list';
 export { drawRange } from './range';
 export { drawDateRange } from './dateRange';
-export {
-  slicerParam,
-  slicerLabel,
-  slicerOptions,
-  slicerSource,
-  currentValue,
-  publish,
-} from './common';
+export { slicerLabel, slicerSource, currentValue, publish } from './common';

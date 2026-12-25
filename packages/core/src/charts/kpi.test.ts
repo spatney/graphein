@@ -6,6 +6,7 @@ import { render } from '../runtime/render';
 import { renderToContext } from '../runtime/headless';
 import type { Surface } from '../render/surface';
 import { resolveTheme } from '../theme';
+import { contrastRatio, parseColor } from '../color';
 import { drawKpi, formatDelta, kpiSparklineSeries } from './kpi';
 import { createCanvasStub, installCanvasStub, restoreCanvasStub } from '../test/canvasStub';
 
@@ -63,12 +64,46 @@ describe('drawKpi — smoke', () => {
   it('renders a formatted positive delta with the up arrow', () => {
     const surface = makeSurface();
 
-    drawKpi(surface, kpiSpec({ format: '$,.2f' }), resolveTheme('light'), { width: 640, height: 400 });
+    drawKpi(surface, kpiSpec({ format: '$,.2f', delta: 2.5 }), resolveTheme('light'), { width: 640, height: 400 });
 
     const text = surface.overlay.textContent ?? '';
     expect(text).toContain('$10.00');
-    expect(text).toContain('▲ +$0.50');
+    expect(text).toContain('▲ +$2.50');
     expect(text).not.toContain('%');
+  });
+
+  it('reads a fractional delta as a percentage unless its format says otherwise', () => {
+    const delta = (over: Partial<KpiSpec>) => {
+      const surface = makeSurface();
+      drawKpi(surface, kpiSpec({ value: 82395, delta: 0.124, ...over }), resolveTheme('light'), { width: 640, height: 400 });
+      return /[▲▼].*/.exec(surface.overlay.textContent ?? '')![0];
+    };
+    expect(delta({ format: '$,.0f' })).toBe('▲ +12.4%');
+    expect(delta({ format: '.0%' })).toBe('▲ +12%');
+    expect(delta({ format: '$,.0f', delta: -940 })).toBe('▼ -$940');
+    expect(delta({ format: '$,.0f', deltaFormat: '$,.2f' })).toBe('▲ +$0.12');
+    const row = (cmp: KpiComparison) => delta({ delta: undefined, format: '$,.0f', comparisons: [cmp] });
+    expect(row({ label: 'PY', delta: 0.124 })).toBe('▲ 12.4%');
+    expect(row({ label: 'PY', delta: -940 })).toBe('▼ -$940');
+  });
+
+  it('takes its up and down colors from the theme, deepened only as far as text needs', () => {
+    const inkOf = (theme: Parameters<typeof resolveTheme>[0]) => {
+      const surface = makeSurface();
+      drawKpi(surface, kpiSpec(), resolveTheme(theme), { width: 640, height: 400 });
+      const line = [...surface.overlay.querySelectorAll<HTMLElement>('div')].find((el) => el.textContent?.startsWith('▲'))!;
+      return line.style.color;
+    };
+    expect(inkOf({ color: { positive: '#1d4ed8' } })).toBe('rgb(29, 78, 216)');
+    const pale = inkOf({ color: { positive: '#93c5fd' } });
+    expect(contrastRatio(parseColor(pale)!, parseColor('#ffffff')!)).toBeGreaterThanOrEqual(4.5);
+  });
+
+  it('insets the tile by the spec padding', () => {
+    const surface = makeSurface();
+    drawKpi(surface, kpiSpec({ padding: { left: 40, top: 30 } }), resolveTheme('light'), { width: 640, height: 400 });
+    const tile = surface.overlay.firstElementChild as HTMLElement;
+    expect([tile.style.left, tile.style.top, tile.style.width, tile.style.height]).toEqual(['40px', '30px', '600px', '370px']);
   });
 
   it('renders an auto-percent negative delta with the down arrow', () => {
@@ -122,7 +157,7 @@ describe('render — kpi DOM', () => {
 
     expect(container.textContent).toContain('Revenue');
     expect(container.textContent).toContain('$1,234.5');
-    expect(container.textContent).toContain('▲ +$0.1');
+    expect(container.textContent).toContain('▲ +12.5%');
 
     inst.update(kpiSpec({ value: 98, label: 'Churn', delta: -0.08 }));
     expect(container.textContent).toContain('Churn');
@@ -287,6 +322,35 @@ describe('drawKpi — sparkline markers', () => {
     const surface = makeSurface();
     drawKpi(surface, sparkSpec(true), resolveTheme('light'), { width: 360, height: 260 });
     expect(surface.overlay.querySelectorAll('svg circle').length).toBeGreaterThanOrEqual(2);
+  });
+
+  it('draws a long series at about two points per pixel, extremes and ends intact', () => {
+    const values = Array.from({ length: 50_000 }, (_, i) => (i === 31_234 ? 900 : i === 12_345 ? -900 : i % 7));
+    const surface = makeSurface();
+    drawKpi(surface, kpiSpec({
+      value: { field: 'v' }, delta: undefined, data: values.map((v) => ({ v })), sparkline: true,
+    }), resolveTheme('light'), { width: 360, height: 260 });
+    const svg = surface.overlay.querySelector('svg')!;
+    const ys = [...svg.querySelector('path[stroke]')!.getAttribute('d')!.matchAll(/[ML][\d.]+ ([\d.]+)/g)].map((m) => Number(m[1]));
+    expect(ys.length).toBeLessThanOrEqual(2 * 360 + 2);
+    const markers = [...svg.querySelectorAll('circle')].map((c) => Number(c.getAttribute('cy')));
+    expect(Math.min(...ys)).toBe(Math.min(...markers));
+    expect(Math.max(...ys)).toBe(Math.max(...markers));
+  });
+
+  it('reads the rows once per draw, however many frames animate it', () => {
+    let reads = 0;
+    const data = Array.from({ length: 50 }, (_, i) => ({ get v() { reads++; return i; } }));
+    const spec = kpiSpec({ value: { field: 'v' }, delta: { field: 'v', aggregate: 'mean' }, data, sparkline: true });
+    const context = { memo: new Map<string, unknown>() };
+    drawKpi(makeSurface(), spec, resolveTheme('light'), { width: 360, height: 260 }, context);
+    const once = reads;
+    for (const valueProgress of [0, 0.5, 1]) {
+      drawKpi(makeSurface(), spec, resolveTheme('light'), { width: 360, height: 260 }, { ...context, valueProgress });
+    }
+    expect(reads).toBe(once);
+    drawKpi(makeSurface(), spec, resolveTheme('light'), { width: 360, height: 260 }, { memo: new Map() });
+    expect(reads).toBe(once * 2);
   });
 
   it('omits markers when markers:false but keeps the line', () => {

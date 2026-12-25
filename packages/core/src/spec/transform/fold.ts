@@ -2,6 +2,7 @@
 
 import type { Datum } from '../../types';
 import type { FoldTransform } from './types';
+import { accessor } from '../../util/data';
 
 /**
  * Apply a {@link FoldTransform}. Each input row is repeated once per folded
@@ -10,10 +11,11 @@ import type { FoldTransform } from './types';
  */
 export function applyFold(transform: FoldTransform, data: Datum[]): Datum[] {
   const [keyName, valueName] = transform.as ?? ['key', 'value'];
+  const columns = transform.fold.map((column) => ({ column, read: accessor(column) }));
   const out: Datum[] = [];
   for (const row of data) {
-    for (const column of transform.fold) {
-      out.push({ ...row, [keyName]: column, [valueName]: row[column] });
+    for (const { column, read } of columns) {
+      out.push({ ...row, [keyName]: column, [valueName]: read(row) });
     }
   }
   return out;

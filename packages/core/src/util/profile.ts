@@ -1,5 +1,7 @@
 import type { Datum, FieldType } from '../types';
-import { getField, hasField, inferType, looksTemporal, toDate, toKey, toNumber } from './data';
+import { readableColumn } from '../spec/transform/parse';
+import { namesIdentifier } from './columnFormat';
+import { accessor, hasField, inferType, looksTemporal, toKey, toNumber, toTime } from './data';
 
 /** The original, compact column profile contract. */
 export interface ColumnProfile {
@@ -136,6 +138,14 @@ function isRow(value: unknown): value is Datum {
 export function dataFields(data: readonly Datum[]): string[] {
   const fields = new Set<string>();
   const ancestors = new Set<object>();
+  let previous: string[] = [];
+  /** Rows almost always repeat the last row's flat columns; those add nothing new. */
+  const repeats = (row: Datum): boolean => {
+    const keys = Object.keys(row);
+    const same = keys.length === previous.length && keys.every((key, i) => key === previous[i] && !isRow(row[key]));
+    previous = keys;
+    return same;
+  };
   const visit = (row: Datum, prefix: string) => {
     if (ancestors.has(row)) return;
     ancestors.add(row);
@@ -147,7 +157,7 @@ export function dataFields(data: readonly Datum[]): string[] {
     }
     ancestors.delete(row);
   };
-  for (const row of data) if (isRow(row)) visit(row, '');
+  for (const row of data) if (isRow(row) && !repeats(row)) visit(row, '');
   return [...fields];
 }
 
@@ -156,13 +166,31 @@ export function isMissingValue(value: unknown): boolean {
   return value == null || (typeof value === 'string' && value.trim() === '');
 }
 
-function usable(value: unknown, type: FieldType): boolean {
+/** Whether a value can be drawn as `type`. */
+export function usable(value: unknown, type: FieldType): boolean {
   if (isMissingValue(value)) return false;
   if (type === 'quantitative') return Number.isFinite(toNumber(value));
-  if (type === 'temporal') return toDate(value) !== null;
+  if (type === 'temporal') return !Number.isNaN(toTime(value));
   if (typeof value === 'number') return Number.isFinite(value);
-  if (value instanceof Date) return toDate(value) !== null;
+  if (value instanceof Date) return !Number.isNaN(value.getTime());
   return typeof value === 'string' || typeof value === 'boolean';
+}
+
+/** How many rows carry a column, and how many of its values read as `type`: the core of a full profile, in one cheap pass. */
+export function countUsable(
+  rows: readonly Datum[], field: string, type: FieldType,
+): Pick<DetailedColumnProfile, 'inspectedRows' | 'present' | 'missing' | 'valid' | 'invalid'> {
+  const read = accessor(field);
+  let present = 0;
+  let missing = 0;
+  let valid = 0;
+  for (const row of rows) {
+    const value = read(row);
+    if (value !== undefined || hasField(row, field)) present++;
+    if (isMissingValue(value)) missing++;
+    else if (typeof value === 'number' ? (type === 'temporal' ? !Number.isNaN(toTime(value)) : Number.isFinite(value)) : usable(value, type)) valid++;
+  }
+  return { inspectedRows: rows.length, present, missing, valid, invalid: rows.length - missing - valid };
 }
 
 function addRange(range: [number, number] | null, value: number): [number, number] {
@@ -180,7 +208,7 @@ function profileColumn(rows: readonly Datum[], ref: ProfileField): DetailedColum
     nonFinite: 0, negative: 0, zero: 0, positive: 0, range: null,
   };
   const t: TemporalEvidence = { valid: 0, invalid: 0, dateObjects: 0, strings: 0, numericEpochs: 0, range: null };
-  const allKeys = new Set<string>();
+  const missingKeys = new Set<string>();
   const nonMissingKeys = new Set<string>();
   const signals = new Set<FieldType>();
   const ambiguity = new Set<TypeAmbiguity>();
@@ -189,15 +217,15 @@ function profileColumn(rows: readonly Datum[], ref: ProfileField): DetailedColum
   let valid = 0;
   let structured = 0;
   let inferable = 0;
-  const normalizedName = field.replace(/([a-z])([A-Z])/g, '$1_$2').toLowerCase();
-  const identifierName = /(?:^|[_.\s-])(?:id|identifier|zip|postal|postcode|code|sku)(?:$|[_.\s-])/.test(normalizedName);
+  const identifierName = namesIdentifier(field);
+  const read = accessor(field);
   for (const row of rows) {
-    if (hasField(row, field)) present++;
-    const value = getField(row, field);
-    allKeys.add(toKey(value));
+    const value = read(row);
+    if (value !== undefined || hasField(row, field)) present++;
     if (value != null && value !== '') inferable++;
     if (isMissingValue(value)) {
       missing++;
+      missingKeys.add(toKey(value));
       continue;
     }
     nonMissingKeys.add(toKey(value));
@@ -214,9 +242,7 @@ function profileColumn(rows: readonly Datum[], ref: ProfileField): DetailedColum
       else if (typeof value === 'string') q.numericStrings++;
       else if (typeof value === 'boolean') q.booleans++;
       else if (value instanceof Date) q.dates++;
-      if (identifierName || (typeof value === 'string' && /^[-+]?0\d/.test(value.trim()))) {
-        ambiguity.add('numeric-identifier');
-      }
+      if (identifierName || (typeof value === 'string' && /^\s*[-+]?0\d/.test(value))) ambiguity.add('numeric-identifier');
     } else {
       q.invalid++;
       if (typeof value === 'number' ||
@@ -225,10 +251,11 @@ function profileColumn(rows: readonly Datum[], ref: ProfileField): DetailedColum
           (!Number.isNaN(Number(value)) && !Number.isFinite(Number(value)))
         ))) q.nonFinite++;
     }
-    const date = toDate(value);
+    const time = toTime(value);
+    const date = !Number.isNaN(time);
     if (date) {
       t.valid++;
-      t.range = addRange(t.range, date.getTime());
+      t.range = addRange(t.range, time);
       if (value instanceof Date) t.dateObjects++;
       else if (typeof value === 'string') t.strings++;
       else if (typeof value === 'number') t.numericEpochs++;
@@ -250,13 +277,13 @@ function profileColumn(rows: readonly Datum[], ref: ProfileField): DetailedColum
           ambiguity.add('invalid-temporal');
         }
       }
-      const slash = /^(\d{1,2})\/(\d{1,2})\/\d{2,4}$/.exec(value);
+      const slash = value.includes('/') ? /^(\d{1,2})\/(\d{1,2})\/\d{2,4}$/.exec(value) : null;
       if (slash && +slash[1] <= 12 && +slash[2] <= 12 && slash[1] !== slash[2]) ambiguity.add('date-order');
     } else signals.add('nominal');
   }
   if (signals.size > 1) ambiguity.add('mixed-types');
   return {
-    field, type, cardinality: allKeys.size, inspectedRows: rows.length,
+    field, type, cardinality: nonMissingKeys.size + missingKeys.size, inspectedRows: rows.length,
     present, absent: rows.length - present, missing, valid, invalid: rows.length - missing - valid, structured,
     ...(ref.type ? { expectedType: ref.type } : {}),
     nonMissingCardinality: nonMissingKeys.size, quantitative: q, temporal: t,
@@ -274,7 +301,8 @@ export function profileEncoding(
 ): EncodingProfile {
   const types = new Map(columns.map((column) => [column.field, column.type]));
   const keys = encoding.keys.map(asField);
-  const refs = [...keys, ...(encoding.values ?? []).map(asField)];
+  const refs = [...keys, ...(encoding.values ?? []).map(asField)]
+    .map((ref) => ({ read: accessor(ref.field), type: ref.type ?? types.get(ref.field) ?? 'nominal' }));
   const counts = new Map<string, number>();
   const observed = new Set<string>();
   const domains = keys.map(() => new Set<string>());
@@ -282,31 +310,39 @@ export function profileEncoding(
     keys: keys.map((key) => key.field), keyRows: 0, observedKeys: 0, usableRows: 0, missingRows: 0, invalidRows: 0,
     distinctKeys: 0, duplicateKeys: 0, duplicateRows: 0,
   };
+  const parts = new Array<string>(keys.length);
   for (const row of rows) {
-    const values = refs.map((ref) => getField(row, ref.field));
+    let missing = false;
+    let invalid = false;
+    let keyed = keys.length > 0;
+    for (let i = 0; i < refs.length; i++) {
+      const { read, type } = refs[i];
+      const value = read(row);
+      const absent = isMissingValue(value);
+      const readable = !absent && usable(value, type);
+      if (absent) missing = true;
+      else if (!readable) invalid = true;
+      if (i >= keys.length) continue;
+      if (!readable) keyed = false;
+      else parts[i] = toKey(type === 'temporal' ? toTime(value) : type === 'quantitative' ? toNumber(value) : value);
+    }
     let id: string | undefined;
-    if (keys.length && keys.every((ref, i) => usable(values[i], ref.type ?? types.get(ref.field) ?? 'nominal'))) {
-      const key = keys.map((ref, i) => {
-        const type = ref.type ?? types.get(ref.field);
-        const value = type === 'temporal' ? toDate(values[i])!.getTime()
-          : type === 'quantitative' ? toNumber(values[i]) : values[i];
-        return toKey(value);
-      });
-      key.forEach((value, i) => domains[i].add(value));
-      id = JSON.stringify(key);
+    if (keyed) {
+      // Lengths keep the parts apart whatever characters they contain.
+      id = '';
+      for (let i = 0; i < parts.length; i++) {
+        domains[i].add(parts[i]);
+        id += `${parts[i].length}:${parts[i]}`;
+      }
       observed.add(id);
       out.keyRows++;
     }
-    if (values.some(isMissingValue)) {
-      out.missingRows++;
-      continue;
+    if (missing) out.missingRows++;
+    else if (invalid) out.invalidRows++;
+    else {
+      out.usableRows++;
+      if (id !== undefined) counts.set(id, (counts.get(id) ?? 0) + 1);
     }
-    if (refs.some((ref, i) => !usable(values[i], ref.type ?? types.get(ref.field) ?? 'nominal'))) {
-      out.invalidRows++;
-      continue;
-    }
-    out.usableRows++;
-    if (id !== undefined) counts.set(id, (counts.get(id) ?? 0) + 1);
   }
   out.observedKeys = observed.size;
   out.distinctKeys = counts.size;
@@ -365,6 +401,11 @@ export function profileData(data: readonly Datum[], options: ProfileOptions = {}
     if (invalid) findings.push({
       code: 'invalid-values', severity: 'warning', fields: [column.field], count: invalid,
       requiresDecision: true, message: `"${column.field}" has ${invalid} non-missing values unusable as ${column.expectedType ?? column.type}.`,
+    });
+    const text = column.type === 'nominal' && column.valid && !column.expectedType ? readableColumn(rows, column.field) : undefined;
+    if (text) findings.push({
+      code: 'text-values', severity: 'info', fields: [column.field], requiresDecision: false,
+      message: `"${column.field}" is text that reads as ${text.kind === 'number' || text.kind === 'decimalComma' ? 'numbers' : 'dates'} (${JSON.stringify(text.example)}) with the transform ${JSON.stringify({ parse: { [column.field]: text.kind } })}.`,
     });
     if (column.structured && !column.expectedType) findings.push({
       code: 'structured-values', severity: 'info', fields: [column.field], count: column.structured,

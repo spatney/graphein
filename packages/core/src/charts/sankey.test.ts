@@ -9,6 +9,7 @@ import type { Surface } from '../render/surface';
 import { boxesOverlap, LabelLedger } from '../render/labelLedger';
 import { renderToContext } from '../runtime/headless';
 import { buildSankeyLayout, drawSankey } from './sankey';
+import { morphFrameOf } from './morphFrame';
 import { createCanvasStub, installCanvasStub, restoreCanvasStub } from '../test/canvasStub';
 
 beforeAll(() => {
@@ -30,11 +31,12 @@ const sankeySpec = (data: Record<string, unknown>[], over: Partial<SankeySpec> =
 });
 
 const area: Rect = { x: 10, y: 20, width: 300, height: 120 };
-const palette = resolveTheme('light').color.palette;
+const tokens = resolveTheme('light');
+const { palette } = tokens.color;
 const errPaths = (spec: ChartSpec) => validateSpec(spec).errors.map((e) => e.path);
 
 function expectFiniteInBounds(spec: SankeySpec, rect = area) {
-  const graph = buildSankeyLayout(spec, palette, rect);
+  const graph = buildSankeyLayout(spec, tokens, rect);
   expect(graph.nodes.length).toBeGreaterThan(0);
   for (const node of graph.nodes) {
     for (const v of [node.x0, node.x1, node.y0, node.y1]) expect(Number.isFinite(v)).toBe(true);
@@ -93,6 +95,11 @@ describe('buildSankeyLayout', () => {
     expect(graph.links.map((l) => `${l.source.name}->${l.target.name}`)).toEqual(['A->B', 'B->C']);
   });
 
+  it('lays out chains longer than the call stack is deep', () => {
+    const chain = Array.from({ length: 12_000 }, (_, i) => ({ source: `n${i}`, target: `n${i + 1}`, value: 1 }));
+    expect(buildSankeyLayout(sankeySpec(chain), tokens, area).maxLayer).toBe(12_000);
+  });
+
   it('shrinks dense columns to stay inside a small content height', () => {
     const rows = Array.from({ length: 30 }, (_, i) => ({
       source: `S${i}`,
@@ -110,6 +117,90 @@ function fakeContext(): { ctx: CanvasRenderingContext2D; calls: () => number } {
     calls: () => stub.calls.length
   };
 }
+
+interface DrawnLink { key: string; source: { x1: number; color: string }; target: { x0: number }; sy: number; ty: number; width: number; emph: number }
+interface DrawnNode { key: string; x0: number; y0: number; y1: number; width: number; color: string; emph: number }
+
+/** Draw a sankey and hand back what it painted, by key. */
+function drawn(spec: SankeySpec, context?: Parameters<typeof drawSankey>[4]) {
+  const labels = new LabelLedger();
+  const surface = { marks: { ctx: fakeContext().ctx }, overlay: document.createElement('div'), labels, width: 640, height: 400 } as unknown as Surface;
+  const model = drawSankey(surface, spec, resolveTheme('light'), { width: 640, height: 400 }, context)!;
+  const { links, nodes } = morphFrameOf<{ links: DrawnLink[]; nodes: DrawnNode[] }>(surface, 'sankey')!;
+  const node = (key: string) => nodes.find((n) => n.key === key)!;
+  const middle = (key: string): [number, number] => [node(key).x0 + node(key).width / 2, (node(key).y0 + node(key).y1) / 2];
+  return { model, links, nodes, node, middle, texts: labels.records.map((label) => label.text), labels };
+}
+
+describe('drawSankey — hover and selection', () => {
+  const crossing = [
+    { source: 'A', target: 'Y', value: 40 },
+    { source: 'A', target: 'X', value: 3 },
+    { source: 'B', target: 'X', value: 40 },
+    { source: 'B', target: 'Y', value: 3 },
+  ];
+
+  it('hits the ribbon painted on top at every point, following its curve', () => {
+    const { model, links } = drawn(sankeySpec(crossing));
+    const { source, target } = links[0];
+    /** A ribbon's center line at `x`, by walking the Bezier it is painted along. */
+    const centerAt = (l: DrawnLink, x: number): number => {
+      const mid = (l.source.x1 + l.target.x0) / 2;
+      let [gap, y] = [Infinity, NaN];
+      for (let t = 0; t <= 1; t += 1 / 400) {
+        const s = 1 - t;
+        const at = s ** 3 * l.source.x1 + 3 * s * t * mid + t ** 3 * l.target.x0;
+        if (Math.abs(at - x) < gap) [gap, y] = [Math.abs(at - x), s * s * (s + 3 * t) * l.sy + t * t * (t + 3 * s) * l.ty];
+      }
+      return y;
+    };
+    let checked = 0;
+    for (let x = source.x1 + 9; x < target.x0; x += 23) {
+      for (let y = 10; y < 390; y += 11) {
+        const outside = links.map((l) => Math.abs(y - centerAt(l, x)) - l.width / 2);
+        if (outside.every((d) => d > 5) || outside.some((d) => Math.abs(d) < 2)) continue;
+        const top = links[outside.map((d) => d < 0).lastIndexOf(true)];
+        if (!top) continue;
+        checked += 1;
+        expect([x, y, model.hitTest(x, y)?.content.title]).toEqual([x, y, top.key.replace('\u0000', ' → ')]);
+      }
+    }
+    expect(checked).toBeGreaterThan(200);
+  });
+
+  it('publishes every flow through a node, even with the tooltip off', () => {
+    const { model, middle } = drawn(sankeySpec([...crossing, { source: 'X', target: 'Z', value: 5 }, { source: 'X', target: 'Z', value: 1 }], { tooltip: false }));
+    expect(model.pick!(...middle('X'))).toEqual({
+      kind: 'point', fields: ['source', 'target'], tuples: [['X', 'Z'], ['A', 'X'], ['B', 'X']],
+    });
+  });
+
+  it('lights the flows a highlight on any column matches, with the nodes they join', () => {
+    const data = crossing.map((row, i) => ({ ...row, year: 2020 + i }));
+    const { links, nodes } = drawn(sankeySpec(data), { emphasis: { match: (row) => row.year === 2021, dim: 0.2 } });
+    expect(links.filter((l) => l.emph === 1).map((l) => l.key)).toEqual(['A\u0000X']);
+    expect(nodes.filter((n) => n.emph === 1).map((n) => n.key).sort()).toEqual(['A', 'X']);
+  });
+});
+
+describe('drawSankey — options', () => {
+  const flow = [{ source: 'A', target: 'B', value: 10 }, { source: 'B', target: 'C', value: 5 }];
+
+  it('uses the palette, stable when a cross-filter removes earlier nodes, and insets by the padding', () => {
+    const spec = sankeySpec(flow, { palette: ['#ff0000', '#00ff00', '#0000ff'] });
+    expect(drawn(spec).nodes.map((n) => n.color)).toEqual(['rgb(255, 0, 0)', 'rgb(0, 255, 0)', 'rgb(0, 0, 255)']);
+    expect(drawn({ ...spec, data: flow.slice(1) }, { sourceData: flow }).nodes.map((n) => n.color)).toEqual(['rgb(0, 255, 0)', 'rgb(0, 0, 255)']);
+    const { nodes, labels } = drawn({ ...spec, title: 'Flow', padding: { left: 50, right: 60, top: 30, bottom: 20 } });
+    expect(labels.records.every((label) => label.box.x >= 50 && label.box.x + label.box.width <= 580)).toBe(true);
+    expect(Math.min(...nodes.map((n) => n.y0))).toBeGreaterThan(30);
+    expect(Math.max(...nodes.map((n) => n.y1))).toBeLessThanOrEqual(380);
+  });
+
+  it('names Date nodes as dates', () => {
+    const [jan, mar] = [new Date(2024, 0, 1), new Date(2024, 2, 1)];
+    expect(drawn(sankeySpec([{ source: jan, target: mar, value: 1 }])).texts).toEqual(expect.arrayContaining(['Jan 2024', 'Mar 2024']));
+  });
+});
 
 describe('drawSankey — smoke', () => {
   it('renders and hit-tests a node', () => {
@@ -135,7 +226,7 @@ describe('drawSankey — smoke', () => {
     expect(surface.overlay.textContent ?? '').toContain('A');
     expect(model).toBeTruthy();
     expect(model!.hitTest(26, 200)?.content.title).toBe('A');
-    expect(model!.pick?.(26, 200)).toEqual({ kind: 'point', fields: ['source'], tuples: [['A']] });
+    expect(model!.pick?.(26, 200)).toEqual({ kind: 'point', fields: ['source', 'target'], tuples: [['A', 'B']] });
   });
 
   it('focuses every flow through a hovered node behind a veil', () => {
@@ -147,7 +238,7 @@ describe('drawSankey — smoke', () => {
       { source: 'E', target: 'D', value: 3 },
     ];
     const model = drawSankey(surface, sankeySpec(data), resolveTheme('light'), { width: 640, height: 400 })!;
-    const graph = buildSankeyLayout(sankeySpec(data), palette, { x: 0, y: 0, width: 640, height: 400 });
+    const graph = buildSankeyLayout(sankeySpec(data), tokens, { x: 0, y: 0, width: 640, height: 400 });
     const b = graph.nodes.find((node) => node.name === 'B')!;
     const hover = model.hitTest((b.x0 + b.x1) / 2, (b.y0 + b.y1) / 2);
     expect(hover?.content.title).toBe('B');

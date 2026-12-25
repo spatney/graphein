@@ -17,8 +17,7 @@
 function fontFaceSet(): FontFaceSet | undefined {
   try {
     if (typeof document === 'undefined') return undefined;
-    const fonts = (document as Document & { fonts?: FontFaceSet }).fonts;
-    return fonts && typeof fonts.ready?.then === 'function' ? fonts : undefined;
+    return (document as Document & { fonts?: FontFaceSet }).fonts ?? undefined;
   } catch {
     return undefined;
   }
@@ -27,10 +26,13 @@ function fontFaceSet(): FontFaceSet | undefined {
 const readyCallbacks = new Set<() => void>();
 let readyArmed = false;
 
-/** True when at least one web font is still loading. */
+/**
+ * True when at least one web font is still loading. Reads only `status`: the
+ * `ready` getter forces a synchronous style and layout flush, and this runs on
+ * every draw.
+ */
 export function fontsLoading(): boolean {
-  const fonts = fontFaceSet();
-  return fonts ? fonts.status === 'loading' : false;
+  return fontFaceSet()?.status === 'loading';
 }
 
 /**
@@ -38,12 +40,12 @@ export function fontsLoading(): boolean {
  * If the API is unavailable, `cb` is never called (there is nothing to wait for).
  */
 export function onFontsReady(cb: () => void): void {
-  const fonts = fontFaceSet();
-  if (!fonts) return;
+  const ready = fontFaceSet()?.ready;
+  if (typeof ready?.then !== 'function') return;
   readyCallbacks.add(cb);
   if (readyArmed) return;
   readyArmed = true;
-  fonts.ready.then(() => {
+  ready.then(() => {
     const callbacks = [...readyCallbacks];
     readyCallbacks.clear();
     readyArmed = false;

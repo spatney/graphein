@@ -1,8 +1,9 @@
 // @vitest-environment jsdom
 import { describe, it, expect, beforeAll, afterAll } from 'vitest';
 import { resolveTheme, type ThemeTokens } from '../theme';
-import type { BarSpec, LineSpec } from '../spec/types';
+import type { BarSpec, ChartSpec, LineSpec } from '../spec/types';
 import { buildCartesianModel, type CartesianModel } from './cartesian';
+import { renderToSVG } from './export';
 import { buildRenderReport, repairReport } from './report';
 import { EvidenceLedger } from '../render/evidence';
 import { installCanvasStub, restoreCanvasStub } from '../test/canvasStub';
@@ -280,6 +281,14 @@ describe('buildRenderReport — clipped marks', () => {
       }),
     });
     expect(codes(r)).toContain('marks-clipped');
+  });
+
+  it('does not count what a zoomed or limited x-axis leaves out of view', () => {
+    const data = Array.from({ length: 40 }, (_, x) => ({ x, v: x === 35 ? 900 : 10 + (x % 5) }));
+    const spec = { type: 'line', data, encoding: { x: { field: 'x' }, y: { field: 'v', scale: { domain: [0, 20] } } } } as ChartSpec;
+    const codesOf = (chart: ChartSpec, view?: [number, number]) => codes(renderToSVG(chart, { width: 400, height: 240, view }).report);
+    expect(codesOf(spec)).toContain('marks-clipped');
+    expect(codesOf(spec, [0, 20])).not.toContain('marks-clipped');
   });
 
   it('does not warn for in-range horizontal bar values', () => {

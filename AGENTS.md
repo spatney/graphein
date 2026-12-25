@@ -70,7 +70,9 @@ The steps, when you want them individually:
    Don't pre-pivot; add a `series` channel to split groups.
 2. **Pick the type.** `listChartTypes()` returns every chart/slicer type with its purpose, required
    channels and a runnable example; `starterSpec(type)` gives you a minimal *valid*
-   spec to fill in. From data alone, `recommendChart(rows)` ranks the types that fit.
+   spec to fill in. From data alone, `recommendChart(rows)` ranks the types that fit, and
+   `recommendDashboard(rows)` returns a whole cross-filtering page as `{ spec, findings }`.
+   `parseTable(text).rows` reads CSV, TSV, Markdown or JSON text.
    Use `profileData(rows)` for missing/invalid counts, finite numeric/date evidence,
    cardinality and ambiguity. `recommendChart(rows, { detailed:true, intent:'comparison',
    targetSize:{width:640,height:400} })` additionally returns `profile`, `findings`,
@@ -105,8 +107,10 @@ The steps, when you want them individually:
 | Composition of a total | `pie` / donut | `theta`, `color` |
 | Density across two categories | `heatmap` | `x`, `y`, `color` |
 | Spread / distribution by group | `box` | `x` category, `y` observations, `series?` |
+| Shape of a distribution by group | `violin` | `x` category, `y` raw observations (about 20+ per group), `series?` |
 | Conversion through stages | `funnel` | `stage`, `value` |
 | Flows between nodes | `sankey` | `source`, `target`, `value` |
+| Connections between things | `network` | `source`, `target` (+ `value?`, `group?`) |
 | Values over map regions | `choropleth` | `key`, `color` (+ top-level `geo`) |
 | Hierarchical part-to-whole | `treemap` | `category`, `value` (+ `group?`, `color?`) |
 | Single value vs. a scale | `gauge` | `value`, `max` (+ `target?`, `compare?`, `bands?`, `legend?`) |
@@ -118,7 +122,7 @@ The steps, when you want them individually:
 | Profile across several measures | `radar` | `category` (spokes), `value`, `series?` (+ `max?`) |
 | Schedule / timeline | `gantt` | `task`, `start`, `end` (+ `group?`, `progress?`) |
 | Nested part-to-whole in rings | `sunburst` | `value` (+ top-level `levels`) |
-| Price action (OHLC) | `candlestick` | `x`, `open`, `high`, `low`, `close` |
+| Price action (OHLC) | `candlestick` | `x`, `open`, `high`, `low`, `close` (+ `volume?`) |
 | Sized points by coordinates | `bubbleMap` | `longitude`, `latitude` (+ `size?`, `color?`, `geo?`) |
 | Progress rings / polar area | `radialBar` | `category`, `value` (+ `max?`, `layout?`) |
 | Single number → headline scorecard | `kpi` | `value` (+ `label`, `delta`, `sparkline`, `comparisons`) |
@@ -133,7 +137,7 @@ Visuals can publish and consume **selections** (plain JSON — no callbacks). A
 selection is *data*; other visuals consume it as a **highlight** (emphasize matches,
 dim the rest) or a **filter** (subset rows). Three optional `BaseSpec` fields wire it:
 
-- `params` — named selections a visual publishes (a chart click, a slicer change).
+- `params` — named selections a visual publishes (a click, a hover, a drag, a slicer change).
 - `highlight: { param }` — emphasize rows matching a param; dim the rest.
 - `filter: [{ param } | literal]` — subset rows to those matching every clause.
 
@@ -143,8 +147,22 @@ so a chart's `filter:[{param:'region'}]` auto-connects to a `field:'region'` sli
 
 **Dashboards** compose it all in one JSON: a `dashboard` spec lays `views` out on a
 grid, shares one dataset + selection store, and `interactions:'auto'` cross-wires the
-page — a slicer filters every view whose data carries its field; clicking a chart
-cross-filters the page while the clicked chart dims its own marks. Render with `renderDashboard(container, spec)`.
+page — a slicer filters every view whose data carries its field; clicking a mark, table row
+or matrix cell cross-filters the page while the clicked view dims its own marks. Render with
+`renderDashboard(container, spec)`.
+
+- `select:{type:'point'}` selects by click, `on:'hover'` by pointing, and `{type:'interval'}`
+  by dragging across a `line`, `area`, `bar`, `scatter`, `box`, `violin`, `combo` or
+  `histogram`. `select.fields` says what is selected and may name columns the chart doesn't
+  show. Tables use `selectBy`, else their first category or date column.
+- Overview + detail: give the overview an `interval` param and the detail
+  `zoom:{param:'thatParam'}`. `zoom:true` alone lets a `line`, `area`, `scatter` or `candlestick` zoom and pan.
+- Selections narrow the rows **before** `transform` and `aggregate`, so totals follow them;
+  literal `filter` clauses apply after `transform`. A view is never filtered by its own param.
+- Slicers: `as:'highlight'` dims instead of filtering, `cascade:true` offers only what the other
+  slicers leave. `filterBar:true` on the dashboard lists active selections as removable chips.
+- A param's `value` is applied once, so clearing it sticks. `empty:'none'` keeps consumers empty
+  until something is picked. `setSelection({region:['West'], sales:[10,50]})` sets several at once.
 
 ```ts
 import { renderDashboard, validateSpec } from 'graphein';
@@ -167,6 +185,39 @@ Dashboard layout supports stacked `layout.sections`, per-view card chrome
 (`title`, `subtitle`, `accent`, `frame`, `background`, `padding`), responsive view
 spans, presets (`auto`, `kpi-first`, `sidebar`), and page chrome (`maxWidth`,
 `density`, `padding`). Use these for polished BI pages while keeping specs plain JSON.
+
+### More of the vocabulary
+
+- **Shape data with `transform`, not code.** Steps run in order: `parse`, `filter`, `calculate`,
+  `timeUnit`, `bin`, `aggregate`, `sort`, `limit`, `top`, `window`, `fold`, `pivot`, `lookup`,
+  `impute`, `density`. `{top:5, field, by}` keeps the largest and adds "Other"; `window` does
+  running totals, moving averages, ranks, changes and shares; `timeUnit:'weekday'` (or
+  `'monthName'`, `'quarterName'`) groups repeating periods in calendar order. A dashboard's own
+  `transform` runs once for all its views.
+- **Send data as you have it.** `{parse:{price:'number', day:'dayFirst'}}` reads `$1,200`, `12%`,
+  `1.2M`, `(45)` and `31/01/2024`; the validator proposes the step when a column needs it, and
+  data-level repair applies it. `recommendChart(rows)` also unfolds measures spread over columns
+  (`2022`, `2023`, or `revenue` and `costs`).
+- **Specs for other libraries work as they are.** `repairSpec`, `draft` and the MCP tools translate Vega-Lite,
+  Chart.js, Plotly, ECharts and Highcharts specs first; the repair's rationale names what was lost.
+  `translateSpec(input)` returns `{ from, spec, dropped }`, or `null`.
+- **Mistakes are reported, not ignored.** An unknown property is a warning and a wrong value an
+  error. Names from other libraries (`stacked`, `horizontal`, `smooth`, `xAxis`) carry a `fix`
+  that `repairSpec` and `draft` apply.
+- **Scales:** `scale.type` is `linear`, `log`, `sqrt`, `pow`, `symlog` (a log that allows zero and
+  negatives) or `time`; `reverse:true` or a descending `domain` flips an axis. **Formats:**
+  `,.0f`, `.1%`, `$,.2f`, `€,.2f`, `+.1f`, `(,.0f`, `.2s`, `.1f ms`, `%b %Y`, `Q%q %Y`.
+- **Marks:** `labels:true` or `{ points:'last', format, … }` prints values; `yMin`/`yMax` draw a
+  band or error bars; `y2` makes ranges; `stack:'normalize'` shows shares; `sort:'descending'`
+  orders bars by total. A numeric `color` on `bar` or `scatter` shades marks along `scheme`.
+  `trendline.method` also takes `polynomial`, `loess`, `movingAverage`, `exponential`,
+  `logarithmic` and `power`, with `confidence` and `forecast`.
+- **Live charts:** `chart.append(rows, { maxRows })` for feeds, `chart.zoomTo([from, to])`,
+  `chart.toSVG()`, `await chart.toPNG()`, `chart.toCSV()`; dashboards export too.
+  `renderToSVG(spec)` needs neither DOM nor canvas.
+- **Smaller bundles:** `render` can draw every type. When an app's types are known, use
+  `createRender([bar, line])` from `graphein/slim` (React: `createChart(...)` from
+  `@graphein/react/slim`), which more than halves the download.
 
 ### Gotchas
 
@@ -191,8 +242,9 @@ spans, presets (`auto`, `kpi-first`, `sidebar`), and page chrome (`maxWidth`,
   and headless dashboards expose child reports in `report.views`, with `viewId`
   and view-scoped diagnostic paths. A `fix` with `action.safety:'requires-review'`
   is a decision for the caller, not permission for automatic repair.
-  Browser rows retained behind scrolling/windowing are `evidence.data.deferredRows`,
-  not discarded observations; complete mark coverage does not imply complete row accounting.
+  Browser rows retained behind scrolling/windowing are `evidence.data.deferredRows`, and so
+  are those a static table counts in its last line ("+12 more"). They are not discarded
+  observations; complete mark coverage does not imply complete row accounting.
 - An explicit `palette:[]` is invalid and is never auto-replaced. An empty
   `theme.color.palette` retains the existing sanitizer fallback but warns with
   `empty-theme-palette` / `requiresDecision:true`; choose a palette explicitly.
@@ -207,8 +259,12 @@ spans, presets (`auto`, `kpi-first`, `sidebar`), and page chrome (`maxWidth`,
   fields work in transforms and accessors; `countDistinct` ignores missing values and
   returns `null` when none remain.
 - Default numeric formatting preserves tiny nonzero values and scientific exponent
-  digits. Explicit numeric formats apply to numeric strings; unformatted strings
-  (including leading-zero IDs) stay unchanged.
+  digits, and groups thousands except in years and columns named like an id. Explicit numeric
+  formats apply to numeric strings; unformatted strings (including leading-zero IDs) stay unchanged.
+- **Other languages:** `locale:'de-DE'` on a chart or dashboard localizes numbers, dates,
+  month names and sorting; keep the formats as they are. `locale:{ tag, words:{ Total:'Gesamt' } }`
+  also translates the words charts add. Write titles and labels in the language yourself;
+  `summarize()` stays English.
 - Line runs break at unrepresentable log coordinates; isolated drawable area
   observations use point markers rather than disappearing.
 - Categorical band/point axes can render `Date` values; log axes inside a single
@@ -224,11 +280,12 @@ spans, presets (`auto`, `kpi-first`, `sidebar`), and page chrome (`maxWidth`,
   annotations use `axis:'x'` for dates (a "Today" rule) and `axis:'y'` for task lanes;
   `candlestick` uses `x` type `'ordinal'` for a gap-free trading-session axis.
 - Everything is JSON-serializable — no functions in a spec (selections are data too).
-- Cartesian channels plot rows as-is; `FieldDef.aggregate` is not a universal
-  preparation step. **Pre-aggregate explicitly** (one row per bar), split with
-  `series`, or use `matrix.values[].op`. `pie` honors `encoding.theta.aggregate`
-  (sum by default); `funnel` sums each stage. KPI/gauge/bullet ValueRefs aggregate
-  their values, defaulting to sum.
+- Charts draw **one mark per row** until a channel sets `aggregate`
+  (`y:{field:'sales',aggregate:'sum'}`): rows that agree on every other channel then
+  combine, after filters, so slicers still narrow what is counted. Pie, funnel, treemap,
+  sunburst and radialBar sum repeated keys by default. Histogram, box and violin need the
+  raw rows and ignore it; a combo needs it on every layer. KPI/gauge/bullet ValueRefs and
+  `matrix.values[].op` aggregate too.
 - Table/matrix conditional-format icons are Unicode glyphs; `matrix.values[].showAs`
   computes row/column/total denominators from leaf cells without requiring totals.
   DOM and headless table formatting match; browser sorting, scroll, and matrix
@@ -239,7 +296,8 @@ spans, presets (`auto`, `kpi-first`, `sidebar`), and page chrome (`maxWidth`,
   exports drop columns with a cue. Array cells render as `sparkline` columns.
 - `pie`/donut `labels` accepts a `PieLabels` object — `placement:'auto'` (default)
   draws an **outside callout with a leader line** for any slice too thin to hold an
-  inside label, so many small shares stay readable.
+  inside label, so many small shares stay readable. In narrow cards callouts drop their
+  pills and put names above values before the pie gets small.
 - Slicers + `dashboard` add cross-filter/cross-highlight; see "Interactivity" above.
   Slicers use native/ARIA controls with keyboard support, window large option sets,
   and filter text case/diacritic-insensitively. Dashboard auto interactions link
@@ -258,12 +316,27 @@ spans, presets (`auto`, `kpi-first`, `sidebar`), and page chrome (`maxWidth`,
   `line`, or `area` for a linear line of best fit (one per `series`/`color` group; add
   `{ label:true }` for an R² readout). Needs a continuous/temporal x — a no-op warning on
   a categorical `bar`.
+- **Fixed colors per value:** `palette:{ Won:'green', Lost:'#dc2626' }` names a color for each value of
+  the `series`/`color`/`group` field, on every chart type; the rest take theme colors.
+- Maps: `choropleth` colors numbers on a ramp, in steps (`bins:5` or `bins:[10,50,100]`) or
+  around a `midpoint` with a diverging `scheme`; a text field gets palette colors. Reuse the
+  same `geo` object on updates, because its projected shapes are cached. World `mercator` maps
+  show latitudes −60…84; use `equirectangular` to include Antarctica.
+- `network` takes one row per link; cycles and self-links are fine (use it when `sankey`
+  reports omitted cycles). A node's `group` comes from the first row naming it as `source`.
+  `candlestick` adds a volume pane with `encoding.volume` and averages with `movingAverages`.
+- `combo` layers take `encoding.series` and `stack`; `axes.y2` configures the right axis, and an
+  annotation with `scale:'right'` is measured on it.
+- Heatmap, combo and matrix categories that are numbers or dates sort ascending; names keep the
+  order of the data. A `kpi` delta below 1 reads as a percent unless `deltaFormat` says otherwise.
+- `tooltip:false` hides the hover only; clicks still select.
 - **Faceting = small multiples from one field.** Set `facet:{field}` on a `line`, `area`,
-  `bar`, or `scatter` to split it into a trellis grid of panels sharing identical scales
-  (one shared y-domain, x categories, colors, legend). Don't pre-split the data or emit one
-  chart per group — `facet:{field, columns?, sort?}` does it and stays comparable.
-  Compact panels keep captions/marks; omitted default axes or auto legends are
-  reported. Explicit columns and axes remain authoritative.
+  `bar`, `scatter`, `box` or `violin` to split it into a trellis grid of panels sharing
+  identical scales, one legend and the outer axes. Don't pre-split the data or emit one
+  chart per group — `facet:{field, columns?, sort?, format?}` does it and stays comparable.
+  `yScale:'independent'` compares shapes across different units. Panels are interactive: a
+  click publishes the mark's fields plus the facet field. Compact panels keep captions and
+  marks; omitted default axes or auto legends are reported.
 - A `waterfall` never treats an unknown delta as zero. Missing/non-finite deltas or
   cumulative overflow stop subsequent cumulative bars and the generated total,
   while retaining input/stage slots and reporting unrepresented rows. Repeated
@@ -283,11 +356,21 @@ spans, presets (`auto`, `kpi-first`, `sidebar`), and page chrome (`maxWidth`,
 
 ### Explore interactively
 
-`npm run gallery` launches the React showcase. Open the **Playground** to edit a spec live
-(validate → repair → render → report), browse every **chart** family as a copy-ready story,
-and explore **Formatting**, **Interactivity** (a fully auto-wired cross-filtering dashboard
-plus the five slicers), a **live** server-side-rendering page, a **live** **MCP** console,
-and per-package guides — all from the sidebar.
+`npm run gallery` launches the site. It has five places:
+
+- **Gallery** (`#/`): every example on one sheet. Filters live in the address:
+  `#/?for=compare&with=labels&type=bar&q=ranked`.
+- **Editor** (`#/charts/<story-id>`, or `#/edit` for your own spec): completion from the
+  schema, problems underlined at the exact value with one-click fixes, the render report,
+  sizes and awkward data to try, and links that carry the edited spec. Paste a spec or a
+  table anywhere on it. `starter-<type>` and the stress fixtures open by id too.
+- **Guides** (`#/guides`): get started, a 14-chapter tutorial, and one guide per topic.
+- **Reference** (`#/reference/<type>/<option>`): generated from the JSON Schema,
+  `listChartTypes()`, `DIAGNOSTIC_CATALOG` and the library's types. Never edit it by hand.
+- **Agents** (`#/agents`): run each MCP tool and see the exact call and result.
+
+Adding an example is one object in `apps/gallery/src/stories/`. The filters, counts, search
+and screenshots derive from it.
 
 ## Contributing to this repo
 
@@ -299,20 +382,35 @@ and per-package guides — all from the sidebar.
 - The core engine is **dependency-free** — do not add runtime dependencies to
   `graphein`. Keep exports explicit and tree-shakeable. (Native/runtime deps live in
   leaf packages like `@graphein/node`, never in core.)
+- **Speed and size are budgeted.** `npm run bench` times mounts, redraws and hovers in
+  Chromium (`-- --against <dist>` compares two builds); `runtime/workBudget.test.ts` counts
+  the work a redraw does, so a lost cache fails CI without timing anything. `npm run size --workspace
+  graphein` weighs what an app downloads first. `runtime/*` must not import a chart renderer
+  (`charts/registry.ts` has the types and `ChartSet`) or the validator (`runtime/validator.ts`
+  loads it on demand); either would end up in every bundle.
+- **A new chart type** needs an entry in `CHART_TYPES`, `spec/chartDefinitions.ts`,
+  `spec/templates.ts`, `charts/renderers.ts` and, when it can be clicked,
+  `spec/selectionFields.ts`, which must mirror its `pick()`.
 - **The JSON Schema is generated, not hand-written.** `docs/chart-spec.schema.json`
   is projected from the TypeScript spec types (the single source of truth) by
   `npm run gen:schema`. After changing any spec type, run it and commit the result;
   a test (`schema-gen.test.ts`) fails CI if the committed schema drifts from the types.
-  Edit the types' JSDoc, never the schema by hand.
+  Edit the types' JSDoc, never the schema by hand. The same command writes
+  `spec/shape.generated.ts`, from which validation learns every property and allowed value, so
+  validators only check what types can't say (ranges, requirements, combinations).
 - **Doc tables are generated too.** The chart-type and diagnostic tables in
   `docs/spec-reference.md` and the MCP tool table in `README.md` come from
   `spec/chartDefinitions.ts` + `spec/templates.ts`, the diagnostics catalog
   (`runtime/diagnostics.ts`) and `packages/mcp/src/toolMetadata.ts`. Every emitted
   report `code` must be in the catalog (`diagnostics.test.ts` scans the source). After
   changing any of them run `npm run gen:docs` (then `sync:resources`, below) and commit.
+- **Translators for other libraries** live in `packages/core/src/spec/foreign/`. Add a realistic
+  spec to `corpus.fixtures.ts` for every shape you teach them.
 - **Contracts are tested, not assumed.** `runtime/contract.validateRender.test.ts`
   renders a corpus plus a seeded fuzzer (`GRAPHEIN_FUZZ_ITERATIONS` to run more):
   a spec that validates must render in the DOM and headlessly without throwing.
+  `runtime/contract.options.test.ts` does the same with random documented options, so a new
+  option in the spec types is covered without a test of its own.
   `runtime/contract.parity.test.ts` compares DOM and headless reports per chart type.
 - **Canonical gallery stories must render clean.** `npm run check:reports --workspace
   @graphein/gallery` renders every canonical story headlessly and fails on `!report.ok`.

@@ -3,6 +3,7 @@ import { describe, expect, it } from 'vitest';
 import { placeViews, type DashboardCell, type WiredView } from './dashboard';
 import { dashboardStressCases } from './dashboardStress.fixtures';
 import { starterSpec } from '../spec/templates';
+import { stripColumns } from './dashboardLayout';
 
 function card(id: string, options: Partial<WiredView> = {}): WiredView {
   return { id, spec: { type: 'kpi', value: 1 }, ...options };
@@ -21,6 +22,19 @@ function expectDisjoint(cells: DashboardCell[], columns: number) {
     }
   }
 }
+
+describe('navigator strip', () => {
+  it.each([
+    ['a few filters take a third each', 1, 1160, 3],
+    ['one row while they fit', 4, 1160, 4],
+    ['rows of about the same length', 6, 1160, 3],
+    ['two and two rather than three and one', 4, 760, 2],
+    ['two abreast on a tablet', 3, 600, 2],
+    ['one below another on a phone', 3, 350, 1],
+  ])('%s', (_, count, width, across) => {
+    expect(stripColumns(count, width, 14)).toBe(across);
+  });
+});
 
 describe('shared dashboard placement', () => {
   it.each(['auto', 'kpi-first', 'sidebar'] as const)('%s keeps varied span-only views disjoint without mutating them', (preset) => {

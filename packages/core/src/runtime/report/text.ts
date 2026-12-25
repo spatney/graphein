@@ -8,14 +8,16 @@ import { rgba, round } from './utils';
 
 export function checkSuppressedLabels(labels: SuppressedLabel[], add: (d: RenderDiagnostic) => void): void {
   for (const l of labels) {
+    const counted = l.reason === 'static-viewport' && !l.required;
     add({
       code: 'labels-suppressed',
       severity: l.required ? 'warning' : 'info',
-      message: `${l.count} ${l.required ? 'identifying' : 'optional'} ${l.role} label${l.count === 1 ? '' : 's'} not drawn (${l.reason})${l.example != null ? `, e.g. "${String(l.example).slice(0, 120)}"` : ''}.`,
+      message: counted ? `The picture has room for only part of the content and says so in its last line; ${l.count} more labels would follow.` : `${l.count} ${l.required ? 'identifying' : 'optional'} ${l.role} label${l.count === 1 ? '' : 's'} not drawn (${l.reason})${l.example != null ? `, e.g. "${String(l.example).slice(0, 120)}"` : ''}.`,
       path: l.path,
       axis: l.axis,
       details: { count: l.count, role: l.role, reason: l.reason, required: l.required },
-      hint: 'Provide more room or choose an explicit presentation alternative; hidden identifying text is not evidence of readability.',
+      hint: counted ? 'Make the picture taller to show more, or sort and limit the rows to the ones that matter.'
+        : 'Provide more room or choose an explicit presentation alternative; hidden identifying text is not evidence of readability.',
     });
   }
 }

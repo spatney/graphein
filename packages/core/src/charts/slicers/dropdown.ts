@@ -3,46 +3,30 @@
  *
  * Emits a `set` selection (`{ field, values }`) and auto-wires to any visual
  * filtering/highlighting on its param. A closed trigger summarizes the choice;
- * clicking opens a themed popover of options.
+ * clicking opens a themed popover of options. The trigger keeps the keyboard focus
+ * throughout and points assistive tech at the active option.
  */
 
 import type { Surface } from '../../render/surface';
 import type { Size } from '../../types';
 import type { ChartSpec, DropdownSlicerSpec } from '../../spec/types';
 import type { ThemeTokens } from '../../theme';
-import type { SetSelection } from '../../spec/selection';
 import type { RenderContext } from '../index';
-import { drawTitleBlock } from '../chrome';
-import {
-  makeOptionRow,
-  makePopover,
-  makeSelectButton,
-  mountSlicerShell,
-  positionPopover,
-} from '../../render/controls';
-import { formatValue } from '../../format';
-import { toKey } from '../../util/data';
+import { CONTROL_HEIGHT, makePopover, makeSelectButton, positionPopover } from '../../render/controls';
+import { formatValue, inLocale, word } from '../../format';
 import { fontString } from '../../render/text';
 import {
-  currentValue,
-  publish,
-  slicerLabel,
-  slicerOptions,
-  slicerOptionRecords,
-  observeSlicer,
+  drawSlicerLabel,
   optionMatches,
-  paintSlicerText,
   paintSlicerFieldSnapshot,
+  slicerChoices,
+  slicerLabel,
+  type SlicerChoices,
+  type SlicerOption,
 } from './common';
+import { choiceReader, drawSlicer, type SlicerMount, type SlicerWidget } from './control';
+import { mountOptionList, type OptionList } from './optionList';
 import { nextDomId } from '../domIds';
-
-/**
- * Tracks the open popover per surface so a re-render (e.g. a dashboard view
- * redrawing after its own selection changes) tears down the previous menu —
- * the popover lives on `document.body`, outside the surface, so clearing the
- * surface alone would otherwise orphan it.
- */
-const openMenus = new WeakMap<Surface, () => void>();
 
 export function drawDropdown(
   surface: Surface,
@@ -53,298 +37,201 @@ export function drawDropdown(
 ): void {
   surface.evidence?.begin('control');
   const s = spec as DropdownSlicerSpec;
-  if (surface.headless) {
-    drawDropdownCanvas(surface, s, tokens, size, context);
-    return;
-  }
-  openMenus.get(surface)?.();
-  const state = createDropdownState(surface, s, tokens, size, context);
-  bindDropdownTrigger(state);
-  refreshDropdownChrome(state);
-  observeSlicer(surface, state.shell.host, () => [state.trigger], tokens, size, s.title);
+  if (surface.headless) drawDropdownCanvas(surface, s, tokens, size, context);
+  else drawSlicer({ surface, spec: s, tokens, size, context }, CONTROL_HEIGHT, buildDropdown);
 }
 
-interface DropdownState {
-  surface: Surface;
-  spec: DropdownSlicerSpec;
-  tokens: ThemeTokens;
-  context?: RenderContext;
-  shell: ReturnType<typeof mountSlicerShell>;
-  optionRecords: ReturnType<typeof slicerOptionRecords>;
-  options: unknown[];
-  display(value: unknown): string;
-  placeholder: string;
-  selected: Set<string>;
-  trigger: HTMLButtonElement;
-  listId: string;
-  pop: HTMLDivElement | null;
+interface DropdownState extends SlicerMount<DropdownSlicerSpec>, SlicerChoices {
+  readonly trigger: HTMLButtonElement;
+  readonly listId: string;
+  menu: { pop: HTMLDivElement; list: OptionList; close(): void } | null;
   activeIndex: number;
   typeAhead: string;
   typeTimer?: ReturnType<typeof setTimeout>;
-  rowHeight: number;
-  windowed: boolean;
-  reposition(): void;
-  onOutside(e: PointerEvent): void;
-  onKey(e: KeyboardEvent): void;
+  /** What an option, and the closed control, say in the chart's locale. */
+  readonly label: typeof display;
+  readonly summary: typeof summaryOf;
 }
 
-function createDropdownState(
-  surface: Surface, spec: DropdownSlicerSpec, tokens: ThemeTokens, size: Size, context?: RenderContext,
-): DropdownState {
-  const shell = mountSlicerShell(surface, tokens, size, { title: spec.title, label: slicerLabel(spec) });
-  const optionRecords = slicerOptionRecords(spec, context);
-  const current = currentValue(spec, context) as SetSelection | null;
-  const selected = new Set((current?.kind === 'set' ? current.values : []).map((v) => toKey(v)));
-  const options = optionRecords.map((o) => o.value);
-  const display = (v: unknown): string => formatValue(v, undefined) || '—';
-  const trigger = makeSelectButton(tokens, dropdownSummary(options, selected, display, spec));
-  const listId = nextDomId('dropdown', surface);
+function buildDropdown(mount: SlicerMount<DropdownSlicerSpec>): SlicerWidget<DropdownSlicerSpec> {
+  const { frame: { surface, tokens }, shell } = mount;
+  const state: DropdownState = {
+    ...mount, options: [], selected: new Set(), menu: null, activeIndex: 0, typeAhead: '',
+    trigger: makeSelectButton(tokens, ''), listId: nextDomId('dropdown', surface),
+    label: inLocale(display), summary: inLocale(summaryOf),
+  };
+  const { trigger, listId } = state;
   trigger.setAttribute('role', 'combobox');
+  trigger.setAttribute('aria-label', slicerLabel(mount.frame.spec));
   trigger.setAttribute('aria-haspopup', 'listbox');
   trigger.setAttribute('aria-expanded', 'false');
   trigger.setAttribute('aria-controls', listId);
+  trigger.addEventListener('click', () => (state.menu ? state.menu.close() : openMenu(state)));
+  trigger.addEventListener('keydown', (e) => handleKey(state, e));
   shell.body.appendChild(trigger);
-  const state = {
-    surface, spec, tokens, context, shell, optionRecords, options, display,
-    placeholder: spec.placeholder ?? (spec.multiple ? 'Any' : 'All'), selected, trigger, listId,
-    pop: null, activeIndex: Math.max(0, optionRecords.findIndex((o) => selected.has(o.key))),
-    typeAhead: '', rowHeight: 30, windowed: optionRecords.length > 200,
-  } as DropdownState;
-  state.reposition = () => repositionDropdown(state);
-  state.onOutside = (e) => {
-    if (state.pop && !state.pop.contains(e.target as Node) && !state.trigger.contains(e.target as Node)) {
-      closeDropdownMenu(state);
-    }
+  const readChoices = choiceReader();
+  return {
+    sync(frame) {
+      state.frame = frame;
+      const active = state.options[state.activeIndex]?.key;
+      Object.assign(state, readChoices(frame.spec, frame.context));
+      state.activeIndex = Math.max(0, state.options.findIndex((option) => option.key === active));
+      refresh(state);
+    },
+    controls: () => [trigger],
+    dispose: () => state.menu?.close(),
   };
-  state.onKey = (e) => {
-    if (e.key === 'Escape' && state.pop) {
-      closeDropdownMenu(state);
-      state.trigger.focus();
-    }
-  };
-  return state;
 }
 
-function dropdownSummary(
-  options: readonly unknown[], selected: Set<string>, display: (value: unknown) => string, spec: DropdownSlicerSpec,
-): string {
-  const placeholder = spec.placeholder ?? (spec.multiple ? 'Any' : 'All');
-  if (selected.size === 0) return placeholder;
-  const picks = options.filter((o) => selected.has(toKey(o)));
-  if (picks.length === 1) return display(picks[0]);
-  return spec.multiple ? `${picks.length} selected` : display(picks[0]);
+const display = (value: unknown): string => formatValue(value, undefined) || '—';
+
+/** What the closed control says: the pick, how many there are, or the placeholder. */
+function summaryOf({ options, selected }: SlicerChoices, spec: DropdownSlicerSpec): string {
+  if (selected.size === 0) return spec.placeholder ?? word(spec.multiple ? 'Any' : 'All');
+  const picks = options.filter((option) => selected.has(option.key));
+  return picks.length === 1 || !spec.multiple ? display(picks[0].value) : word('{n} selected', { n: picks.length });
 }
 
-function refreshDropdownChrome(state: DropdownState): void {
-  (state.trigger.firstChild as HTMLElement).textContent =
-    dropdownSummary(state.options, state.selected, state.display, state.spec);
-  state.shell.setClear(state.selected.size ? () => clearDropdown(state) : null);
+function refresh(state: DropdownState): void {
+  (state.trigger.firstChild as HTMLElement).textContent = state.summary(state, state.frame.spec);
+  state.shell.setClear(state.selected.size ? () => {
+    state.menu?.close();
+    select(state, new Set());
+  } : null);
+  state.menu?.list.show(state.options, state.selected);
 }
 
-function emitDropdown(state: DropdownState): void {
-  const values = state.options.filter((o) => state.selected.has(toKey(o)));
-  publish(state.spec, state.context, values.length ? { kind: 'set', field: state.spec.field, values } : null);
-  refreshDropdownChrome(state);
+/** Publish the options with these keys as the selection. */
+function select(state: DropdownState, keys: ReadonlySet<string>): void {
+  state.selected = new Set(keys);
+  const values = state.options.filter((option) => keys.has(option.key)).map((option) => option.value);
+  state.publish(values.length ? { kind: 'set', field: state.frame.spec.field, values } : null);
+  refresh(state);
 }
 
-function clearDropdown(state: DropdownState): void {
-  state.selected.clear();
-  closeDropdownMenu(state);
-  emitDropdown(state);
-}
-
-function closeDropdownMenu(state: DropdownState): void {
-  const pop = state.pop;
-  if (!pop) return;
-  pop.remove();
-  state.pop = null;
-  state.trigger.setAttribute('aria-expanded', 'false');
-  state.trigger.removeAttribute('aria-activedescendant');
-  if (state.typeTimer) clearTimeout(state.typeTimer);
-  state.typeTimer = undefined;
-  state.typeAhead = '';
-  document.removeEventListener('pointerdown', state.onOutside, true);
-  document.removeEventListener('keydown', state.onKey, true);
-  window.removeEventListener('scroll', state.reposition, true);
-  window.removeEventListener('resize', state.reposition);
-  openMenus.delete(state.surface);
-}
-
-function repositionDropdown(state: DropdownState): void {
-  if (!state.pop) return;
-  if (!state.trigger.isConnected) {
-    closeDropdownMenu(state);
+function toggleOption(state: DropdownState, option: SlicerOption | undefined): void {
+  if (!option) return;
+  const { selected } = state;
+  if (state.frame.spec.multiple) {
+    const keys = new Set(selected);
+    if (!keys.delete(option.key)) keys.add(option.key);
+    select(state, keys);
     return;
   }
-  positionPopover(state.pop, state.trigger);
+  select(state, new Set(selected.has(option.key) && selected.size === 1 ? [] : [option.key]));
+  state.menu?.close();
 }
 
-function openDropdownMenu(state: DropdownState): void {
-  if (state.pop) {
-    closeDropdownMenu(state);
-    return;
-  }
-  if (state.context?.signal?.aborted) return;
-  const pop = makePopover(state.tokens);
-  state.pop = pop;
-  pop.id = state.listId;
+function openMenu(state: DropdownState): void {
+  const { trigger, listId, frame: { spec, tokens } } = state;
+  const pop = makePopover(tokens);
+  pop.id = listId;
   pop.setAttribute('role', 'listbox');
-  pop.setAttribute('aria-label', slicerLabel(state.spec));
-  if (state.spec.multiple) pop.setAttribute('aria-multiselectable', 'true');
-  pop.addEventListener('scroll', () => renderDropdownOptions(state));
-  pop.addEventListener('keydown', (e) => handleDropdownListKey(state, e));
+  pop.setAttribute('aria-label', slicerLabel(spec));
+  if (spec.multiple) pop.setAttribute('aria-multiselectable', 'true');
+  // Clicking an option must not take the focus: the menu's keyboard lives on the trigger.
+  // A label hands it to its checkbox even so, just before the click reaches us.
+  pop.addEventListener('mousedown', (e) => e.preventDefault());
+  pop.addEventListener('click', () => trigger.focus({ preventScroll: true }));
+  const list = mountOptionList(pop, {
+    tokens, checkbox: spec.multiple === true, label: state.label,
+    toggle: (option) => {
+      state.activeIndex = state.options.findIndex(({ key }) => key === option.key);
+      toggleOption(state, option);
+    },
+    decorate: (row, index) => decorateOption(state, row, index),
+  });
+  const reposition = (e?: Event): void => {
+    if (e?.target instanceof Node && pop.contains(e.target)) return;
+    if (trigger.isConnected) positionPopover(pop, trigger);
+    else close();
+  };
+  const onOutside = (e: Event): void => {
+    if (!pop.contains(e.target as Node) && !trigger.contains(e.target as Node)) close();
+  };
+  const onEscape = (e: KeyboardEvent): void => {
+    if (e.key !== 'Escape') return;
+    close();
+    trigger.focus();
+  };
+  const close = (): void => {
+    pop.remove();
+    state.menu = null;
+    trigger.setAttribute('aria-expanded', 'false');
+    trigger.removeAttribute('aria-activedescendant');
+    clearTimeout(state.typeTimer);
+    state.typeAhead = '';
+    document.removeEventListener('pointerdown', onOutside, true);
+    document.removeEventListener('keydown', onEscape, true);
+    window.removeEventListener('scroll', reposition, true);
+    window.removeEventListener('resize', reposition);
+  };
   // Portal to the document body so the menu floats above any clipping
   // ancestor (e.g. the dashboard view cell's `overflow:hidden`).
   document.body.appendChild(pop);
-  positionPopover(pop, state.trigger);
-  renderDropdownOptions(state);
-  state.trigger.setAttribute('aria-expanded', 'true');
-  openMenus.set(state.surface, () => closeDropdownMenu(state));
-  document.addEventListener('pointerdown', state.onOutside, true);
-  document.addEventListener('keydown', state.onKey, true);
-  window.addEventListener('scroll', state.reposition, true);
-  window.addEventListener('resize', state.reposition);
+  positionPopover(pop, trigger);
+  state.menu = { pop, list, close };
+  state.activeIndex = Math.max(0, state.options.findIndex((option) => state.selected.has(option.key)));
+  list.show(state.options, state.selected);
+  list.reveal(state.activeIndex);
+  trigger.setAttribute('aria-expanded', 'true');
+  // Safari doesn't focus a clicked button.
+  trigger.focus({ preventScroll: true });
+  document.addEventListener('pointerdown', onOutside, true);
+  document.addEventListener('keydown', onEscape, true);
+  window.addEventListener('scroll', reposition, true);
+  window.addEventListener('resize', reposition);
 }
 
-function activateDropdownOption(state: DropdownState, index: number): void {
-  if (!state.pop || state.optionRecords.length === 0) return;
-  state.activeIndex = Math.max(0, Math.min(state.optionRecords.length - 1, index));
-  if (state.windowed) {
-    const top = state.activeIndex * state.rowHeight;
-    const bottom = top + state.rowHeight;
-    if (top < state.pop.scrollTop) state.pop.scrollTop = top;
-    else if (bottom > state.pop.scrollTop + state.pop.clientHeight) {
-      state.pop.scrollTop = bottom - state.pop.clientHeight;
-    }
-  }
-  renderDropdownOptions(state);
+function decorateOption(state: DropdownState, row: HTMLElement, index: number): void {
+  const active = index === state.activeIndex;
+  row.id = `${state.listId}-option-${index}`;
+  row.setAttribute('role', 'option');
+  const box = row.querySelector('input');
+  if (box) box.tabIndex = -1;
+  row.style.outline = active ? `2px solid ${state.frame.tokens.color.accent}` : '';
+  row.style.outlineOffset = active ? '-2px' : '';
+  if (active) state.trigger.setAttribute('aria-activedescendant', row.id);
 }
 
-function chooseDropdownOption(state: DropdownState, index: number): void {
-  const opt = state.optionRecords[index];
-  if (!opt) return;
-  if (state.spec.multiple) {
-    if (state.selected.has(opt.key)) state.selected.delete(opt.key);
-    else state.selected.add(opt.key);
-    emitDropdown(state);
-    renderDropdownOptions(state);
-    return;
-  }
-  if (state.selected.has(opt.key) && state.selected.size === 1) state.selected.clear();
-  else {
-    state.selected.clear();
-    state.selected.add(opt.key);
-  }
-  emitDropdown(state);
-  closeDropdownMenu(state);
+function activateOption(state: DropdownState, index: number): void {
+  if (!state.menu || state.options.length === 0) return;
+  state.activeIndex = Math.max(0, Math.min(state.options.length - 1, index));
+  // Scroll first: a long menu only mounts the rows around the viewport.
+  state.menu.list.reveal(state.activeIndex);
+  state.menu.list.show(state.options, state.selected);
 }
 
-function typeAheadDropdown(state: DropdownState, char: string): void {
-  if (state.typeTimer) clearTimeout(state.typeTimer);
+function typeAhead(state: DropdownState, char: string): void {
+  clearTimeout(state.typeTimer);
   state.typeAhead += char;
   state.typeTimer = setTimeout(() => {
     state.typeAhead = '';
   }, 700);
-  const start = state.activeIndex + 1;
-  for (let offset = 0; offset < state.optionRecords.length; offset += 1) {
-    const i = (start + offset) % state.optionRecords.length;
-    if (optionMatches(state.display(state.optionRecords[i].value), state.typeAhead)) {
-      activateDropdownOption(state, i);
-      break;
-    }
+  const { options, activeIndex } = state;
+  for (let offset = 1; offset <= options.length; offset++) {
+    const i = (activeIndex + offset) % options.length;
+    if (optionMatches(state.label(options[i].value), state.typeAhead)) return activateOption(state, i);
   }
 }
 
-function renderDropdownOptions(state: DropdownState): void {
-  const pop = state.pop;
-  if (!pop) return;
-  pop.replaceChildren();
-  const height = pop.clientHeight || Number.parseFloat(pop.style.maxHeight) || 240;
-  const start = state.windowed ? Math.max(0, Math.floor(pop.scrollTop / state.rowHeight) - 4) : 0;
-  const count = state.windowed ? Math.ceil(height / state.rowHeight) + 8 : state.optionRecords.length;
-  const end = Math.min(state.optionRecords.length, start + count);
-  appendDropdownSpacer(pop, state, start);
-  for (let i = start; i < end; i += 1) pop.appendChild(dropdownOptionRow(state, i));
-  appendDropdownSpacer(pop, state, state.optionRecords.length - end);
-}
+const MOVES: Record<string, number | undefined> = { ArrowDown: 1, ArrowUp: -1 };
 
-function appendDropdownSpacer(pop: HTMLDivElement, state: DropdownState, rows: number): void {
-  if (!state.windowed || rows <= 0) return;
-  const spacer = document.createElement('div');
-  spacer.style.height = `${rows * state.rowHeight}px`;
-  pop.appendChild(spacer);
+function handleKey(state: DropdownState, e: KeyboardEvent): void {
+  const wasOpen = state.menu !== null;
+  const move = MOVES[e.key];
+  const edge = e.key === 'Home' ? 0 : e.key === 'End' ? state.options.length - 1 : undefined;
+  const confirms = e.key === 'Enter' || e.key === ' ';
+  const types = e.key.length === 1 && e.key !== ' ' && !e.ctrlKey && !e.metaKey && !e.altKey;
+  if (e.key === 'Tab') state.menu?.close();
+  if (move === undefined && edge === undefined && !confirms && !types) return;
+  if (!types) e.preventDefault();
+  if (!wasOpen) openMenu(state);
+  if (move !== undefined) activateOption(state, state.activeIndex + move);
+  else if (edge !== undefined) activateOption(state, edge);
+  else if (types) typeAhead(state, e.key);
+  else if (wasOpen) toggleOption(state, state.options[state.activeIndex]);
 }
-
-function dropdownOptionRow(state: DropdownState, index: number): HTMLElement {
-  const opt = state.optionRecords[index];
-  const row = makeOptionRow(state.tokens, {
-    label: state.display(opt.value),
-    selected: state.selected.has(opt.key),
-    checkbox: state.spec.multiple === true,
-    onToggle: () => chooseDropdownOption(state, index),
-  });
-  row.id = `${state.listId}-option-${index}`;
-  row.setAttribute('role', 'option');
-  row.setAttribute('aria-selected', String(state.selected.has(opt.key)));
-  row.setAttribute('aria-setsize', String(state.optionRecords.length));
-  row.setAttribute('aria-posinset', String(index + 1));
-  row.style.height = `${state.rowHeight}px`;
-  row.style.boxSizing = 'border-box';
-  if (index === state.activeIndex) {
-    row.style.outline = `2px solid ${state.tokens.color.accent}`;
-    row.style.outlineOffset = '-2px';
-    state.trigger.setAttribute('aria-activedescendant', row.id);
-  }
-  return row;
-}
-
-function handleDropdownListKey(state: DropdownState, e: KeyboardEvent): void {
-  if (e.key === 'ArrowDown') {
-    e.preventDefault();
-    activateDropdownOption(state, state.activeIndex + 1);
-  } else if (e.key === 'ArrowUp') {
-    e.preventDefault();
-    activateDropdownOption(state, state.activeIndex - 1);
-  } else if (e.key === 'Home') {
-    e.preventDefault();
-    activateDropdownOption(state, 0);
-  } else if (e.key === 'End') {
-    e.preventDefault();
-    activateDropdownOption(state, state.optionRecords.length - 1);
-  } else if (e.key === 'Enter' || e.key === ' ') {
-    e.preventDefault();
-    chooseDropdownOption(state, state.activeIndex);
-  } else if (e.key.length === 1 && !e.ctrlKey && !e.metaKey && !e.altKey) {
-    typeAheadDropdown(state, e.key);
-  }
-}
-
-function bindDropdownTrigger(state: DropdownState): void {
-  state.trigger.addEventListener('click', () => openDropdownMenu(state));
-  state.trigger.addEventListener('keydown', (e) => handleDropdownTriggerKey(state, e));
-  state.context?.signal?.addEventListener('abort', () => closeDropdownMenu(state), { once: true });
-}
-
-function handleDropdownTriggerKey(state: DropdownState, e: KeyboardEvent): void {
-  const openKeys = ['ArrowDown', 'ArrowUp', 'Home', 'End', 'Enter', ' '];
-  if (openKeys.includes(e.key)) {
-    e.preventDefault();
-    const wasOpen = !!state.pop;
-    if (!state.pop) openDropdownMenu(state);
-    const delta = e.key === 'ArrowDown' ? 1 : e.key === 'ArrowUp' ? -1 : 0;
-    if (state.pop && delta) handleDropdownListKey(state, new KeyboardEvent('keydown', { key: e.key }));
-    if (state.pop && (e.key === 'Home' || e.key === 'End')) {
-      handleDropdownListKey(state, new KeyboardEvent('keydown', { key: e.key }));
-    }
-    if (state.pop && wasOpen && (e.key === 'Enter' || e.key === ' ')) {
-      handleDropdownListKey(state, new KeyboardEvent('keydown', { key: e.key }));
-    }
-  } else if (e.key.length === 1 && !e.ctrlKey && !e.metaKey && !e.altKey) {
-    if (!state.pop) openDropdownMenu(state);
-    if (state.pop) typeAheadDropdown(state, e.key);
-  }
-}
-
 function drawDropdownCanvas(
   surface: Surface,
   s: DropdownSlicerSpec,
@@ -352,20 +239,10 @@ function drawDropdownCanvas(
   size: Size,
   context?: RenderContext,
 ): void {
-  const rect = drawTitleBlock(surface, tokens, size, s.title ?? slicerLabel(s));
-  const options = slicerOptions(s, context);
-  const display = (v: unknown): string => formatValue(v, undefined) || '—';
-  const placeholder = s.placeholder ?? (s.multiple ? 'Any' : 'All');
-  const current = currentValue(s, context) as SetSelection | null;
-  const selected = new Set((current?.kind === 'set' ? current.values : []).map((v) => toKey(v)));
-  const picks = options.filter((o) => selected.has(toKey(o)));
-  const label = selected.size === 0
-    ? placeholder
-    : picks.length === 1
-      ? display(picks[0])
-      : s.multiple
-        ? `${picks.length} selected`
-        : display(picks[0]);
+  const rect = drawSlicerLabel(surface, s, tokens, size, CONTROL_HEIGHT);
+  const choices = slicerChoices(s, context);
+  const { selected } = choices;
+  const label = summaryOf(choices, s);
 
   const h = Math.min(42, Math.max(32, rect.height));
   const y = rect.y + Math.max(0, (rect.height - h) * 0.12);
@@ -374,14 +251,14 @@ function drawDropdownCanvas(
     rect, y, height: h, text: label, font, active: selected.size > 0, textMuted: selected.size === 0,
     rightInset: tokens.spacing.sm * 4 + 14,
   });
-  paintSlicerText(surface, {
-    x: rect.x + rect.width - tokens.spacing.sm,
-    y: y + h / 2,
-    text: '▾',
-    font,
-    color: tokens.color.textMuted,
-    size: tokens.font.size.base,
-    align: 'right',
-    baseline: 'middle',
-  });
+  // Drawn, because fonts on a server often lack the arrow character.
+  const { ctx } = surface.marks;
+  const right = rect.x + rect.width - tokens.spacing.md;
+  ctx.fillStyle = tokens.color.textMuted;
+  ctx.beginPath();
+  ctx.moveTo(right - 8, y + h / 2 - 2);
+  ctx.lineTo(right, y + h / 2 - 2);
+  ctx.lineTo(right - 4, y + h / 2 + 3);
+  ctx.closePath();
+  ctx.fill();
 }

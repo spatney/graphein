@@ -109,22 +109,29 @@ describe('drawSearch', () => {
     expect(c.store.get('customer')).toBeNull();
   });
 
-  it('flushes pending debounced input on redraw abort', () => {
+  it('keeps half-typed input through a redraw, until a query is set elsewhere', () => {
     vi.useFakeTimers();
     const spec = { type: 'search', field: 'customer', data: rows, debounce: 200 } as const;
     const s = surface();
-    const controller = new AbortController();
-    const c = { ...context(), signal: controller.signal };
-
+    const c = context();
     drawSearch(s, spec, tokens, size, c);
     const input = s.overlay.querySelector('input') as HTMLInputElement;
-    input.value = 'Ada';
+    input.value = 'Ad';
     input.dispatchEvent(new Event('input', { bubbles: true }));
 
-    controller.abort('redraw');
-    expect(c.store.get('customer')).toEqual({ kind: 'text', field: 'customer', query: 'Ada' });
+    drawSearch(s, spec, tokens, size, c);
+    expect(s.overlay.querySelector('input')).toBe(input);
+    expect(input.value).toBe('Ad');
     vi.advanceTimersByTime(200);
-    expect(c.store.get('customer')).toEqual({ kind: 'text', field: 'customer', query: 'Ada' });
+    expect(c.store.get('customer')).toMatchObject({ query: 'Ad' });
+
+    input.value = 'Ada';
+    input.dispatchEvent(new Event('input', { bubbles: true }));
+    c.store.set('customer', null);
+    drawSearch(s, spec, tokens, size, c);
+    expect(input.value).toBe('');
+    vi.advanceTimersByTime(200);
+    expect(c.store.get('customer')).toBeNull();
   });
 
   it('cancels pending debounced input on destroy abort', () => {

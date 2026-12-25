@@ -10,17 +10,25 @@
  *     (doubles as alt-text — no LLM).
  *   - auto-insight annotations turn the same `PointRef`s into on-chart callouts.
  *
- * The analysis is a pure function of the spec; it reads rows as-is (charts plot
- * rows in data order, so first/last reflect data order) and never mutates input.
+ * The analysis is a pure function of the spec and never mutates input. A line is
+ * drawn left to right whatever order its rows come in, so first/last follow a
+ * continuous x axis; categories keep data order. The runtime analyzes the rows it
+ * already prepared via {@link analyzeRows}; the public {@link analyzeChart} first
+ * runs the spec's own `transform` and literal `filter`, so both describe what the
+ * chart draws.
  */
 
 import type { ChartSpec, ChartType, Encoding, FieldDef, ValueRef } from '../spec/types';
 import { CHART_DEFINITIONS, chartTypesWhere } from '../spec/chartDefinitions';
 import type { Datum, FieldType } from '../types';
-import { accessor, toNumber, toKey, inferType } from '../util/data';
+import { accessor, extentOf, toNumber, toKey, toTime, inferType } from '../util/data';
 import { prettyDate } from '../format';
 import { aggregateValues } from '../pivot';
 import { pearsonCorrelation, tukeyFences } from '../util/math';
+import { encodingAggregate } from '../spec/encodingAggregate';
+import { applyTransforms } from '../spec/transform';
+import { filterRows } from '../interaction/predicate';
+import { resolveFilterValues } from '../interaction/select';
 
 /** A single salient point in a series: its value, its x-label, and row index. */
 export interface PointRef {
@@ -28,7 +36,7 @@ export interface PointRef {
   label: string;
   /** The numeric value at this point. */
   value: number;
-  /** Index of the originating row within its series. */
+  /** Position within its series, in drawing order. */
   index: number;
   /**
    * The raw x-axis domain value (a `Date`, string, or number) for this point,
@@ -74,10 +82,12 @@ export interface CategoryInsights {
   top: PointRef;
   /** The smallest category. */
   bottom: PointRef;
-  /** `top.value / total` (0..1), or 0 when the total is not positive. */
+  /** `top.value / total` (0..1), or 0 when averages or values of both signs make a share meaningless. */
   topShare: number;
   /** Repeated category labels in row-preserving charts. */
   duplicateCategories?: string[];
+  /** Categories beyond the 1.5×IQR Tukey fences, when the caller asked for them. */
+  outliers?: PointRef[];
 }
 
 /** Relationship facts for an x/y point cloud. */
@@ -140,6 +150,87 @@ function num(v: unknown): number | null {
   return Number.isFinite(n) ? n : null;
 }
 
+/** What a caller reads, so facts that need a full sort are only computed for those that do. */
+export interface AnalyzeOptions {
+  outliers?: boolean;
+  /** False when the rows hold averages or the like, whose sum means nothing. */
+  additive?: boolean;
+}
+
+/** One ordered series. Labels and raw x values are resolved only for its few notable points. */
+interface SeriesSource {
+  key: string;
+  values: readonly number[];
+  label(index: number): string;
+  raw?(index: number): unknown;
+}
+
+function seriesFacts(source: SeriesSource, options: AnalyzeOptions): SeriesInsights | null {
+  const { key, values } = source;
+  let count = 0;
+  let sum = 0;
+  let first = -1;
+  let last = -1;
+  let min = -1;
+  let max = -1;
+  let jumpFrom = -1;
+  let jumpTo = -1;
+  let jump = 0;
+  for (let i = 0; i < values.length; i++) {
+    const v = values[i];
+    if (!Number.isFinite(v)) continue;
+    if (count === 0) first = min = max = i;
+    else {
+      if (v < values[min]) min = i;
+      if (v > values[max]) max = i;
+      const delta = v - values[last];
+      if (jumpTo < 0 || Math.abs(delta) > Math.abs(jump)) {
+        jump = delta;
+        jumpFrom = last;
+        jumpTo = i;
+      }
+    }
+    last = i;
+    sum += v;
+    count++;
+  }
+  if (count === 0) return null;
+
+  const point = (index: number): PointRef => ({
+    label: source.label(index),
+    value: values[index],
+    index,
+    raw: source.raw?.(index),
+  });
+  const netChange = values[last] - values[first];
+  const range = values[max] - values[min];
+  const flatBand = Math.max(Math.abs(range) * 1e-6, FLAT_EPSILON);
+
+  const outliers: PointRef[] = [];
+  const fences = options.outliers ? tukeyFences(values) : null;
+  if (fences) {
+    for (let i = 0; i < values.length; i++) {
+      if (Number.isFinite(values[i]) && (values[i] < fences.lo || values[i] > fences.hi)) outliers.push(point(i));
+    }
+  }
+
+  return {
+    key,
+    count,
+    first: point(first),
+    last: point(last),
+    min: point(min),
+    max: point(max),
+    mean: sum / count,
+    sum,
+    netChange,
+    pctChange: values[first] !== 0 ? netChange / Math.abs(values[first]) : null,
+    direction: netChange > flatBand ? 'up' : netChange < -flatBand ? 'down' : 'flat',
+    biggestJump: jumpTo < 0 ? null : { from: point(jumpFrom), to: point(jumpTo), delta: jump },
+    outliers,
+  };
+}
+
 /**
  * Compute trend + spread insights for a parallel `values`/`labels` series.
  * Returns `null` when there are no finite values.
@@ -150,45 +241,10 @@ export function computeSeriesInsights(
   key = '',
   raws?: readonly unknown[],
 ): SeriesInsights | null {
-  const pts: PointRef[] = [];
-  for (let i = 0; i < values.length; i++) {
-    const v = values[i];
-    if (Number.isFinite(v)) pts.push({ label: labels[i] ?? String(i), value: v, index: i, raw: raws?.[i] });
-  }
-  if (pts.length === 0) return null;
-
-  let min = pts[0];
-  let max = pts[0];
-  let sum = 0;
-  for (const p of pts) {
-    if (p.value < min.value) min = p;
-    if (p.value > max.value) max = p;
-    sum += p.value;
-  }
-  const first = pts[0];
-  const last = pts[pts.length - 1];
-  const mean = sum / pts.length;
-  const netChange = last.value - first.value;
-  const pctChange = first.value !== 0 ? netChange / Math.abs(first.value) : null;
-
-  const range = max.value - min.value;
-  const flatBand = Math.max(Math.abs(range) * 1e-6, FLAT_EPSILON);
-  const direction: SeriesInsights['direction'] =
-    netChange > flatBand ? 'up' : netChange < -flatBand ? 'down' : 'flat';
-
-  let biggestJump: SeriesInsights['biggestJump'] = null;
-  for (let i = 1; i < pts.length; i++) {
-    const delta = pts[i].value - pts[i - 1].value;
-    if (biggestJump === null || Math.abs(delta) > Math.abs(biggestJump.delta)) {
-      biggestJump = { from: pts[i - 1], to: pts[i], delta };
-    }
-  }
-
-  let outliers: PointRef[] = [];
-  const fences = tukeyFences(pts.map((p) => p.value));
-  if (fences) outliers = pts.filter((p) => p.value < fences.lo || p.value > fences.hi);
-
-  return { key, count: pts.length, first, last, min, max, mean, sum, netChange, pctChange, direction, biggestJump, outliers };
+  return seriesFacts(
+    { key, values, label: (i) => labels[i] ?? String(i), raw: (i) => raws?.[i] },
+    { outliers: true },
+  );
 }
 
 function fieldTitle(f: FieldDef | undefined): string | undefined {
@@ -240,6 +296,7 @@ function analyzeHistogramSpec(
   rows: readonly Datum[],
   enc: Encoding | undefined,
   base: Pick<ChartInsights, 'type' | 'rowCount'>,
+  options: AnalyzeOptions,
 ): ChartInsights | null {
   const xf = enc?.x;
   if (!xf) return null;
@@ -249,7 +306,7 @@ function analyzeHistogramSpec(
     const v = num(read(d));
     if (v !== null) values.push(v);
   }
-  const dist = computeSeriesInsights(values, values.map(String), xf.field);
+  const dist = seriesFacts({ key: xf.field, values, label: (i) => String(values[i]) }, options);
   if (!dist) return null;
   return {
     ...base,
@@ -282,8 +339,8 @@ function analyzeScatterSpec(
     }
   }
   if (xs.length === 0) return null;
-  const xExtent: [number, number] = [Math.min(...xs), Math.max(...xs)];
-  const yExtent: [number, number] = [Math.min(...ys), Math.max(...ys)];
+  const xExtent = extentOf(xs)!;
+  const yExtent = extentOf(ys)!;
   return {
     ...base,
     family: 'scatter',
@@ -295,68 +352,67 @@ function analyzeScatterSpec(
   };
 }
 
+/** Top, bottom and total of the values a categorical chart draws, in drawing order. */
+function categoryFacts(points: readonly PointRef[], options: AnalyzeOptions): CategoryInsights | null {
+  if (points.length === 0) return null;
+  let total = 0;
+  let top = points[0];
+  let bottom = points[0];
+  for (const point of points) {
+    total += point.value;
+    if (point.value > top.value) top = point;
+    if (point.value < bottom.value) bottom = point;
+  }
+  const fences = options.outliers ? tukeyFences(points.map((point) => point.value)) : null;
+  return {
+    count: points.length,
+    total,
+    top,
+    bottom,
+    topShare: options.additive !== false && bottom.value >= 0 && total > 0 ? top.value / total : 0,
+    ...(options.outliers ? { outliers: fences ? points.filter(({ value }) => value < fences.lo || value > fences.hi) : [] } : {}),
+  };
+}
+
 /** Build a categorical (top/bottom/total) insight. Aggregating charts sum by category; bars preserve rows. */
 function analyzeCategory(
   rows: readonly Datum[],
   categoryField: string,
   measureField: string,
-  aggregate = true,
+  aggregate: boolean,
+  options: AnalyzeOptions,
 ): CategoryInsights | null {
   const readCat = accessor(categoryField);
   const readVal = accessor(measureField);
   if (!aggregate) {
-    const points: PointRef[] = [];
     const counts = new Map<string, number>();
     const duplicates: string[] = [];
+    const points: PointRef[] = [];
     for (const d of rows) {
       const v = num(readVal(d));
       if (v === null) continue;
       const raw = readCat(d);
-      const label = toKey(raw);
-      const seen = counts.get(label) ?? 0;
-      if (seen === 1) duplicates.push(label);
-      counts.set(label, seen + 1);
-      points.push({ label, value: v, index: points.length, raw });
+      const key = toKey(raw);
+      const seen = counts.get(key) ?? 0;
+      if (seen === 1) duplicates.push(xLabel(raw));
+      counts.set(key, seen + 1);
+      points.push({ label: xLabel(raw), value: v, index: points.length, raw });
     }
-    if (points.length === 0) return null;
-    let top = points[0];
-    let bottom = points[0];
-    let total = 0;
-    for (const point of points) {
-      total += point.value;
-      if (point.value > top.value) top = point;
-      if (point.value < bottom.value) bottom = point;
-    }
-    return {
-      count: points.length,
-      total,
-      top,
-      bottom,
-      topShare: total > 0 ? top.value / total : 0,
-      ...(duplicates.length ? { duplicateCategories: duplicates } : {}),
-    };
+    const facts = categoryFacts(points, options);
+    return facts && duplicates.length ? { ...facts, duplicateCategories: duplicates } : facts;
   }
 
-  const totals = new Map<string, number>();
-  const order: string[] = [];
+  const totals = new Map<string, PointRef>();
   for (const d of rows) {
     const v = num(readVal(d));
     if (v === null) continue;
-    const k = toKey(readCat(d));
-    if (!totals.has(k)) order.push(k);
-    totals.set(k, (totals.get(k) ?? 0) + v);
+    const raw = readCat(d);
+    const key = toKey(raw);
+    const point = totals.get(key);
+    if (point) point.value += v;
+    else totals.set(key, { label: xLabel(raw), value: v, index: totals.size, raw });
   }
-  if (order.length === 0) return null;
-  let total = 0;
-  let top: PointRef = { label: order[0], value: totals.get(order[0]) ?? 0, index: 0, raw: order[0] };
-  let bottom: PointRef = { ...top };
-  order.forEach((k, i) => {
-    const value = totals.get(k) ?? 0;
-    total += value;
-    if (value > top.value) top = { label: k, value, index: i, raw: k };
-    if (value < bottom.value) bottom = { label: k, value, index: i, raw: k };
-  });
-  return { count: order.length, total, top, bottom, topShare: total > 0 ? top.value / total : 0 };
+  return categoryFacts([...totals.values()], options);
 }
 
 /** A human-facing x label for a series point. `Date`s become a readable date
@@ -366,37 +422,39 @@ function xLabel(x: unknown): string {
   return x instanceof Date ? prettyDate(x) : toKey(x);
 }
 
-/** Group rows into ordered numeric series for the `series` families. */
+/** Group rows into ordered numeric series. `position` places them on a continuous axis; without it they keep data order. */
 function analyzeSeriesFamily(
   rows: readonly Datum[],
   xField: string,
   yField: string,
   seriesField: string | undefined,
+  position: ((x: unknown) => number) | null,
+  options: AnalyzeOptions,
 ): SeriesInsights[] {
   const readX = accessor(xField);
   const readY = accessor(yField);
   const readS = seriesField ? accessor(seriesField) : null;
-  const groups = new Map<string, { values: number[]; labels: string[]; raws: unknown[] }>();
-  const order: string[] = [];
+  const groups = new Map<string, { values: number[]; raws: unknown[]; at: number[]; ordered: boolean }>();
   for (const d of rows) {
     const y = num(readY(d));
     if (y === null) continue;
+    const x = readX(d);
+    const at = position ? position(x) : 0;
+    if (Number.isNaN(at)) continue;
     const key = readS ? toKey(readS(d)) : '';
     let g = groups.get(key);
-    if (!g) {
-      g = { values: [], labels: [], raws: [] };
-      groups.set(key, g);
-      order.push(key);
-    }
-    const x = readX(d);
+    if (!g) groups.set(key, (g = { values: [], raws: [], at: [], ordered: true }));
+    if (g.at.length && at < g.at[g.at.length - 1]) g.ordered = false;
     g.values.push(y);
-    g.labels.push(xLabel(x));
     g.raws.push(x);
+    g.at.push(at);
   }
   const out: SeriesInsights[] = [];
-  for (const key of order) {
-    const g = groups.get(key)!;
-    const si = computeSeriesInsights(g.values, g.labels, key, g.raws);
+  for (const [key, g] of groups) {
+    const order = g.ordered ? null : g.at.map((_, i) => i).sort((a, b) => g.at[a] - g.at[b]);
+    const values = order ? order.map((i) => g.values[i]) : g.values;
+    const raws = order ? order.map((i) => g.raws[i]) : g.raws;
+    const si = seriesFacts({ key, values, label: (i) => xLabel(raws[i]), raw: (i) => raws[i] }, options);
     if (si) out.push(si);
   }
   return out;
@@ -407,6 +465,7 @@ function analyzeCategorySpec(
   rows: readonly Datum[],
   enc: Encoding | undefined,
   base: Pick<ChartInsights, 'type' | 'rowCount'>,
+  options: AnalyzeOptions,
 ): ChartInsights | null {
   const categoryDefinition = CHART_DEFINITIONS[spec.type].categoryInsight;
   const barIsCategory = spec.type === 'bar' && !enc?.series;
@@ -417,7 +476,7 @@ function analyzeCategorySpec(
       }
     : { cat: enc?.x, measure: enc?.y };
   if (!cfg.cat || !cfg.measure) return null;
-  const category = analyzeCategory(rows, cfg.cat.field, cfg.measure.field, !barIsCategory);
+  const category = analyzeCategory(rows, cfg.cat.field, cfg.measure.field, !barIsCategory, options);
   if (!category) return null;
   return {
     ...base,
@@ -436,11 +495,15 @@ function analyzeSeriesSpec(
   rows: readonly Datum[],
   enc: Encoding | undefined,
   base: Pick<ChartInsights, 'type' | 'rowCount'>,
+  options: AnalyzeOptions,
 ): ChartInsights | null {
   const xf = spec.type === 'waterfall' ? enc?.stage : enc?.x;
   const yf = spec.type === 'waterfall' ? enc?.value : enc?.y;
   if (!xf || !yf) return null;
-  const series = analyzeSeriesFamily(rows, xf.field, yf.field, enc?.series?.field);
+  const xType = xf.type ?? inferType(rows, xf.field);
+  const continuous = spec.type === 'line' || spec.type === 'area';
+  const position = !continuous ? null : xType === 'temporal' ? toTime : xType === 'quantitative' ? toNumber : null;
+  const series = analyzeSeriesFamily(rows, xf.field, yf.field, enc?.series?.field, position, options);
   if (series.length === 0) return null;
   const result: ChartInsights = {
     ...base,
@@ -465,12 +528,29 @@ function analyzeSeriesSpec(
   return result;
 }
 
+/** What a chart draws on its own: its rows after transforms, literal filters (a param has no selection yet) and aggregates, with the spec that reads them. */
+export function drawnRows(spec: ChartSpec): { spec: ChartSpec; rows: Datum[]; additive: boolean } {
+  const rows = filterRows(applyTransforms(spec.transform, rowsOf(spec)), resolveFilterValues(spec.filter, undefined));
+  const grouping = encodingAggregate(spec);
+  if (!grouping) return { spec, rows, additive: true };
+  return { spec: grouping.spec, rows: applyTransforms(grouping.steps, rows), additive: grouping.additive };
+}
+
 /**
  * Derive structured insights from a chart spec, or `null` when the chart type
  * carries no summarizable trend (e.g. table, matrix, sankey, maps).
  */
 export function analyzeChart(spec: ChartSpec): ChartInsights | null {
-  const rows = rowsOf(spec);
+  const drawn = drawnRows(spec);
+  return analyzeRows(drawn.spec, drawn.rows, { outliers: true, additive: drawn.additive });
+}
+
+/** {@link analyzeChart} for rows that already went through the spec's transforms and filters. */
+export function analyzeRows(
+  spec: ChartSpec,
+  rows: readonly Datum[],
+  options: AnalyzeOptions = {},
+): ChartInsights | null {
   const type = spec.type;
   const base: Pick<ChartInsights, 'type' | 'rowCount'> = { type, rowCount: rows.length };
   if (rows.length === 0 && !VALUE_TYPES.has(type)) return null;
@@ -484,7 +564,7 @@ export function analyzeChart(spec: ChartSpec): ChartInsights | null {
 
   // --- distribution: histogram (raw values binned by the chart) ---
   if (type === 'histogram') {
-    return analyzeHistogramSpec(rows, enc, base);
+    return analyzeHistogramSpec(rows, enc, base, options);
   }
 
   // --- scatter ---
@@ -495,12 +575,12 @@ export function analyzeChart(spec: ChartSpec): ChartInsights | null {
   // --- category family: pie / funnel / treemap, or bar without a series split ---
   const barIsCategory = type === 'bar' && !enc?.series;
   if (CATEGORY_TYPES.has(type) || barIsCategory) {
-    return analyzeCategorySpec(spec, rows, enc, base);
+    return analyzeCategorySpec(spec, rows, enc, base, options);
   }
 
   // --- series family: line / area / slope / waterfall, and grouped bar ---
   if (SERIES_TYPES.has(type) || type === 'bar') {
-    return analyzeSeriesSpec(spec, rows, enc, base);
+    return analyzeSeriesSpec(spec, rows, enc, base, options);
   }
 
   return null;

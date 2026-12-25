@@ -6,7 +6,7 @@ import { dashboardStressCases } from '../runtime/dashboardStress.fixtures';
 import { stressContext } from '../runtime/stress.context';
 import { LabelLedger, labelsOverlap } from '../render/labelLedger';
 import type { Surface } from '../render/surface';
-import type { LineSpec } from '../spec/types';
+import type { BarSpec, LineSpec } from '../spec/types';
 import { resolveTheme } from '../theme';
 
 const fixture = dashboardStressCases().find((value) => value.id === 'thirteen-view-kpi-first-many')!;
@@ -18,6 +18,8 @@ describe('flat axis labels and title bands', () => {
       ...source, data: fixture.spec.data!,
       encoding: { ...source.encoding, x: { ...source.encoding.x, format: '%b %Y' } },
       legend: { position },
+      // Labels at the exact ends of the data are the ones that could reach into the legend.
+      axes: { x: { tickValues: [0, 6, 11].map((month) => new Date(2024, month, 1).getTime()) } },
     };
     const model = buildCartesianModel(spec, resolveTheme('dark'), { width: 380, height: 460 });
     const ticks = model.xTicks.map((tick) => ({ ...tick }));
@@ -58,5 +60,20 @@ describe('flat axis labels and title bands', () => {
       }
     }
     expect(probe.invalidGeometry).toEqual([]);
+  });
+
+  it.each(['vertical', 'horizontal'] as const)('starts %s axis titles from the padding, not the canvas edge', (orientation) => {
+    const spec: BarSpec = {
+      type: 'bar', orientation, data: [{ team: 'A', tickets: 12 }, { team: 'B', tickets: 30 }],
+      encoding: { x: { field: 'team', title: 'Team' }, y: { field: 'tickets', title: 'Tickets' } },
+      padding: { left: 40, bottom: 30 },
+    };
+    const model = buildCartesianModel(spec, resolveTheme('light'), { width: 460, height: 360 });
+    const labels = new LabelLedger();
+    drawOverlay({ headless: true, marks: { ctx: stressContext(460, 360).ctx }, labels } as unknown as Surface, model);
+    const [bottom, left] = [0, -90].map((angle) => labels.records.find((label) => label.role === 'axis-title' && label.angle === angle)!.box);
+    expect(left.x).toBeGreaterThanOrEqual(40 - left.height);
+    expect(left.x + left.width / 2).toBeGreaterThan(40);
+    expect(bottom.y + bottom.height).toBeLessThanOrEqual(360 - 30 + 1);
   });
 });

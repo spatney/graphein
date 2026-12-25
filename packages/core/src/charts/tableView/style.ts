@@ -1,5 +1,6 @@
 import type { ThemeTokens } from '../../theme';
 import { composite, parseColor, rgbaToCss } from '../../color';
+import { readableShade } from '../../color/readable';
 
 export type TableDensity = 'comfortable' | 'standard' | 'compact';
 export type TableGridlines = 'horizontal' | 'vertical' | 'both' | 'none';
@@ -39,6 +40,8 @@ export interface TableStyle {
     totalBg: string;
     highlight: string;
     accent: string;
+  /** The accent, dark enough for text on a header. */
+  accentText: string;
     negative: string;
     positive: string;
   };
@@ -92,6 +95,7 @@ export function resolveTableStyle(
       totalBg: mixColor(background, c.surface, 1),
       highlight: mixColor(background, c.accent, tokens.dark ? 0.2 : 0.12),
       accent: c.accent,
+      accentText: readableShade(c.accent, c.text, mixColor(background, c.surface, 1)),
       negative: c.negative,
       positive: c.positive,
     },
@@ -142,7 +146,7 @@ export function tableStylesheet(style: TableStyle, opts: StylesheetOptions): str
     `${S}{font:${m.fontSize}px/1.35 ${style.family};color:${c.text};background:${c.background};-webkit-font-smoothing:antialiased}`,
     `${S}>table{border-collapse:separate;border-spacing:0;table-layout:fixed}`,
     `${S} th,${S} td{box-sizing:border-box;padding:0 ${m.paddingX}px;height:${m.rowHeight}px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;vertical-align:middle;text-align:left;font-weight:${style.weight.normal};border:0}`,
-    `${S} thead th{${opts.stickyHeader ? 'position:sticky;' : ''}z-index:3;height:${m.headerHeight}px;background:${c.headerBg};color:${c.headerText};font-weight:${style.weight.bold};border-bottom:1px solid ${strong}}`,
+    `${S} thead th{position:${opts.stickyHeader ? 'sticky' : 'relative'};z-index:3;height:${m.headerHeight}px;background:${c.headerBg};color:${c.headerText};font-weight:${style.weight.bold};border-bottom:1px solid ${strong}}`,
     `${S} thead th.gtv-hg{text-align:center;border-bottom:1px solid ${rule}}`,
     `${S} thead th.sorted{color:${c.text}}`,
     `${S} tbody td,${S} tbody th{background:${c.background};${horizontal ? `border-bottom:1px solid ${rule};` : ''}position:relative}`,
@@ -159,6 +163,7 @@ export function tableStylesheet(style: TableStyle, opts: StylesheetOptions): str
     `${S} tbody tr.gtv-r:focus-visible{outline:2px solid ${c.accent};outline-offset:-2px}`,
     `${S} tr.hl>*{background:${c.highlight}}`,
     `${S} tr.sel>*{background:${c.highlight};box-shadow:inset 0 1px 0 ${c.accent},inset 0 -1px 0 ${c.accent}}`,
+    `${S} tbody td.hl{background:${c.highlight};box-shadow:inset 0 0 0 1px ${c.accent}}`,
     `${S} tr.sel>*:first-child{box-shadow:inset 3px 0 0 ${c.accent},inset 0 1px 0 ${c.accent},inset 0 -1px 0 ${c.accent}}`,
     `${S} .fz{position:sticky;z-index:2}`,
     `${S} thead th.fz,${S} tfoot .fz{z-index:5}`,
@@ -170,8 +175,12 @@ export function tableStylesheet(style: TableStyle, opts: StylesheetOptions): str
     `${S} .gtv-sort{all:unset;box-sizing:border-box;display:inline-flex;align-items:center;gap:4px;max-width:100%;cursor:pointer;color:inherit;font:inherit;vertical-align:middle}`,
     `${S} th.a-r .gtv-sort{flex-direction:row-reverse}`,
     `${S} .gtv-sort:focus-visible,${S} .gtv-tog:focus-visible{outline:2px solid ${c.accent};outline-offset:1px;border-radius:3px}`,
+    `${S} .gtv-rz{position:absolute;top:0;right:0;bottom:0;width:8px;cursor:col-resize;touch-action:none;outline:none}`,
+    `${S} .gtv-rz::after{content:'';position:absolute;top:20%;right:0;bottom:20%;width:2px;border-radius:1px}`,
+    `${S} .gtv-rz:hover::after{background:${c.ruleStrong}}${S} .gtv-rz:focus-visible::after{top:0;bottom:0;background:${c.accent}}`,
+    `${S}.gtv-sizing{cursor:col-resize;user-select:none}`,
     `${S} .gtv-lbl{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}`,
-    `${S} .gtv-glyph{flex:0 0 auto;width:10px;color:${c.accent};font-size:${Math.max(9, m.fontSize - 1)}px}`,
+    `${S} .gtv-glyph{flex:0 0 auto;width:10px;color:${c.accentText};font-size:${Math.max(9, m.fontSize - 1)}px}`,
     `${S} .gtv-sort:hover .gtv-glyph:empty::after{content:'\\2195';color:${c.textMuted}}`,
     `${S} .gtv-val{position:relative;z-index:1;overflow:hidden;text-overflow:ellipsis}`,
     `${S} .gtv-flex{display:flex;align-items:center;gap:6px;min-width:0}`,

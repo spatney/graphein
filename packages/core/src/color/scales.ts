@@ -1,6 +1,7 @@
 import type { RGBA } from '../types';
 import { parseColor } from './parse';
 import { categorical } from './palettes';
+import { extendedPalette } from './extend';
 import type { Interpolator } from './interpolate';
 import { unlerp } from '../util/math';
 
@@ -47,7 +48,11 @@ export function divergingColorScale(opts: {
   };
 }
 
-/** Map categorical keys to palette colors (cycled by first-seen index). */
+/**
+ * Map categorical keys to palette colors by first-seen index. Keys beyond a
+ * palette of eight or more colors get generated, distinct hues; a shorter palette
+ * repeats.
+ */
 export function ordinalColorScale(opts: {
   domain?: string[];
   palette?: string[];
@@ -72,7 +77,9 @@ export function ordinalColorScale(opts: {
         i = next++;
         index.set(value, i);
       }
-      return palette[i % palette.length];
+      if (i < palette.length) return palette[i];
+      const colors = extendedPalette(palette);
+      return colors[i % colors.length];
     },
   };
 }

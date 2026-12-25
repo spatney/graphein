@@ -1,11 +1,6 @@
 import type { FieldType } from '../../types';
+import { textOrder } from '../../format/locale';
 import { toDate, toNumber } from '../../util/data';
-
-let collator: Intl.Collator | null = null;
-function compareText(a: string, b: string): number {
-  collator ??= new Intl.Collator(undefined, { numeric: true, sensitivity: 'base' });
-  return collator.compare(a, b);
-}
 
 const NUMBER = 0;
 const TEXT = 1;
@@ -55,10 +50,11 @@ export function sortRowIndices(
     distinct.set(s, 0);
   }
   if (distinct.size) {
-    const sorted = [...distinct.keys()].sort(compareText);
+    const { compare } = textOrder();
+    const sorted = [...distinct.keys()].sort(compare);
     let r = 0;
     for (let i = 0; i < sorted.length; i++) {
-      if (i > 0 && compareText(sorted[i - 1], sorted[i]) !== 0) r++;
+      if (i > 0 && compare(sorted[i - 1], sorted[i]) !== 0) r++;
       distinct.set(sorted[i], r);
     }
     for (let i = 0; i < count; i++) if (cls[i] === TEXT) rank[i] = distinct.get(text[i]!)!;

@@ -40,10 +40,12 @@ import {
 import type { RenderContext } from './index';
 import { drawAnnotationLabels, drawAnnotations } from './annotations';
 import { addOverlayText, drawTitleBlock } from './chrome';
+import { addHaloText } from './haloText';
 import { drawNoData } from './noData';
 import { rowAlpha } from './emphasis';
 import { compositeOver, contrastTarget, inkOn, knownBackdrop, toneForContrast } from './legibility';
 import { lerp, lerpRect, mixColor, morphInput, morphKeyed, stashMorphFrame, switchAt, type MorphPlan } from './morphFrame';
+import { formatNumber, word } from '../format';
 
 /** A bar or milestone as drawn, in pixels — what update morphs carry between datasets. */
 interface GanttMark {
@@ -158,9 +160,6 @@ function ganttPaints(model: GanttModel, surface: Surface): GanttPaints {
   };
 }
 
-function percent(progress: number): string {
-  return `${Math.round(progress * 100)}%`;
-}
 
 /** Bars in data order, then milestones on top — the static paint order. */
 function paintOrder(model: GanttModel): GanttTask[] {
@@ -398,6 +397,8 @@ interface LabelSpot {
   box: Rect;
   color: string;
   background?: string;
+  /** The one paint beneath the label, which sets it off from gridlines and rules crossing it. */
+  halo?: string;
 }
 
 function overlaps(a: Rect, b: Rect, gap = 1): boolean {
@@ -523,7 +524,9 @@ function insideSpot(mark: GanttMark, width: number, size: number, plot: Rect, to
   }
   if (covered.length === 0) return null;
   const ink = inkAcross(covered, tokens);
-  return ink ? { box, color: ink.color, background: rgbaToCss(ink.background) } : null;
+  if (!ink) return null;
+  const background = rgbaToCss(ink.background);
+  return { box, color: ink.color, background, halo: covered.length === 1 ? background : undefined };
 }
 
 /** A label beside the mark (right, or left of a milestone) on the lane's own background. */
@@ -538,7 +541,8 @@ function besideSpot(mark: GanttMark, width: number, size: number, plot: Rect, si
   const color = behind
     ? toneForContrast(tokens.color.textMuted, contrastTarget(behind, tokens), behind, TEXT_CONTRAST + 0.1)
     : tokens.color.textMuted;
-  return { box: { x, y: mark.laneY - height / 2, width, height }, color, background: behind ? rgbaToCss(behind) : undefined };
+  const background = behind ? rgbaToCss(behind) : undefined;
+  return { box: { x, y: mark.laneY - height / 2, width, height }, color, background, halo: background };
 }
 
 function labelSize(mark: GanttMark, tokens: ThemeTokens): number {
@@ -572,7 +576,7 @@ function drawBarLabels(surface: Surface, model: GanttModel, marks: readonly Gant
   const field = new LabelField(marks);
   const draw = (mark: GanttMark, spot: LabelSpot, size: number): void => {
     field.place(spot.box);
-    addOverlayText(surface, tokens, {
+    const text = {
       left: spot.box.x,
       top: mark.laneY,
       text: mark.text,
@@ -581,9 +585,11 @@ function drawBarLabels(surface: Surface, model: GanttModel, marks: readonly Gant
       weight: tokens.font.weight.medium,
       transform: 'translateY(-50%)',
       background: spot.background,
-      role: 'data-label',
+      role: 'data-label' as const,
       path: '/labels',
-    });
+    };
+    if (spot.halo) addHaloText(surface, tokens, text, spot.halo);
+    else addOverlayText(surface, tokens, text);
   };
   const omit = (mark: GanttMark, required: boolean): void =>
     surface.labels?.omit({ role: 'data-label', reason: 'space', required, example: mark.text, path: '/labels' });
@@ -629,12 +635,6 @@ function traceMark(ctx: CanvasRenderingContext2D, mark: GanttMark, radius: numbe
   roundedRect(ctx, x - pad, y - pad, width + pad * 2, height + pad * 2, Math.min(radius + pad, (height + pad * 2) / 2));
 }
 
-function tooltipEnabled(spec: GanttSpec): boolean {
-  const tt = spec.tooltip;
-  if (tt === false) return false;
-  return !(tt && typeof tt === 'object' && tt.show === false);
-}
-
 function tooltipRows(model: GanttModel, task: GanttTask): TooltipRow[] {
   const enc = model.spec.encoding;
   const rows: TooltipRow[] = [];
@@ -643,13 +643,13 @@ function tooltipRows(model: GanttModel, task: GanttTask): TooltipRow[] {
   }
   const swatch = model.grouped ? undefined : task.color;
   if (task.milestone) {
-    rows.push({ swatch, label: enc.start.title ?? 'Date', value: ganttInstant(model, task.start, 'start') });
+    rows.push({ swatch, label: enc.start.title ?? word('Date'), value: ganttInstant(model, task.start, 'start') });
   } else {
-    rows.push({ swatch, label: enc.start.title ?? 'Start', value: ganttInstant(model, task.start, 'start') });
-    rows.push({ label: enc.end.title ?? 'End', value: ganttInstant(model, task.end, 'end') });
-    rows.push({ label: 'Duration', value: ganttDuration(model, task).long, muted: true });
+    rows.push({ swatch, label: enc.start.title ?? word('Start'), value: ganttInstant(model, task.start, 'start') });
+    rows.push({ label: enc.end.title ?? word('End'), value: ganttInstant(model, task.end, 'end') });
+    rows.push({ label: word('Duration'), value: ganttDuration(model, task).long, muted: true });
   }
-  if (task.progress !== undefined) rows.push({ label: enc.progress?.title ?? 'Progress', value: percent(task.progress) });
+  if (task.progress !== undefined) rows.push({ label: enc.progress?.title ?? word('Progress'), value: formatNumber(task.progress, '.0%') });
   return rows;
 }
 
@@ -679,11 +679,9 @@ function ganttInteraction(model: GanttModel, tasks: readonly GanttTask[], marks:
     paintCutoutVeil(ictx, veiled, paints.veil, FOCUS_VEIL * strength, (c) => traceMark(c, mark, model.cornerRadius, 1));
   };
   const field = spec.encoding.task.field;
-  const showTooltip = tooltipEnabled(spec);
   return {
     region: { x: plot.x, y: plot.y, width: plot.width, height: plot.height },
     hitTest: (px, py) => {
-      if (!showTooltip) return null;
       const i = hit(px, py);
       if (i < 0) return null;
       const mark = marks[i];
@@ -724,9 +722,9 @@ function drawEmptyGantt(
   stashMorphFrame(surface, MORPH_TYPE, { marks, bands });
   paintBands(surface, bands, paints.stripeCss);
   paintMarks(surface, marks, { x: 0, y: 0, width: size.width, height: size.height }, model, paints);
-  const content = drawTitleBlock(surface, model.tokens, size, model.spec.title);
+  const content = drawTitleBlock(surface, model.tokens, size, model.spec.title, model.spec.padding);
   const rows = Array.isArray(model.spec.data) ? model.spec.data.length : 0;
-  drawNoData(surface, model.tokens, content, rows > 0 ? 'No usable tasks' : 'No data');
+  drawNoData(surface, model.tokens, content, rows > 0 ? 'No values' : 'No data');
 }
 
 export function drawGantt(

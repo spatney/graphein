@@ -4,6 +4,8 @@ import { paintCanvasText, paintLegendSwatch, legendSwatchWidth } from '../render
 import { fitLabel, recordLabel } from '../render/labelLedger';
 import type { PositionedLegendItem } from '../layout';
 import type { CartesianModel } from '../runtime/cartesian';
+import { addOverlayText } from '../charts/chrome';
+import { word } from '../format';
 
 /**
  * Small bundle of legend drawing facts shared by the canvas and DOM paths.
@@ -29,7 +31,7 @@ export function drawLegend(
   model: CartesianModel,
 ): void {
   const ctx = legendContext(model);
-  const overflowText = model.frame.legendOverflow > 0 ? `+${model.frame.legendOverflow} more` : null;
+  const overflowText = model.frame.legendOverflow > 0 ? word('+{n} more', { n: model.frame.legendOverflow }) : null;
   surface.labels?.omit({
     role: 'legend',
     reason: 'space',
@@ -37,6 +39,22 @@ export function drawLegend(
     count: model.frame.legendOverflow ?? 0,
     path: '/legend',
   });
+
+  const { legendTitle } = model.frame;
+  if (legendTitle) {
+    addOverlayText(surface, model.tokens, {
+      left: legendTitle.x,
+      top: legendTitle.y + ctx.swatch / 2,
+      text: legendTitle.text,
+      maxWidth: ctx.budget + ctx.swatch + 6,
+      color: ctx.mutedColor,
+      size: ctx.fontSize,
+      weight: model.tokens.font.weight.medium,
+      transform: 'translateY(-50%)',
+      role: 'legend',
+      path: '/legend/title',
+    });
+  }
 
   if (surface.headless) {
     drawHeadlessLegend(surface, items, model, ctx, overflowText);

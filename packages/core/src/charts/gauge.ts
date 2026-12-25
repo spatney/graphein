@@ -1,5 +1,5 @@
 import { parseColor, rgbaToCss } from '../color';
-import { formatValue, formatCountUp } from '../format';
+import { formatCountUp, formatMeasure, roundFigure, word } from '../format';
 import type { InteractionModel, TooltipRow } from '../interaction/types';
 import { resolveValueRef } from '../pivot';
 import { paintCanvasText, paintLegendSwatch } from '../render/overlayText';
@@ -13,6 +13,8 @@ import type { Point, Rect, Size } from '../types';
 import { addOverlayText, CHROME_PAD, drawTitleBlock, type LegendEntry, resolveTitle } from './chrome';
 import type { RenderContext } from './index';
 import { recordCanvasLabel } from '../render/labelLedger';
+import { resolvePalette } from '../runtime/categories';
+import { perDraw } from './memo';
 
 function clamp(value: number, min: number, max: number): number {
   return Math.max(min, Math.min(max, value));
@@ -205,10 +207,9 @@ function drawGaugeLegend(surface: Surface, tokens: ThemeTokens, area: Rect, entr
  * The fill color for the value arc: the color of the qualitative band the value
  * lands in (traffic-light style) when `bands` are set, else the accent.
  */
-function bandFillColor(gauge: GaugeSpec, value: number, tokens: ThemeTokens, accent: string): string {
+function bandFillColor(gauge: GaugeSpec, value: number, palette: readonly string[], accent: string): string {
   const bands = gauge.bands;
   if (!bands?.length) return accent;
-  const palette = tokens.color.palette;
   for (let i = 0; i < bands.length; i++) {
     if (value <= bands[i].to) return bands[i].color ?? palette[i % palette.length] ?? accent;
   }
@@ -228,13 +229,13 @@ function gaugeLegendEntries(
   const showLegend = gauge.legend ?? compare != null;
   const legendEntries: LegendEntry[] = [];
   if (showLegend) {
-    legendEntries.push({ label: gauge.valueLabel ?? 'Actual', color: fill, symbol: 'square' });
+    legendEntries.push({ label: gauge.valueLabel ?? word('Actual'), color: fill, symbol: 'square' });
     if (compare != null) {
-      legendEntries.push({ label: gauge.compareLabel ?? 'Prior period', color: compareColor, symbol: 'square' });
+      legendEntries.push({ label: gauge.compareLabel ?? word('Prior period'), color: compareColor, symbol: 'square' });
     }
     // "Target" points at the threshold marker when one is set, else at the track
     // (the full-scale goal, matching the mock's plain radial-progress legend).
-    legendEntries.push({ label: gauge.trackLabel ?? 'Target', color: targetMark != null ? markColor : track, symbol: 'square' });
+    legendEntries.push({ label: gauge.trackLabel ?? word('Target'), color: targetMark != null ? markColor : track, symbol: 'square' });
   }
   return legendEntries;
 }
@@ -287,7 +288,7 @@ function paintGaugeMarks(
   const sweepT = context?.sweepProgress ?? 1;
   const from = context?.valueFrom ?? values.min;
   const displayValue = from + (values.value - from) * sweepT;
-  const shownText = formatCountUp(displayValue, values.value, gauge.format);
+  const shownText = formatCountUp(displayValue, typeof gauge.value === 'number' ? values.value : roundFigure(values.value), gauge.format);
   const valueAngle = toAngle(displayValue);
 
   // 1) Full track ("Target").
@@ -378,11 +379,11 @@ function buildGaugeInteraction(
       py >= geom.cy - geom.radius - geom.trackWidth &&
       py <= geom.cy + captionReserve + 4;
     if (!withinDial) return null;
-    const rows: TooltipRow[] = [{ label: gauge.valueLabel ?? 'value', value: valueText }];
+    const rows: TooltipRow[] = [{ label: gauge.valueLabel ?? word('Value'), value: valueText }];
     if (compare != null) {
-      rows.push({ label: gauge.compareLabel ?? 'prior period', value: formatValue(compare, gauge.format), muted: true });
+      rows.push({ label: gauge.compareLabel ?? word('Prior period'), value: formatMeasure(compare, gauge.format), muted: true });
     }
-    if (target != null) rows.push({ label: 'target', value: formatValue(target, gauge.format), muted: true });
+    if (target != null) rows.push({ label: word('Target'), value: formatMeasure(target, gauge.format), muted: true });
     return {
       key: 'value',
       anchorX: px,
@@ -409,11 +410,13 @@ export function drawGauge(
   surface.evidence?.begin(typeof gauge.value === 'number' ? 'literal' : 'aggregate');
   if (typeof gauge.value === 'number') surface.evidence?.data(0, 'literal');
   const ctx = surface.marks.ctx;
-  const content = drawTitleBlock(surface, tokens, size, gauge.title);
+  const content = drawTitleBlock(surface, tokens, size, gauge.title, gauge.padding);
   const data = gauge.data ?? [];
-  const value = resolveValueRef(gauge.value, data);
-  const target = resolveValueRef(gauge.target, data);
-  const compare = resolveValueRef(gauge.compare, data);
+  const { value, target, compare } = perDraw(context, 'gauge', () => ({
+    value: resolveValueRef(gauge.value, data),
+    target: resolveValueRef(gauge.target, data),
+    compare: resolveValueRef(gauge.compare, data),
+  }));
   const min = gauge.min ?? 0;
   const max = gauge.max;
 
@@ -425,15 +428,16 @@ export function drawGauge(
     content.width <= 0 ||
     content.height <= 0
   ) {
-    drawCenteredMessage(surface, tokens, content, 'No value');
+    drawCenteredMessage(surface, tokens, content, word('No values'));
     return;
   }
 
   const sketch = resolveSketch(spec);
   const pen = sketch ? new RoughPen(ctx, sketch) : null;
 
-  const accent = tokens.color.palette[0] ?? tokens.color.accent;
-  const fill = bandFillColor(gauge, value, tokens, accent);
+  const palette = resolvePalette(gauge.palette, tokens);
+  const accent = palette[0] ?? tokens.color.accent;
+  const fill = bandFillColor(gauge, value, palette, accent);
   // A light neutral track reads as "the full scale / target". On dark themes the
   // hairline border blends into the background, so lift a muted gray instead.
   const track = tokens.dark ? withAlpha(tokens.color.textMuted, 0.3) : tokens.color.border;
@@ -445,8 +449,8 @@ export function drawGauge(
   // legend swatch and the marker itself share this so they never disagree.
   const targetMark = target != null && target >= min && target <= max ? target : null;
 
-  const valueText = formatValue(value, gauge.format);
-  const caption = gauge.label ?? titleText(gauge.title) ?? valueField(gauge.value) ?? 'Value';
+  const valueText = formatMeasure(value, gauge.format);
+  const caption = gauge.label ?? titleText(gauge.title) ?? valueField(gauge.value) ?? word('Value');
   const captionReserve = tokens.font.size.small + 16;
 
   // Legend (top-right). Reserving a right column shifts the dial left, giving the

@@ -10,6 +10,7 @@
 import type { Surface } from '../render/surface';
 import type { CartesianModel } from '../runtime/cartesian';
 import { paintGeometry, type CartesianGeometry } from '../charts/geometry';
+import { paintFocusedUncertainty } from '../charts/uncertainty';
 
 export { FOCUS_VEIL, hoverFocusEnabled, paintCutoutVeil, paintFocusVeil } from './veil';
 
@@ -19,9 +20,21 @@ export interface FocusTarget {
   series?: string;
 }
 
+/** Subsets by geometry and target: every frame of a hover glide asks for the same one. */
+const SUBSETS = new WeakMap<CartesianGeometry, Map<string, CartesianGeometry | null>>();
+
 /** The subset of `geometry` a hover focuses, or null when nothing would be emphasized. */
 export function focusSubset(geometry: CartesianGeometry | undefined, target: FocusTarget | null): CartesianGeometry | null {
   if (!geometry || !target) return null;
+  let subsets = SUBSETS.get(geometry);
+  if (!subsets) SUBSETS.set(geometry, (subsets = new Map()));
+  const key = `${target.category ?? '\u0000'}\u0001${target.series ?? '\u0000'}`;
+  let subset = subsets.get(key);
+  if (subset === undefined) subsets.set(key, (subset = selectMarks(geometry, target)));
+  return subset;
+}
+
+function selectMarks(geometry: CartesianGeometry, target: FocusTarget): CartesianGeometry | null {
   const { category, series } = target;
   switch (geometry.kind) {
     case 'bar': {
@@ -48,6 +61,12 @@ export function focusSubset(geometry: CartesianGeometry | undefined, target: Foc
       );
       return marks.length ? { ...geometry, marks } : null;
     }
+    case 'violin': {
+      const marks = geometry.marks.filter(
+        (mark) => (category == null || mark.category === category) && (series == null || mark.seriesKey === series),
+      );
+      return marks.length ? { ...geometry, marks } : null;
+    }
   }
 }
 
@@ -65,6 +84,8 @@ function fadeGeometry(geometry: CartesianGeometry, alpha: number): CartesianGeom
       return { ...geometry, points: geometry.points.map((point) => ({ ...point, alpha: point.alpha * alpha })) };
     case 'box':
       return { ...geometry, marks: geometry.marks.map((mark) => ({ ...mark, alpha: mark.alpha * alpha })) };
+    case 'violin':
+      return { ...geometry, marks: geometry.marks.map((mark) => ({ ...mark, alpha: mark.alpha * alpha })) };
   }
 }
 
@@ -77,7 +98,8 @@ export function paintFocusedGeometry(
 ): void {
   if (!(alpha > 0)) return;
   const surface = { marks: { ctx } } as unknown as Surface;
-  paintGeometry(surface, model, fadeGeometry(geometry, Math.min(1, alpha)));
+  const opacity = Math.min(1, alpha);
+  paintFocusedUncertainty(ctx, model, geometry, opacity, () => paintGeometry(surface, model, fadeGeometry(geometry, opacity)));
 }
 
 /** The color a veil should use for this chart: its background. */

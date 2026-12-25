@@ -21,11 +21,11 @@ export function drawCellBoundary(
 ): MarkBoundary {
   const boundary = dataBoundary(tokens, opacity, Math.min(1, width / 2, height / 2));
   const inset = boundary.width / 2;
-  ctx.save();
+  // Restored by hand: save()/restore() per cell dominates a dense grid's draw time.
+  const { globalAlpha, strokeStyle, lineWidth } = ctx;
   ctx.globalAlpha = boundary.opacity;
   ctx.strokeStyle = boundary.color;
   ctx.lineWidth = boundary.width;
-  ctx.setLineDash([]);
   if (pen) {
     pen.rect(x + inset, y + inset, width - boundary.width, height - boundary.width, {
       stroke: boundary.color,
@@ -43,6 +43,8 @@ export function drawCellBoundary(
     );
     ctx.stroke();
   }
-  ctx.restore();
+  ctx.globalAlpha = globalAlpha;
+  ctx.strokeStyle = strokeStyle;
+  ctx.lineWidth = lineWidth;
   return boundary;
 }

@@ -1,52 +1,81 @@
 import type { DashboardSpec, DashboardView } from '../spec/dashboard';
 import type { SelectionValue } from '../spec/selection';
+import { publishedParams, selectionShape } from '../spec/selectionFields';
 import { resolveTheme, type ThemeTokens } from '../theme';
 import { createSelectionStore, type SelectionStore } from '../interaction/store';
-import { render, type ChartInstance, type SelectionChangeListener } from './render';
+import { setSelections, type SelectionInput } from '../interaction/select';
+import { nextDomId } from '../charts/domIds';
+import type { ChartInstance, SelectionChangeListener } from './render';
+import type { ChartSet } from '../charts/registry';
+import { ChartRuntime } from './chartRuntime';
 import { createInspector, type Inspector } from './inspect';
-import { validateSpec } from '../spec/validate';
-import { wireViews, isSlicerType } from './wire';
-import { DEFAULT_BREAKPOINTS, partitionDashboardViews } from './dashboardLayout';
+import { wireViews } from './wire';
+import { DEFAULT_BREAKPOINTS, partitionDashboardViews, stripColumns } from './dashboardLayout';
 import { aggregateDashboardReports, type DashboardRenderReport, type RenderDiagnostic, type RenderReport } from './report';
 import { LabelLedger, recordDomLabels, type LabelRole } from '../render/labelLedger';
 import {
+  cardStyle,
   DASHBOARD_CELL_CLASS,
   DASHBOARD_CLASS,
   dashboardStyles,
   inheritInto,
+  pageTitle,
   stripCellHeight,
+  withSharedRows,
 } from './dashboardChrome';
+import { activeFilters, FilterBar } from './dashboardFilterBar';
 import {
   placeViews,
   resolveDashboardLayout,
   resolveDashboardSections,
   type DashboardCell,
   type ResolvedLayout,
+  type SectionPlan,
   type WiredView,
 } from './dashboardPlacement';
 import { coalescedStore, SourceCellRegistry, type CoalescedSelectionStore } from './dashboardSelection';
+import { withMeasuredHosts } from './runtimeShared';
+import { dashboardToSVG, drawPNG, frozenView, type PngOptions, type SvgOptions } from './export';
+import { dashboardHeight, renderDashboardToContextImpl } from './headlessDashboardRenderer';
 import type { DashboardInstance, RenderDashboardOptions } from './dashboard';
+import { withLocale } from '../format';
 
-/** DOM label/chrome element recorded for dashboard-level reporting. */
-interface ChromeRecord { el: HTMLElement; role: LabelRole; path: string; background: string }
-/** Mounted child chart instance plus its dashboard identity. */
-interface MountedView { instance: ChartInstance; id: string; index: number; host: HTMLElement }
+/** One text of the page chrome: where it is shown and what a spec says it should be. */
+interface ChromeRecord {
+  el: HTMLElement;
+  role: LabelRole;
+  path: string;
+  background: string;
+  text(spec: DashboardSpec): string | undefined;
+}
+/** Mounted child chart plus its dashboard identity. */
+interface MountedView { runtime: ChartRuntime; instance: ChartInstance; id: string; index: number; host: HTMLElement }
 /** Child mount deferred until its host is attached and has a final size. */
 interface DeferredMount { el: HTMLElement; view: WiredView; mounted: boolean }
+/** One tile grid: the page's, or a section's. */
+interface GridGroup { grid: HTMLElement; cells: DashboardCell[]; baseCols: number }
+
+/** Whether a title and subtitle exist; what they say can change in place. */
+const labelsOf = (item: { title?: unknown; subtitle?: unknown }): unknown => [Boolean(item.title), Boolean(item.subtitle)];
 
 /**
  * Everything about a dashboard that shapes its DOM — page chrome, layout,
- * params, and each view's card and wiring identity — but not its data or the
- * rest of each view's spec. Equal keys mean an update can re-render the mounted
- * views in place (so their marks morph) instead of rebuilding the page.
+ * params, and each view's card and wiring identity — but not its data, its
+ * wording or the rest of each view's spec. Equal keys mean an update can
+ * re-render the mounted views in place (so their marks morph) instead of
+ * rebuilding the page.
  */
 function dashboardStructureKey(spec: DashboardSpec): string {
-  const { data: _data, views, ...page } = spec as DashboardSpec & { data?: unknown };
+  const { data: _data, transform: _transform, views, title: _title, subtitle: _subtitle, layout, ...page } = spec;
   return JSON.stringify({
     ...page,
-    views: views.map(({ spec: view, ...card }) => {
+    labels: labelsOf({ title: pageTitle(spec).text, subtitle: pageTitle(spec).subtitle }),
+    layout: { ...layout, sections: layout?.sections?.map(({ title, subtitle, ...section }) => ({ ...section, labels: labelsOf({ title, subtitle }) })) },
+    views: views.map(({ spec: view, title, subtitle, ...card }) => {
       const slicer = view as { field?: unknown; param?: unknown };
-      return { ...card, type: view.type, params: view.params, field: slicer.field, param: slicer.param };
+      return {
+        ...card, labels: labelsOf({ title, subtitle }), type: view.type, theme: view.theme, params: view.params, field: slicer.field, param: slicer.param,
+      };
     }),
   });
 }
@@ -73,14 +102,17 @@ export function resolveDashboardContainer(target: HTMLElement | string): HTMLEle
 export function createDashboardInstance(
   container: HTMLElement,
   spec: DashboardSpec,
+  charts: ChartSet,
   options?: RenderDashboardOptions,
 ): DashboardInstance {
-  const runtime = new DashboardRuntime(container, spec, options);
+  const runtime = new DashboardRuntime(container, spec, charts, options);
   return runtime.start();
 }
 
 class DashboardRuntime {
   private currentSpec: DashboardSpec;
+  /** The current spec with the rows its views share. */
+  private page: DashboardSpec;
   private readonly store: SelectionStore;
   private readonly childStore: CoalescedSelectionStore;
   private readonly instances: ChartInstance[] = [];
@@ -89,7 +121,14 @@ class DashboardRuntime {
   private readonly layoutDiagnostics: RenderDiagnostic[] = [];
   private readonly chrome: ChromeRecord[] = [];
   private readonly hostListeners = new Set<SelectionChangeListener>();
-  private readonly sourceCells = new SourceCellRegistry();
+  private readonly sourceCells: SourceCellRegistry;
+  /** Params whose initial value was applied: rebuilding the page must not bring back what the user cleared. */
+  private readonly seeded = new Set<string>();
+  /** The views with their cross-interaction filled in, as last built or updated. */
+  private wired: WiredView[] = [];
+  private readonly cards = new Map<string, HTMLElement>();
+  private filterBar: FilterBar | undefined;
+  private strip: HTMLElement | undefined;
   // Mounts still waiting for their host to become visible (collapsed sections,
   // hidden breakpoints); in-place updates retarget them at the latest view spec.
   private deferred: DeferredMount[] = [];
@@ -104,16 +143,19 @@ class DashboardRuntime {
   constructor(
     private readonly container: HTMLElement,
     spec: DashboardSpec,
+    private readonly charts: ChartSet,
     private readonly options?: RenderDashboardOptions,
   ) {
-    this.currentSpec = spec;
+    this.currentSpec = this.page = spec;
     this.store = options?.store ?? createSelectionStore();
     this.childStore = coalescedStore(this.store);
+    this.sourceCells = new SourceCellRegistry(this.store);
   }
 
   start(): DashboardInstance {
     this.unsubscribe = this.store.subscribe((name, value) => {
-      this.sourceCells.sync(name, value);
+      this.sourceCells.sync(name);
+      this.syncFilterBar();
       for (const listener of [...this.hostListeners]) listener(name, value);
     });
     this.build();
@@ -127,9 +169,13 @@ class DashboardRuntime {
       store: this.store,
       views: this.instances,
       report: () => this.report(),
+      toSVG: (options) => this.picture(options).svg,
+      toPNG: (options) => this.toPNG(options),
       getSelection: (name?: string) => name === undefined ? this.store.all() : this.store.get(name),
-      setSelection: (name: string, value: SelectionValue | null): void => {
-        this.store.set(name, value); this.childStore.flush();
+      setSelection: (target: string | Record<string, SelectionInput>, value: SelectionValue | null = null): void => {
+        if (typeof target === 'string') this.store.set(target, value);
+        else this.setSelections(target);
+        this.childStore.flush();
       },
       clearSelection: (name?: string): void => {
         this.store.clear(name); this.childStore.flush();
@@ -146,27 +192,67 @@ class DashboardRuntime {
         this.teardown(); this.currentSpec = next; this.build();
       },
       resize: (): void => {
-        for (const inst of this.instances) inst.resize();
+        withMeasuredHosts(this.shownHosts(), () => {
+          for (const inst of this.instances) inst.resize();
+        });
       },
       destroy: (): void => this.destroy(),
     };
   }
 
+  private setSelections(values: Record<string, SelectionInput>): void {
+    const published = this.wired.flatMap((view) => publishedParams(view.spec, this.page.data));
+    setSelections(this.store, values, (name) => selectionShape(published, name));
+  }
+
   private build(): void {
     const state = this.createBuildState();
+    this.wire();
     // Seed dashboard-level initial param values (without clobbering live ones).
     this.seedParams();
-    this.sourceCells.clear();
     this.root = this.createRoot(state);
     this.appendHeader(state);
-    const wired = wireViews(this.currentSpec.views as DashboardView[], this.currentSpec.interactions ?? 'auto') as WiredView[];
+    if (this.currentSpec.filterBar) this.appendFilterBar(state);
     // ---- Partition: top-strip navigators vs grid views ---------------------
-    const { stripViews, gridViews } = partitionDashboardViews(wired, { ...state.layout, navigators: state.layout.navigators ?? 'top' });
+    const { stripViews, gridViews } = partitionDashboardViews(this.wired, { ...state.layout, navigators: state.layout.navigators ?? 'top' });
     const deferred: DeferredMount[] = [];
     this.deferred = deferred;
     const groups = this.appendContent(stripViews, gridViews, state, deferred);
+    this.syncSourceCells();
     this.attachAndLayout(state, groups, deferred);
     this.installInspector();
+  }
+
+  private wire(): void {
+    this.page = withSharedRows(this.currentSpec);
+    const { views, interactions = 'auto', data, params = [] } = this.page;
+    this.wired = wireViews(views as DashboardView[], interactions, data) as WiredView[];
+    // Views read each other's params, so all have to be known before the first one draws.
+    for (const { name, select } of [...params, ...this.wired.flatMap((view) => view.spec.params ?? [])]) {
+      if (select) this.store.define?.(name, select);
+    }
+  }
+
+  private syncSourceCells(): void {
+    this.sourceCells.clear();
+    for (const view of this.wired) {
+      const card = this.cards.get(view.id);
+      const names = [...publishedParams(view.spec, this.page.data), ...(view.spec.params ?? [])].map(({ name }) => name);
+      if (card) this.sourceCells.set(card, names);
+    }
+  }
+
+  private appendFilterBar({ tokens }: BuildState): void {
+    this.filterBar = withLocale(this.currentSpec.locale, () => new FilterBar(tokens, (params) => {
+      setSelections(this.store, Object.fromEntries(params.map((name) => [name, null])), (name) => ({ kind: 'set', field: name }));
+      this.childStore.flush();
+    }));
+    this.root!.appendChild(this.filterBar.el);
+    this.syncFilterBar();
+  }
+
+  private syncFilterBar(): void {
+    withLocale(this.currentSpec.locale, () => this.filterBar?.show(activeFilters(this.page, this.wired, this.store)));
   }
 
   /**
@@ -182,18 +268,22 @@ class DashboardRuntime {
     if (!this.root || this.mountErrors.length > 0) return false;
     if (dashboardStructureKey(next) !== dashboardStructureKey(this.currentSpec)) return false;
     this.currentSpec = next;
-    const tokens = resolveTheme(next.theme);
-    const wired = wireViews(next.views as DashboardView[], next.interactions ?? 'auto') as WiredView[];
-    const byId = new Map(wired.map((view) => [view.id, view]));
+    this.wire();
+    const byId = new Map(this.wired.map((view) => [view.id, view]));
     for (const pending of this.deferred) pending.view = byId.get(pending.view.id) ?? pending.view;
     try {
-      for (const mountedView of this.mounted) {
-        const view = byId.get(mountedView.id);
-        if (view) mountedView.instance.update(inheritInto(view.spec, next, tokens, !!(view.title || view.subtitle)));
-      }
+      withMeasuredHosts(this.shownHosts(), () => {
+        for (const mountedView of this.mounted) {
+          const view = byId.get(mountedView.id);
+          if (view) mountedView.instance.update(inheritInto(view, this.page));
+        }
+      });
     } catch {
       return false;
     }
+    for (const { el, text } of this.chrome) el.textContent = text(next) ?? '';
+    this.syncSourceCells();
+    this.syncFilterBar();
     this.dashboardInspector?.write(next);
     return true;
   }
@@ -211,11 +301,14 @@ class DashboardRuntime {
   }
 
   private createRoot({ tokens, layout, pagePadding }: BuildState): HTMLElement {
+    const { width, height } = this.currentSpec.dimensions ?? {};
     const root = document.createElement('div');
     root.className = DASHBOARD_CLASS;
     Object.assign(root.style, {
       boxSizing: 'border-box',
-      width: this.currentSpec.dimensions?.width ? `${this.currentSpec.dimensions.width}px` : '100%',
+      width: width ? `${width}px` : '100%',
+      height: height ? `${height}px` : '',
+      overflow: height ? 'auto' : '',
       maxWidth: layout.maxWidth ? `${layout.maxWidth}px` : '',
       margin: layout.maxWidth ? '0 auto' : '',
       background: this.currentSpec.background ?? tokens.color.background,
@@ -234,8 +327,8 @@ class DashboardRuntime {
   }
 
   private appendHeader({ tokens }: BuildState): void {
-    const titleText = typeof this.currentSpec.title === 'string' ? this.currentSpec.title : this.currentSpec.title?.text;
-    if (!this.root || (!titleText && !this.currentSpec.subtitle)) return;
+    const { text: title, subtitle } = pageTitle(this.currentSpec);
+    if (!this.root || (!title && !subtitle)) return;
     // ---- Header: accent rule + title + subtitle ----------------------------
     const header = document.createElement('div');
     Object.assign(header.style, { display: 'flex', alignItems: 'center', gap: `${tokens.spacing.md}px`, padding: `0 ${tokens.spacing.xs}px` });
@@ -246,93 +339,103 @@ class DashboardRuntime {
     } as Partial<CSSStyleDeclaration>);
     const titles = document.createElement('div');
     Object.assign(titles.style, { display: 'flex', flexDirection: 'column', gap: '3px' } as Partial<CSSStyleDeclaration>);
-    if (titleText) titles.appendChild(this.chromeText(titleText, 'title', tokens, '/title'));
-    if (this.currentSpec.subtitle) titles.appendChild(this.chromeText(this.currentSpec.subtitle, 'subtitle', tokens, '/subtitle'));
+    if (title) titles.appendChild(this.pageText('title', tokens, (spec) => pageTitle(spec).text));
+    if (subtitle) titles.appendChild(this.pageText('subtitle', tokens, (spec) => pageTitle(spec).subtitle));
     header.appendChild(accent);
     header.appendChild(titles);
     this.root.appendChild(header);
   }
 
-  private chromeText(text: string, role: LabelRole, tokens: ThemeTokens, path: string): HTMLElement {
-    const el = document.createElement('div');
-    el.textContent = text;
+  /** Create an element for one of the page's own texts, which updates keep current. */
+  private chromeText(tag: string, record: Omit<ChromeRecord, 'el'>): HTMLElement {
+    const el = document.createElement(tag);
+    el.textContent = record.text(this.currentSpec) ?? '';
+    this.chrome.push({ ...record, el });
+    return el;
+  }
+
+  private pageText(role: 'title' | 'subtitle', tokens: ThemeTokens, text: ChromeRecord['text']): HTMLElement {
+    const el = this.chromeText('div', { role, path: `/${role}`, background: this.currentSpec.background ?? tokens.color.background, text });
     const isTitle = role === 'title';
     Object.assign(el.style, {
       font: `${isTitle ? tokens.font.weight.bold : tokens.font.weight.normal} ${isTitle ? tokens.font.size.title : tokens.font.size.small}px ${tokens.font.family}`,
       color: isTitle ? tokens.color.text : tokens.color.textMuted,
       ...(isTitle ? { letterSpacing: '-0.01em', lineHeight: '1.15' } : {}),
     } as Partial<CSSStyleDeclaration>);
-    this.chrome.push({ el, role, path, background: this.currentSpec.background ?? tokens.color.background });
     return el;
   }
 
-  private appendContent(stripViews: WiredView[], gridViews: WiredView[], state: BuildState, deferred: DeferredMount[]) {
-    const groups: { grid: HTMLElement; cells: DashboardCell[]; baseCols: number }[] = [];
+  private appendContent(stripViews: WiredView[], gridViews: WiredView[], state: BuildState, deferred: DeferredMount[]): GridGroup[] {
+    const groups: GridGroup[] = [];
     if (stripViews.length) this.appendNavigator(stripViews, state, deferred);
     for (const plan of resolveDashboardSections(gridViews, state.layout)) {
-      const { parent } = this.appendSectionShell(plan, state, deferred);
       const grid = document.createElement('div');
       Object.assign(grid.style, { display: 'grid', gridAutoRows: `${plan.rowHeight}px`, gap: `${state.layout.gap}px` });
-      parent.appendChild(grid);
       const cells = placeViews(plan.views, plan.cols, state.layout.preset ?? 'auto');
-      for (const cellInfo of cells) this.appendGridCell(grid, cellInfo, state, deferred);
-      groups.push({ grid, cells, baseCols: plan.cols });
+      for (const cellInfo of cells) this.appendGridCell(grid, cellInfo, deferred);
+      const group = { grid, cells, baseCols: plan.cols };
+      groups.push(group);
+      if (plan.explicit) this.appendSection(plan, grid, state, () => {
+        this.applyLayout(this.measure(state.baseCols), state, [group]);
+        this.mountDeferred(deferred);
+      });
+      else this.root!.appendChild(grid);
     }
     return groups;
   }
 
-  private appendNavigator(views: WiredView[], { layout }: BuildState, deferred: DeferredMount[]): void {
+  private appendNavigator(views: WiredView[], { layout, tokens }: BuildState, deferred: DeferredMount[]): void {
     // ---- Navigator strip ---------------------------------------------------
-    const strip = document.createElement('div');
-    Object.assign(strip.style, { display: 'flex', flexWrap: 'wrap', alignItems: 'flex-start', gap: `${layout.gap}px` });
+    const strip = this.strip = document.createElement('div');
+    Object.assign(strip.style, { display: 'grid', gap: `${layout.gap}px` });
     for (const view of views) {
       const { cell, host } = this.createCard(view);
-      this.registerSourceCell(view, cell);
-      Object.assign(cell.style, {
-        flex: '1 1 220px', minWidth: '200px', height: `${stripCellHeight(view, layout.rowHeight)}px`,
-      } as Partial<CSSStyleDeclaration>);
+      cell.style.minHeight = `${stripCellHeight(view, tokens)}px`;
       strip.appendChild(cell);
       deferred.push({ el: host, view, mounted: false });
     }
     this.root!.appendChild(strip);
   }
 
-  private appendGridCell(grid: HTMLElement, cellInfo: DashboardCell, state: BuildState, deferred: DeferredMount[]): void {
+  private appendGridCell(grid: HTMLElement, cellInfo: DashboardCell, deferred: DeferredMount[]): void {
     if (cellInfo.placement) {
       const index = this.currentSpec.views.findIndex((v) => v.id === cellInfo.view.id);
       this.layoutDiagnostics.push({ ...cellInfo.placement, severity: 'warning', viewId: cellInfo.view.id, path: `/views/${index}` });
     }
     const { cell, host } = this.createCard(cellInfo.view);
-    this.registerSourceCell(cellInfo.view, cell);
     grid.appendChild(cell);
     cellInfo.el = cell;
     deferred.push({ el: host, view: cellInfo.view, mounted: false });
-    void state;
   }
 
-  private appendSectionShell(plan: ReturnType<typeof resolveDashboardSections>[number], state: BuildState, deferred: DeferredMount[]) {
-    // ---- Responsive tile grids / optional sections -------------------------
-    let parent: HTMLElement = this.root!;
-    if (!plan.explicit) return { parent };
+  /** A titled band around a grid. `onOpen` runs before its views are shown again. */
+  private appendSection(plan: SectionPlan, grid: HTMLElement, state: BuildState, onOpen: () => void): void {
     const section = document.createElement('section');
     section.className = 'graphein-dashboard-section';
     if (plan.section?.id) section.setAttribute('data-section-id', plan.section.id);
     Object.assign(section.style, { display: 'flex', flexDirection: 'column', gap: `${state.layout.gap}px` });
     const body = document.createElement('div');
-    const header = this.createSectionHeader(plan, state, () => {
-      this.applyAllLayouts();
-      this.mountDeferred(deferred);
-      for (const inst of this.instances) inst.resize();
+    body.id = nextDomId('dashboard-section');
+    body.appendChild(grid);
+    const { button, marker } = this.createSectionHeader(plan, state);
+    button.setAttribute('aria-controls', body.id);
+    const setOpen = (open: boolean): void => {
+      body.style.display = open ? 'block' : 'none';
+      marker.textContent = open ? '−' : '+';
+      button.setAttribute('aria-expanded', String(open));
+    };
+    setOpen(!plan.collapsed);
+    button.addEventListener('click', () => {
+      const open = body.style.display === 'none';
+      setOpen(open);
+      if (open) onOpen();
+      this.fitViews();
     });
-    section.appendChild(header.button);
-    Object.assign(body.style, { display: plan.collapsed ? 'none' : 'block' });
-    section.appendChild(body);
+    section.append(button, body);
     this.root!.appendChild(section);
-    parent = body;
-    return { parent };
   }
 
-  private createSectionHeader(plan: ReturnType<typeof resolveDashboardSections>[number], state: BuildState, onOpen: () => void) {
+  private createSectionHeader(plan: SectionPlan, state: BuildState): { button: HTMLButtonElement; marker: HTMLElement } {
     const { tokens } = state;
     const button = document.createElement('button');
     button.type = 'button';
@@ -346,49 +449,45 @@ class DashboardRuntime {
     } as Partial<CSSStyleDeclaration>);
     const titles = this.sectionTitles(plan, state);
     const marker = document.createElement('span');
-    marker.textContent = plan.collapsed ? '+' : '−';
+    marker.setAttribute('aria-hidden', 'true');
     Object.assign(marker.style, { color: tokens.color.accent, fontWeight: String(tokens.font.weight.bold) });
     button.appendChild(titles);
     button.appendChild(marker);
-    button.addEventListener('click', () => {
-      const body = button.nextElementSibling as HTMLElement | null;
-      if (!body) return;
-      const nextCollapsed = body.style.display !== 'none';
-      body.style.display = nextCollapsed ? 'none' : 'block';
-      marker.textContent = nextCollapsed ? '+' : '−';
-      if (!nextCollapsed) onOpen();
-    });
-    return { button };
+    return { button, marker };
   }
 
-  private sectionTitles(plan: ReturnType<typeof resolveDashboardSections>[number], { tokens, layout }: BuildState): HTMLElement {
+  private sectionTitles(plan: SectionPlan, { tokens, layout }: BuildState): HTMLElement {
     const titles = document.createElement('span');
     Object.assign(titles.style, { display: 'flex', flexDirection: 'column', gap: '2px' });
-    const sectionIndex = layout.sections?.indexOf(plan.section!);
-    const add = (text: string, role: LabelRole, path: string, upper = false): void => {
-      const el = document.createElement('span');
-      el.textContent = text;
+    const index = layout.sections?.indexOf(plan.section!) ?? -1;
+    const background = plan.section?.background ?? this.currentSpec.background ?? tokens.color.background;
+    const add = (role: 'title' | 'subtitle', text: ChromeRecord['text'], upper = false): void => {
+      const el = this.chromeText('span', { role, path: `/layout/sections/${index}/${role}`, background, text });
       Object.assign(el.style, {
         color: tokens.color.textMuted, fontSize: `${tokens.font.size.small}px`,
         ...(upper ? { fontWeight: String(tokens.font.weight.medium), letterSpacing: '0.06em', textTransform: 'uppercase' } : {}),
       } as Partial<CSSStyleDeclaration>);
       titles.appendChild(el);
-      this.chrome.push({ el, role, path, background: plan.section?.background ?? this.currentSpec.background ?? tokens.color.background });
     };
-    if (plan.section?.title) add(plan.section.title, 'title', `/layout/sections/${sectionIndex}/title`, true);
-    if (plan.section?.subtitle) add(plan.section.subtitle, 'subtitle', `/layout/sections/${sectionIndex}/subtitle`);
-    if (!plan.section?.title && !plan.section?.subtitle) add('Section', 'title', `/layout/sections/${sectionIndex}/title`);
+    if (plan.section?.title) add('title', (spec) => spec.layout?.sections?.[index]?.title, true);
+    if (plan.section?.subtitle) add('subtitle', (spec) => spec.layout?.sections?.[index]?.subtitle);
+    if (!plan.section?.title && !plan.section?.subtitle) add('title', () => 'Section');
     return titles;
   }
 
   private createCard(view: WiredView): { cell: HTMLElement; host: HTMLElement } {
-    const tokens = resolveTheme(this.currentSpec.theme);
+    const { tokens, background } = cardStyle(view, this.currentSpec);
     const cell = document.createElement('div');
-    this.applyCellChrome(cell, view, tokens);
+    this.applyCellChrome(cell, view, tokens, background);
     cell.classList.add(DASHBOARD_CELL_CLASS);
     cell.setAttribute('data-view-id', view.id);
+    this.cards.set(view.id, cell);
+    const inset = view.padding === 'none' ? 0 : tokens.spacing.sm;
     const hasCardChrome = !!(view.title || view.subtitle || view.accent || view.background || view.frame === false || view.padding === 'none');
-    if (!hasCardChrome) return { cell, host: cell };
+    if (!hasCardChrome) {
+      cell.style.padding = `${inset}px`;
+      return { cell, host: cell };
+    }
     Object.assign(cell.style, { display: 'flex', flexDirection: 'column' });
     // Remember the intended display so the responsive pass in applyLayout can
     // restore it after toggling visibility (it must not clobber `flex`).
@@ -396,7 +495,6 @@ class DashboardRuntime {
     this.appendCardAccent(cell, view);
     this.appendCardHeader(cell, view, tokens);
     const host = document.createElement('div');
-    const inset = view.padding === 'none' ? 0 : tokens.spacing.sm;
     Object.assign(host.style, {
       flex: '1 1 auto', minWidth: '0', minHeight: '0', padding: `${inset}px`, boxSizing: 'border-box',
     } as Partial<CSSStyleDeclaration>);
@@ -404,14 +502,14 @@ class DashboardRuntime {
     return { cell, host };
   }
 
-  private applyCellChrome(cell: HTMLElement, view: WiredView, tokens: ThemeTokens): void {
+  private applyCellChrome(cell: HTMLElement, view: WiredView, tokens: ThemeTokens, background: string): void {
     const framed = view.frame ?? true;
     cell.dataset.framed = framed ? 'true' : 'false';
     Object.assign(cell.style, {
       minWidth: '0', minHeight: '0', overflow: 'hidden', position: 'relative', boxSizing: 'border-box',
       borderRadius: framed ? `${tokens.radius.lg}px` : '0',
       border: framed ? `1px solid ${tokens.color.border}` : '0',
-      background: view.background ?? (framed ? tokens.color.surface : 'transparent'),
+      background,
     } as Partial<CSSStyleDeclaration>);
   }
 
@@ -431,66 +529,70 @@ class DashboardRuntime {
       flex: '0 0 auto', padding: `${tokens.spacing.sm}px ${tokens.spacing.md}px ${tokens.spacing.xs}px ${tokens.spacing.md}px`,
       display: 'flex', flexDirection: 'column', gap: '2px', borderBottom: `1px solid ${tokens.color.border}`,
     } as Partial<CSSStyleDeclaration>);
-    if (view.title) this.appendCardText(header, view, view.title, 'title', tokens);
-    if (view.subtitle) this.appendCardText(header, view, view.subtitle, 'subtitle', tokens);
+    if (view.title) this.appendCardText(header, view, 'title', tokens);
+    if (view.subtitle) this.appendCardText(header, view, 'subtitle', tokens);
     cell.appendChild(header);
   }
 
-  private appendCardText(header: HTMLElement, view: WiredView, value: string, role: LabelRole, tokens: ThemeTokens): void {
-    const el = document.createElement('div');
-    el.textContent = value;
+  private appendCardText(header: HTMLElement, view: WiredView, role: 'title' | 'subtitle', tokens: ThemeTokens): void {
+    const index = this.currentSpec.views.findIndex((v) => v.id === view.id);
+    const el = this.chromeText('div', {
+      role, path: `/views/${index}/${role}`, background: view.background ?? tokens.color.surface, text: (spec) => spec.views[index]?.[role],
+    });
     Object.assign(el.style, {
       font: `${role === 'title' ? tokens.font.weight.medium : tokens.font.weight.normal} ${role === 'title' ? tokens.font.size.base : tokens.font.size.small}px ${tokens.font.family}`,
       color: role === 'title' ? tokens.color.text : tokens.color.textMuted,
       ...(role === 'title' ? { letterSpacing: '-0.01em' } : {}),
     } as Partial<CSSStyleDeclaration>);
     header.appendChild(el);
-    this.chrome.push({
-      el, role, path: `/views/${this.currentSpec.views.findIndex((v) => v.id === view.id)}/${role}`,
-      background: view.background ?? tokens.color.surface,
-    });
   }
 
-  private registerSourceCell(view: WiredView, cell: HTMLElement): void {
-    for (const name of this.publishingParams(view)) this.sourceCells.add(name, cell, this.store.get(name));
-  }
-
-  private publishingParams(view: WiredView): string[] {
-    const names = new Set<string>();
-    for (const param of view.spec.params ?? []) if (param?.name) names.add(param.name);
-    if (isSlicerType(view.spec.type)) {
-      const slicer = view.spec as { field?: unknown; param?: unknown };
-      const name = typeof slicer.param === 'string' ? slicer.param : typeof slicer.field === 'string' ? slicer.field : undefined;
-      if (name) names.add(name);
-    }
-    return [...names];
-  }
-
-  private attachAndLayout(state: BuildState, groups: { grid: HTMLElement; cells: DashboardCell[]; baseCols: number }[], deferred: DeferredMount[]): void {
+  private attachAndLayout(state: BuildState, groups: GridGroup[], deferred: DeferredMount[]): void {
     // Attach, set every grid's columns/spans, THEN mount — so each cell already
     // has its final size and every view draws correctly on first paint (no
     // mount-at-wrong-size churn, no reliance on a later resize to correct it).
     this.container.appendChild(this.root!);
     this.applyLayout(this.measure(state.baseCols), state, groups);
     this.mountDeferred(deferred);
-    if (typeof ResizeObserver !== 'undefined' && this.root) {
+    if (typeof ResizeObserver !== 'undefined' && this.root && this.currentSpec.dimensions?.autoResize !== false) {
       this.resizeObs = new ResizeObserver((entries) => {
         const w = entries[0]?.contentRect.width ?? this.measure(state.baseCols);
         this.applyLayout(Math.round(w), state, groups);
         this.mountDeferred(deferred);
+        this.fitViews();
       });
       this.resizeObs.observe(this.root);
     }
   }
 
-  private applyAllLayouts(): void {
-    for (const inst of this.instances) inst.resize();
+  private shownHosts(): Set<HTMLElement> {
+    return new Set(this.mounted.map(({ host }) => host).filter((host) => this.visible(host)));
   }
 
-  private applyLayout(width: number, state: BuildState, groups: { grid: HTMLElement; cells: DashboardCell[]; baseCols: number }[]): void {
+  /**
+   * Bring every view to its new size. Those nobody can see (collapsed section,
+   * hidden at this width) stop drawing and catch up when they are shown again.
+   */
+  private fitViews(): void {
+    const shown = this.shownHosts();
+    withMeasuredHosts(shown, () => {
+      for (const { runtime, host } of this.mounted) {
+        runtime.setPaused(!shown.has(host));
+        runtime.fit();
+      }
+    });
+  }
+
+  private applyLayout(width: number, state: BuildState, groups: readonly GridGroup[]): void {
     // ---- Layout engine: reflow tile spans/columns by available width -------
-    for (const group of groups) {
-      const gridWidth = Math.round(group.grid.getBoundingClientRect().width || width);
+    // Measure every grid before restyling any: each read after a write lays the page out again.
+    const widths = groups.map((group) => Math.round(group.grid.getBoundingClientRect().width || width));
+    if (this.strip) {
+      const across = stripColumns(this.strip.childElementCount, this.strip.getBoundingClientRect().width || width, state.layout.gap);
+      this.strip.style.gridTemplateColumns = `repeat(${across}, minmax(0, 1fr))`;
+    }
+    for (const [i, group] of groups.entries()) {
+      const gridWidth = widths[i];
       const effCols = this.effectiveCols(gridWidth, group.baseCols, state.breakpoints);
       group.grid.style.gridTemplateColumns = `repeat(${effCols}, minmax(0, 1fr))`;
       const placements = placeViews(group.cells.map((cell) => cell.view), group.baseCols, state.layout.preset, {
@@ -513,45 +615,45 @@ class DashboardRuntime {
     return cols;
   }
 
+  private pageWidth(): number {
+    return this.root?.getBoundingClientRect().width || this.currentSpec.dimensions?.width || this.container.clientWidth || 640;
+  }
+
   private measure(baseCols: number): number {
     return Math.round(this.root?.getBoundingClientRect().width || this.container.clientWidth || baseCols * 80);
   }
 
   private mountDeferred(deferred: DeferredMount[]): void {
-    // Views are mounted via `render()`, which measures the host to size its
+    // Mounting a view measures its host to size the view's
     // canvas/overlay. A host that is still detached measures 0 and falls back to
     // a 640px default — and because ResizeObserver delivers no initial callback
     // for a detached element, the corrective post-attach resize is skipped, so
     // the view stays at 640px (overflowing/clipping its cell — most visibly a
     // slicer whose right handle is clipped). So we build the skeleton first and
     // defer every mount until after the root is in the document.
-    for (const m of deferred) {
-      if (!m.mounted && this.root?.contains(m.el) && this.isVisibleForInitialMount(m.el)) {
+    const ready = deferred.filter((m) => !m.mounted && this.root?.contains(m.el) && this.visible(m.el));
+    withMeasuredHosts(ready.map((m) => m.el), () => {
+      for (const m of ready) {
         this.mount(m.el, m.view);
         m.mounted = true;
       }
-    }
-  }
-
-  private isVisibleForInitialMount(el: HTMLElement): boolean {
-    for (let cur: HTMLElement | null = el; cur && cur !== this.root; cur = cur.parentElement) {
-      if (cur.style.display === 'none') return false;
-    }
-    return true;
+    });
   }
 
   private mount(host: HTMLElement, view: WiredView): void {
-    const tokens = resolveTheme(this.currentSpec.theme);
-    const finalSpec = inheritInto(view.spec, this.currentSpec, tokens, !!(view.title || view.subtitle));
     const index = this.currentSpec.views.findIndex((v) => v.id === view.id);
     const optionsRef = this.options;
     try {
-      const instance = render(host, finalSpec, {
+      const runtime = new ChartRuntime(host, inheritInto(view, this.page), this.charts, {
         store: this.childStore, frame: view.frame ?? true, inspect: this.options?.inspect,
         get synchronous() { return optionsRef?.synchronous; },
-      });
-      this.instances.push(instance);
-      this.mounted.push({ instance, id: view.id, index, host });
+      }, this.seeded);
+      const instance = runtime.instance();
+      // A section opened later mounts its views last; `views` still lists them in view order.
+      const later = this.mounted.findIndex((other) => other.index > index);
+      const at = later < 0 ? this.mounted.length : later;
+      this.instances.splice(at, 0, instance);
+      this.mounted.splice(at, 0, { runtime, instance, id: view.id, index, host });
     } catch (err) {
       host.textContent = String(err);
       this.mountErrors.push({ host, diagnostic: {
@@ -562,15 +664,29 @@ class DashboardRuntime {
     }
   }
 
+  /** The page drawn statically with its current selections. */
+  private picture(options: Omit<SvgOptions, 'store' | 'view'> = {}): ReturnType<typeof dashboardToSVG> {
+    this.childStore.flush();
+    const { spec, store } = frozenView(this.currentSpec, this.store);
+    return dashboardToSVG(spec, this.charts, { ...options, width: options.width ?? this.pageWidth(), store });
+  }
+
+  private async toPNG({ scale, width = this.pageWidth(), height }: PngOptions = {}): Promise<Blob> {
+    this.childStore.flush();
+    const { spec, store } = frozenView(this.currentSpec, this.store);
+    return drawPNG({ width, height: height ?? dashboardHeight(spec, width), scale }, (target) => renderDashboardToContextImpl({ ...target, store }, spec, this.charts));
+  }
+
   private installInspector(): void {
     if (this.options?.inspect === false || !this.root) return;
-    this.dashboardInspector = createInspector(this.root, { onExternalEdit: (config) => this.applyExternalEdit(config) });
+    this.dashboardInspector = createInspector(this.root, { onExternalEdit: (config) => void this.applyExternalEdit(config) });
     this.dashboardInspector.write(this.currentSpec);
   }
 
-  private applyExternalEdit(config: Record<string, unknown>): void {
+  private async applyExternalEdit(config: Record<string, unknown>): Promise<void> {
     // External DOM edit of the dashboard's data-graphein-spec: merge with in-memory
     // data, validate, then rebuild. Invalid edits are ignored (last good kept).
+    const { validateSpec } = await import('./validator');
     if (this.destroyed) return;
     const merged = { ...config, data: this.currentSpec.data } as DashboardSpec;
     if (validateSpec(merged).errors.length > 0) return;
@@ -581,8 +697,10 @@ class DashboardRuntime {
   }
 
   private seedParams(): void {
-    for (const param of this.currentSpec.params ?? []) {
-      if (param.value !== undefined && this.store.get(param.name) == null) this.store.set(param.name, param.value ?? null);
+    for (const { name, value } of this.currentSpec.params ?? []) {
+      if (value === undefined || this.seeded.has(name)) continue;
+      this.seeded.add(name);
+      if (this.store.get(name) == null) this.store.set(name, value ?? null);
     }
   }
 
@@ -594,9 +712,11 @@ class DashboardRuntime {
   }
 
   private report(): DashboardRenderReport {
+    // A click may still be on its way to the other views.
+    this.childStore.flush();
     const rect = this.root?.getBoundingClientRect();
     const size = {
-      width: rect?.width || this.currentSpec.dimensions?.width || this.container.clientWidth || 640,
+      width: this.pageWidth(),
       height: rect?.height || this.currentSpec.dimensions?.height || this.container.clientHeight || 400,
     };
     const ledger = new LabelLedger();
@@ -604,6 +724,10 @@ class DashboardRuntime {
     for (const item of this.chrome) {
       if (!this.visible(item.el)) continue;
       if (!recordDomLabels(ledger, item.el, { x: rect?.left ?? 0, y: rect?.top ?? 0 }, item.background, item.role, item.path)) measured = false;
+    }
+    for (const el of this.filterBar?.labels ?? []) {
+      const { surface } = resolveTheme(this.currentSpec.theme).color;
+      if (!recordDomLabels(ledger, el, { x: rect?.left ?? 0, y: rect?.top ?? 0 }, surface, 'other', '/filterBar')) measured = false;
     }
     const diagnostics = [...this.layoutDiagnostics, ...this.mountErrors.filter((e) => this.visible(e.host)).map((e) => e.diagnostic)];
     const reports = this.childReports(rect, diagnostics);
@@ -658,6 +782,9 @@ class DashboardRuntime {
     this.layoutDiagnostics.length = 0;
     this.chrome.length = 0;
     this.deferred = [];
+    this.filterBar = undefined;
+    this.strip = undefined;
+    this.cards.clear();
     if (this.root?.parentNode) this.root.parentNode.removeChild(this.root);
     this.root = undefined;
     this.sourceCells.clear();

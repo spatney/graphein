@@ -1,25 +1,55 @@
-import { fontString, measureText } from '../render/text';
+import { EXACT_WIDEST_LIMIT, fontString, measureText, widestText } from '../render/text';
 import { fitLabel, labelBox, labelsOverlap, type LabelRecord } from '../render/labelLedger';
 import type { Frame } from '../layout';
 import type { CartesianModel } from '../runtime/cartesian';
 
+/** Clear space (px) between labels of different widths. */
+const NEIGHBOUR_GAP = 8;
+
+/** Whether every tick label clears the next one. */
+function neighboursClear(ticks: CartesianModel['xTicks'], { font }: CartesianModel['tokens']): boolean {
+  const css = fontString(font.size.small, font.family, font.weight.normal);
+  const widths = ticks.map(({ label }) => measureText(label, css).width);
+  return ticks.every(({ pos }, i) => i === 0 || Math.abs(pos - ticks[i - 1].pos) >= (widths[i] + widths[i - 1]) / 2 + NEIGHBOUR_GAP);
+}
+
 /** Thin out x tick labels that would overlap, keeping a readable subset. */
 export function thinXTicks(model: CartesianModel, avgCharPx: number): typeof model.xTicks {
   const ticks = model.xTicks;
-  if (ticks.length <= 1) return ticks;
+  // More labels than this never fit, and take a while to measure.
+  if (ticks.length <= 1 || (ticks.length <= 60 && neighboursClear(ticks, model.tokens))) return ticks;
   const longest = ticks.reduce((m, t) => Math.max(m, t.label.length), 0);
   const needed = longest * avgCharPx + 10;
   const available = model.plot.width / ticks.length;
   if (available >= needed) return ticks;
   const stride = Math.ceil(needed / available);
-  return ticks.filter((_, i) => i % stride === 0);
+  return (model.x.kind === 'time' && calendarMonths(ticks, stride)) || ticks.filter((_, i) => i % stride === 0);
+}
+
+/** Month steps that divide a year, or are whole years. */
+const MONTH_STEPS = [1, 2, 3, 4, 6, 12, 24, 36, 60, 120];
+
+/**
+ * Of ticks that are all month starts, those at least `stride` apart in steps a calendar
+ * has: January and July rather than January and June. Null for any other ticks.
+ */
+function calendarMonths(ticks: CartesianModel['xTicks'], stride: number): CartesianModel['xTicks'] | null {
+  const dates = ticks.map(({ value }) => new Date(value));
+  if (!dates.every((date) => date.getDate() === 1 && date.getHours() === 0)) return null;
+  const months = dates.map((date) => date.getFullYear() * 12 + date.getMonth());
+  const closest = Math.min(...months.slice(1).map((month, i) => Math.abs(month - months[i])));
+  const step = MONTH_STEPS.find((candidate) => candidate >= stride * closest);
+  if (!step) return null;
+  const every = (from: number): CartesianModel['xTicks'] => ticks.filter((_, i) => (months[i] - from) % step === 0);
+  const aligned = every(0);
+  return aligned.length > 1 ? aligned : every(months[0]);
 }
 
 /**
  * Thin gutter (left-axis) tick labels that would overlap vertically.
  *
- * Unlike the x axis â€” where label widths vary and a measured sweep decides what
- * to drop â€” gutter ticks are evenly spaced and all one line tall, so a stride
+ * Unlike the x axis — where label widths vary and a measured sweep decides what
+ * to drop — gutter ticks are evenly spaced and all one line tall, so a stride
  * yields a readable, regularly-spaced subset. The final tick is re-added when
  * there is room, so the axis still shows the top of its range.
  */
@@ -49,7 +79,7 @@ interface PlacedLabel {
 /**
  * Resolve thinned x ticks into non-overlapping label boxes. Each label is
  * centered on its tick, except the first/last which are clamped to the surface
- * edges. A leftâ†’right sweep then drops any label whose box would collide with
+ * edges. A left→right sweep then drops any label whose box would collide with
  * the previous kept label or with the final label, so the right-edge label is
  * always preserved without overlap (fixes "Aug 2023Sep 2023" style run-ons).
  */
@@ -63,7 +93,8 @@ export function placeXLabels(
   const minGap = 6;
   const loEdge = originX + edgePad;
   const hiEdge = originX + frameWidth - edgePad;
-  const boxes = ticks.map((t) => {
+  // The sweep runs left to right, which on a reversed axis is from the highest value down.
+  const boxes = [...ticks].sort((a, b) => a.pos - b.pos).map((t) => {
     const w = measureText(t.label, font).width;
     const half = w / 2;
     let left = t.pos;
@@ -111,15 +142,24 @@ export function flatLabelBounds(frame: Frame): { originX: number; width: number 
   return { originX: left, width: Math.max(0, right - left) };
 }
 
+/** Widest tick label after fitting each to `budget`. */
+function widestFitted(ticks: CartesianModel['xTicks'], budget: number, font: string): number {
+  if (ticks.length > EXACT_WIDEST_LIMIT) {
+    const widest = widestText(ticks.map((tick) => tick.label), font);
+    return budget > 0 ? Math.min(widest, budget) : widest;
+  }
+  let widest = 0;
+  for (const tick of ticks) {
+    widest = Math.max(widest, measureText(fitLabel(tick.label, budget, font).text, font).width);
+  }
+  return widest;
+}
+
 /** Rotation still needs a readable perpendicular gap and finite edge budgets. */
 export function placeRotatedXLabels(model: CartesianModel, angle: number, font: string): PlacedLabel[] {
   const size = model.tokens.font.size.small;
   const radians = (angle * Math.PI) / 180;
-  let widest = 0;
-  for (const tick of model.xTicks) {
-    const text = fitLabel(tick.label, model.frame.xLabelMaxWidth, font).text;
-    widest = Math.max(widest, measureText(text, font).width);
-  }
+  const widest = widestFitted(model.xTicks, model.frame.xLabelMaxWidth, font);
   const spacing = Math.min(size / Math.sin(radians), (widest + 6) / (Math.cos(radians) * 1.35));
   const ticks = thinGutterTicks(model.xTicks, spacing);
   const lo = model.frame.originX + 1;
@@ -151,9 +191,18 @@ export function placeRotatedXLabels(model: CartesianModel, angle: number, font: 
   return placed;
 }
 
+/** Placement depends only on the (per-frame) model, and every animation frame repaints it. */
+const PLACED = new WeakMap<CartesianModel, PlacedLabel[]>();
+
 /** Compute readable placed x labels for a model. Shared by the gridline/tick underlay and
  * the label overlay so they stay perfectly aligned. */
 export function resolveXLabels(model: CartesianModel): PlacedLabel[] {
+  let placed = PLACED.get(model);
+  if (!placed) PLACED.set(model, (placed = computeXLabels(model)));
+  return placed;
+}
+
+function computeXLabels(model: CartesianModel): PlacedLabel[] {
   const f = model.tokens.font;
   const angle = model.frame.xLabelAngle;
   const smallFont = fontString(f.size.small, f.family, f.weight.normal);

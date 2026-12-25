@@ -76,6 +76,23 @@ describe('table interactive sort state', () => {
     }
   });
 
+  it('sorts by a column that is hidden or not listed', () => {
+    const host = mount();
+    const chart = render(host, { ...spec({ field: 'rank' }), columns: [{ field: 'name' }, { field: 'rank', hidden: true }] } as ChartSpec,
+      { synchronous: true, inspect: false });
+    try {
+      expect(names(host)).toEqual(['A', 'B', 'C']);
+      chart.update({ ...spec({ field: 'score', order: 'desc' }), columns: [{ field: 'name' }] } as ChartSpec);
+      expect(names(host)).toEqual(['A', 'B', 'C']);
+      chart.update({ ...spec({ field: 'score' }), columns: [{ field: 'name' }] } as ChartSpec);
+      expect(names(host)).toEqual(['C', 'B', 'A']);
+      expect(host.querySelector('th[aria-sort]')).toBeNull();
+    } finally {
+      chart.destroy();
+      host.remove();
+    }
+  });
+
   it('sorts duplicate-field columns independently, naturally, with missing values last', () => {
     const host = mount();
     const data = [{ name: 'Item 10', v: 3 }, { name: 'Item 9', v: null }, { name: 'Item 1', v: 1 }, { name: null, v: 2 }];

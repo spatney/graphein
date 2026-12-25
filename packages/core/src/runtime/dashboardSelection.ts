@@ -1,22 +1,10 @@
 import type { SelectionValue } from '../spec/selection';
 import type { SelectionListener, SelectionStore } from '../interaction/store';
+import { isEmptyValue } from '../interaction/predicate';
 import { DASHBOARD_SOURCE_CLASS } from './dashboardChrome';
 
 /** Dashboard-facing selection bus that defers child chart notifications. */
 export type CoalescedSelectionStore = SelectionStore & { flush(): void; destroy(): void };
-
-/** Is a resolved selection value visually active enough to mark a source card? */
-export function selectionIsActive(value: SelectionValue | null | unknown): boolean {
-  if (value == null) return false;
-  if (Array.isArray(value)) return value.length > 0;
-  if (typeof value !== 'object') return true;
-  const v = value as Partial<SelectionValue>;
-  if (v.kind === 'point') return Array.isArray(v.tuples) && v.tuples.length > 0;
-  if (v.kind === 'set') return Array.isArray(v.values) && v.values.length > 0;
-  if (v.kind === 'range') return v.min != null || v.max != null;
-  if (v.kind === 'text') return typeof v.query === 'string' && v.query.length > 0;
-  return true;
-}
 
 /**
  * Wrap a selection store so dashboard children redraw at most once per microtask
@@ -48,6 +36,9 @@ export function coalescedStore(base: SelectionStore): CoalescedSelectionStore {
     set: (name, value) => base.set(name, value),
     clear: (name) => base.clear(name),
     all: () => base.all(),
+    batch: (fn) => (base.batch ? base.batch(fn) : fn()),
+    define: (name, def) => base.define?.(name, def),
+    definition: (name) => base.definition?.(name),
     subscribe(listener) {
       listeners.add(listener);
       return () => listeners.delete(listener);
@@ -61,24 +52,27 @@ export function coalescedStore(base: SelectionStore): CoalescedSelectionStore {
   };
 }
 
-/** Tracks every card that can publish a param so active source styling is not one-to-one. */
+/** Marks the cards whose own selection is currently shaping the page. */
 export class SourceCellRegistry {
-  private cells = new Map<string, Set<HTMLElement>>();
+  private readonly params = new Map<HTMLElement, readonly string[]>();
+
+  constructor(private readonly store: SelectionStore) {}
 
   clear(): void {
-    this.cells = new Map();
+    this.params.clear();
   }
 
-  add(name: string, cell: HTMLElement, value: SelectionValue | null): void {
-    const cells = this.cells.get(name) ?? new Set<HTMLElement>();
-    cells.add(cell);
-    this.cells.set(name, cells);
-    this.sync(name, value);
+  /** Declare every param `cell` publishes. */
+  set(cell: HTMLElement, params: readonly string[]): void {
+    this.params.set(cell, params);
+    this.mark(cell, params);
   }
 
-  sync(name: string, value: SelectionValue | null): void {
-    const cells = this.cells.get(name);
-    if (!cells) return;
-    for (const cell of cells) cell.classList.toggle(DASHBOARD_SOURCE_CLASS, selectionIsActive(value));
+  sync(name: string): void {
+    for (const [cell, params] of this.params) if (params.includes(name)) this.mark(cell, params);
+  }
+
+  private mark(cell: HTMLElement, params: readonly string[]): void {
+    cell.classList.toggle(DASHBOARD_SOURCE_CLASS, params.some((param) => !isEmptyValue(this.store.get(param))));
   }
 }

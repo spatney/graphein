@@ -86,12 +86,20 @@ fallback decisions. The direct default path does not validate and omits `warning
 
 Convenience wrapper that returns only the PNG bytes.
 
+### `renderToSVG(spec, options?) → { svg, report }`
+
+Returns the chart as an SVG document, with text kept as text. Labels are measured with
+your registered `fonts`. Where native modules can't load (an edge function, a worker),
+import `renderToSVG` from `graphein` instead: it needs no canvas and estimates text
+widths. SVG suits pages and documents that scale; choose PNG for email and for charts
+with very many marks.
+
 ### Options
 
 | Option   | Default | Description                                                            |
 | -------- | ------- | --------------------------------------------------------------------- |
-| `width`  | `800`   | Logical width in CSS pixels.                                          |
-| `height` | `500`   | Logical height in CSS pixels.                                         |
+| `width`  | `spec.dimensions.width`, else `800` (`1200` for a dashboard) | Logical width in CSS pixels. |
+| `height` | `spec.dimensions.height`, else `500` (what its views need for a dashboard) | Logical height in CSS pixels. |
 | `dpr`    | `2`     | Device pixel ratio — the PNG is rasterized at `width*dpr × height*dpr`. |
 | `fonts`  | —       | `{ path, family }[]` font files to register before rendering.         |
 | `quality` | `false` | `true` or `{maxPasses?:1\|2\|3}`. Initial/candidate/restoration share one budget. Budgets below 3 only evaluate the initial render because rollback capacity is reserved. |
@@ -120,16 +128,19 @@ renderChart(spec, {
 Unreadable/unregisterable files do not crash an otherwise valid render:
 `fontRegistrations` contains `{path,family,registered,message?}` for each request,
 and failures add a `font-fallback` warning to the report and quality history.
-Successful registration establishes that the file loaded, not that every glyph or
-requested font style is available.
+Successful registration establishes that the file loaded, not that every requested font
+style is available.
+
+Chinese, Japanese, Korean, Arabic, Indic and other scripts, and emoji, use whichever font
+for them is registered or installed, with the character shapes of the chart's `locale`.
+When none has the characters, the report warns with `missing-glyphs`, since the text would
+be a row of empty boxes. Bare Linux images usually need a package such as `fonts-noto-cjk`.
 
 ## Supported charts
 
-**Every type.** Cartesian + custom canvas charts: **line, area, bar, scatter, box, pie,
-heatmap, sankey, choropleth, combo, histogram, funnel, treemap, gauge, bullet,
-calendarHeatmap, waterfall, slope, dumbbell** — plus the formerly DOM-only **kpi, table,
-matrix, slicers (dropdown/list/search/range/dateRange) and dashboard**, which render a
-static canvas snapshot. So the whole catalog rasterizes + validates headlessly.
+**Every type**: every chart in the catalog, plus `kpi`, `table`, `matrix`, the five
+slicers and `dashboard`, which are HTML in the browser and render here as a static
+snapshot.
 
 ## License
 

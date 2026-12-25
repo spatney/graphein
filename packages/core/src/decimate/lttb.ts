@@ -6,14 +6,81 @@
  * troughs, and the first/last points. We run it draw-side on pixel-projected
  * points so a 100k-point line still strokes in ~plot-width segments.
  *
- * The decimator is generic over the point type (line uses {x,y}; area uses
- * {x,y0,y1}) via x/y accessors, and is gap-aware: runs separated by a
- * non-finite point are decimated independently and rejoined with a gap, so
- * missing-value breaks survive downsampling.
+ * The core works on parallel x/y columns and returns the indices to keep, so a
+ * long series is reduced before any per-point object exists. It is gap-aware:
+ * runs separated by a non-finite point are decimated independently and rejoined
+ * with a gap, so missing-value breaks survive downsampling. The generic
+ * {@link lttbRun} / {@link decimate} wrap it for arrays of any point type.
  */
 
-function finite(n: number): boolean {
-  return Number.isFinite(n);
+/** Marks a break between runs in {@link decimateIndices}' result. */
+export const GAP_INDEX = -1;
+
+/** Append the indices LTTB keeps from the finite run [start, end) to `out`. */
+function lttbInto(
+  out: number[],
+  xs: ArrayLike<number>,
+  ys: ArrayLike<number>,
+  start: number,
+  end: number,
+  threshold: number,
+): void {
+  const n = end - start;
+  const bucketSize = (n - 2) / (threshold - 2);
+  let ax = xs[start]; // the last sampled point
+  let ay = ys[start];
+  out.push(start);
+
+  for (let i = 0; i < threshold - 2; i++) {
+    // Average point of the *next* bucket (the triangle's far vertex).
+    const rangeEnd = Math.min(Math.floor((i + 2) * bucketSize) + 1, n);
+    const rangeStart = Math.min(Math.floor((i + 1) * bucketSize) + 1, rangeEnd);
+    let avgX = 0;
+    let avgY = 0;
+    for (let j = start + rangeStart; j < start + rangeEnd; j++) {
+      avgX += xs[j];
+      avgY += ys[j];
+    }
+    const avgCount = Math.max(1, rangeEnd - rangeStart);
+    avgX /= avgCount;
+    avgY /= avgCount;
+
+    // Pick the point in the *current* bucket with the largest triangle area.
+    const curStart = start + Math.floor(i * bucketSize) + 1;
+    const curEnd = start + Math.min(Math.floor((i + 1) * bucketSize) + 1, n - 1);
+    const dx = ax - avgX;
+    const dy = avgY - ay;
+    let best = curStart;
+    let bestArea = -1;
+    for (let j = curStart; j < curEnd; j++) {
+      const area = Math.abs(dx * (ys[j] - ay) - (ax - xs[j]) * dy);
+      if (area > bestArea) {
+        bestArea = area;
+        best = j;
+      }
+    }
+    out.push(best);
+    ax = xs[best];
+    ay = ys[best];
+  }
+
+  out.push(end - 1);
+}
+
+function sampleInto(
+  out: number[],
+  xs: ArrayLike<number>,
+  ys: ArrayLike<number>,
+  start: number,
+  end: number,
+  budget: number,
+): void {
+  if (budget <= 0) return;
+  if (budget >= end - start) for (let i = start; i < end; i++) out.push(i);
+  else if (budget < 3) {
+    out.push(start);
+    if (budget === 2) out.push(end - 1);
+  } else lttbInto(out, xs, ys, start, end, budget);
 }
 
 /** Core LTTB over a fully-finite run. Returns at most `threshold` points. */
@@ -23,51 +90,16 @@ export function lttbRun<T>(
   getX: (p: T) => number,
   getY: (p: T) => number,
 ): T[] {
-  const n = run.length;
-  if (threshold >= n || threshold < 3) return run.slice();
+  if (threshold >= run.length || threshold < 3) return run.slice();
+  const kept: number[] = [];
+  lttbInto(kept, columnOf(run, getX), columnOf(run, getY), 0, run.length, threshold);
+  return kept.map((i) => run[i]);
+}
 
-  const sampled: T[] = [run[0]];
-  const bucketSize = (n - 2) / (threshold - 2);
-  let a = 0; // index of the last sampled point
-
-  for (let i = 0; i < threshold - 2; i++) {
-    // Average point of the *next* bucket (the triangle's far vertex).
-    let rangeStart = Math.floor((i + 1) * bucketSize) + 1;
-    let rangeEnd = Math.floor((i + 2) * bucketSize) + 1;
-    rangeEnd = Math.min(rangeEnd, n);
-    rangeStart = Math.min(rangeStart, rangeEnd);
-    let avgX = 0;
-    let avgY = 0;
-    const avgCount = Math.max(1, rangeEnd - rangeStart);
-    for (let j = rangeStart; j < rangeEnd; j++) {
-      avgX += getX(run[j]);
-      avgY += getY(run[j]);
-    }
-    avgX /= avgCount;
-    avgY /= avgCount;
-
-    // Pick the point in the *current* bucket with the largest triangle area.
-    const curStart = Math.floor(i * bucketSize) + 1;
-    const curEnd = Math.min(Math.floor((i + 1) * bucketSize) + 1, n - 1);
-    const ax = getX(run[a]);
-    const ay = getY(run[a]);
-    let best = curStart;
-    let bestArea = -1;
-    for (let j = curStart; j < curEnd; j++) {
-      const area = Math.abs(
-        (ax - avgX) * (getY(run[j]) - ay) - (ax - getX(run[j])) * (avgY - ay),
-      );
-      if (area > bestArea) {
-        bestArea = area;
-        best = j;
-      }
-    }
-    sampled.push(run[best]);
-    a = best;
-  }
-
-  sampled.push(run[n - 1]);
-  return sampled;
+function columnOf<T>(points: readonly T[], read: (p: T) => number): Float64Array {
+  const column = new Float64Array(points.length);
+  for (let i = 0; i < points.length; i++) column[i] = read(points[i]);
+  return column;
 }
 
 export interface DecimateOptions<T> {
@@ -77,36 +109,24 @@ export interface DecimateOptions<T> {
   gap: () => T;
 }
 
-function sampleRun<T>(
-  run: readonly T[],
-  budget: number,
-  getX: (p: T) => number,
-  getY: (p: T) => number,
-): T[] {
-  if (budget <= 0) return [];
-  if (budget >= run.length) return run.slice();
-  if (budget === 1) return [run[0]];
-  if (budget === 2) return [run[0], run[run.length - 1]];
-  return lttbRun(run, budget, getX, getY);
-}
+/** Share `finiteBudget` points across runs in proportion to their lengths. */
+function allocateBudgets(lengths: readonly number[], finiteBudget: number): number[] {
+  const budgets = lengths.map(() => 0);
+  if (finiteBudget <= 0) return budgets;
 
-function allocateBudgets<T>(runs: readonly T[][], finiteBudget: number): number[] {
-  if (finiteBudget <= 0) return runs.map(() => 0);
-  const budgets = runs.map(() => 0);
-  const order = runs.map((run, index) => ({ index, length: run.length })).sort((a, b) => b.length - a.length);
-
-  if (finiteBudget < runs.length * 2) {
+  if (finiteBudget < lengths.length * 2) {
+    const order = lengths.map((length, index) => ({ index, length })).sort((a, b) => b.length - a.length);
     for (let i = 0; i < finiteBudget; i++) budgets[order[i % order.length].index]++;
-    return budgets.map((budget, index) => Math.min(budget, runs[index].length));
+    return budgets.map((budget, index) => Math.min(budget, lengths[index]));
   }
 
   let remaining = finiteBudget;
-  for (let i = 0; i < runs.length; i++) {
-    budgets[i] = Math.min(2, runs[i].length);
+  for (let i = 0; i < lengths.length; i++) {
+    budgets[i] = Math.min(2, lengths[i]);
     remaining -= budgets[i];
   }
 
-  const capacities = runs.map((run, index) => Math.max(0, run.length - budgets[index]));
+  const capacities = lengths.map((length, index) => Math.max(0, length - budgets[index]));
   const totalCapacity = capacities.reduce((sum, value) => sum + value, 0);
   if (remaining <= 0 || totalCapacity === 0) return budgets;
 
@@ -120,11 +140,48 @@ function allocateBudgets<T>(runs: readonly T[][], finiteBudget: number): number[
   shares.sort((a, b) => b.remainder - a.remainder);
   for (const { index } of shares) {
     if (left <= 0) break;
-    if (budgets[index] >= runs[index].length) continue;
+    if (budgets[index] >= lengths[index]) continue;
     budgets[index]++;
     left--;
   }
   return budgets;
+}
+
+/**
+ * Gap-aware LTTB over parallel columns: the indices to keep (at most
+ * `threshold`, with {@link GAP_INDEX} between runs), or null when every point
+ * already fits and nothing should be dropped.
+ */
+export function decimateIndices(
+  xs: ArrayLike<number>,
+  ys: ArrayLike<number>,
+  count: number,
+  threshold: number,
+): number[] | null {
+  const limit = Math.floor(threshold);
+  if (count <= limit) return null;
+
+  const starts: number[] = [];
+  const lengths: number[] = [];
+  let runStart = -1;
+  for (let i = 0; i <= count; i++) {
+    if (i < count && Number.isFinite(xs[i]) && Number.isFinite(ys[i])) {
+      if (runStart < 0) runStart = i;
+    } else if (runStart >= 0) {
+      starts.push(runStart);
+      lengths.push(i - runStart);
+      runStart = -1;
+    }
+  }
+  if (starts.length === 0) return null;
+
+  const budgets = allocateBudgets(lengths, Math.max(0, limit - (starts.length - 1)));
+  const out: number[] = [];
+  for (let r = 0; r < starts.length && out.length < limit; r++) {
+    if (r > 0) out.push(GAP_INDEX);
+    sampleInto(out, xs, ys, starts[r], starts[r] + lengths[r], Math.min(budgets[r], limit - out.length));
+  }
+  return out;
 }
 
 /**
@@ -138,35 +195,7 @@ export function decimate<T>(
   threshold: number,
   opts: DecimateOptions<T>,
 ): T[] {
-  const { getX, getY, gap } = opts;
-  if (points.length === 0) return [];
-  const limit = Math.floor(threshold);
-  if (limit <= 0) return [];
-
-  const runs: T[][] = [];
-  let cur: T[] = [];
-  for (const p of points) {
-    if (finite(getX(p)) && finite(getY(p))) {
-      cur.push(p);
-    } else if (cur.length) {
-      runs.push(cur);
-      cur = [];
-    }
-  }
-  if (cur.length) runs.push(cur);
-
-  if (points.length <= limit || runs.length === 0) {
-    return points.slice();
-  }
-
-  const gapCount = Math.max(0, runs.length - 1);
-  const budgets = allocateBudgets(runs, Math.max(0, limit - gapCount));
-  const out: T[] = [];
-  for (let r = 0; r < runs.length; r++) {
-    if (r > 0 && out.length < limit) out.push(gap());
-    const run = runs[r];
-    const sampled = sampleRun(run, Math.max(0, Math.min(budgets[r], limit - out.length)), getX, getY);
-    for (const p of sampled) out.push(p);
-  }
-  return out.slice(0, limit);
+  if (points.length === 0 || Math.floor(threshold) <= 0) return [];
+  const kept = decimateIndices(columnOf(points, opts.getX), columnOf(points, opts.getY), points.length, threshold);
+  return kept ? kept.map((i) => (i === GAP_INDEX ? opts.gap() : points[i])) : points.slice();
 }

@@ -7,18 +7,20 @@
  */
 
 import type { Surface } from '../../render/surface';
-import type { Size } from '../../types';
+import type { Datum, Size } from '../../types';
 import type { ChartSpec, RangeSlicerSpec } from '../../spec/types';
 import type { ThemeTokens } from '../../theme';
-import type { RangeSelection } from '../../spec/selection';
 import type { RenderContext } from '../index';
-import { drawTitleBlock } from '../chrome';
-import { makeDualSlider, mountSlicerShell } from '../../render/controls';
+import { columnFormat } from '../../util/columnFormat';
 import { extent, toNumber } from '../../util/data';
-import { formatValue } from '../../format';
+import { formatValue, inLocale } from '../../format';
+import { SLIDER_HEIGHT } from '../../render/controls';
 import { fontString } from '../../render/text';
 import { roundedRect } from '../../shape';
-import { currentValue, emptyNotice, publish, slicerLabel, slicerSource, observeSlicer, paintSlicerText } from './common';
+import { RowsMemo } from '../rowsMemo';
+import { currentValue, drawSlicerLabel, paintSlicerText, slicerSource } from './common';
+import { drawSlicer, type SlicerMount, type SlicerWidget } from './control';
+import { buildSlider, sliderRange, type SliderRange } from './slider';
 
 export function drawRange(
   surface: Surface,
@@ -29,60 +31,37 @@ export function drawRange(
 ): void {
   surface.evidence?.begin('control');
   const s = spec as RangeSlicerSpec;
-  if (surface.headless) {
-    drawRangeCanvas(surface, s, tokens, size, context);
-    return;
-  }
-  const shell = mountSlicerShell(surface, tokens, size, {
-    title: s.title,
-    label: slicerLabel(s),
+  if (surface.headless) drawRangeCanvas(surface, s, tokens, size, context);
+  else drawSlicer({ surface, spec: s, tokens, size, context }, SLIDER_HEIGHT, buildRange);
+}
+
+const noticeOf = (spec: RangeSlicerSpec): string => `No numeric range for "${spec.field}".`;
+
+function buildRange(mount: SlicerMount<RangeSlicerSpec>): SlicerWidget<RangeSlicerSpec> {
+  const { spec } = mount.frame;
+  const memo = new RowsMemo<[number, number] | null>();
+  const format = columnFormat(spec.data ?? [], spec.field, spec.format);
+  return buildSlider(mount, {
+    step: spec.step,
+    format: inLocale((value) => formatValue(value, format)),
+    toBound: (value) => value,
+    notice: noticeOf(spec),
+    read: (frame) => readRange(frame.spec, frame.context, (rows) =>
+      memo.get(rows, '', frame.context?.revision, () => extent(rows, spec.field))),
   });
+}
 
-  const dataExtent = extent(slicerSource(s, context), s.field);
-  const min = s.min ?? dataExtent?.[0] ?? 0;
-  const max = s.max ?? dataExtent?.[1] ?? 1;
-  if (!(max > min)) {
-    emptyNotice(shell.body, `No numeric range for "${s.field}".`, tokens.color.textMuted);
-    observeSlicer(surface, shell.host, () => [], tokens, size, s.title);
-    return;
-  }
-
-  const current = currentValue(s, context) as RangeSelection | null;
-  const low = current?.kind === 'range' && current.min != null ? toNumber(current.min) : min;
-  const high = current?.kind === 'range' && current.max != null ? toNumber(current.max) : max;
-  const fmt = (v: number): string => formatValue(v, s.format);
-
-  const slider = makeDualSlider(tokens, {
-    min,
-    max,
-    step: s.step,
-    low: Number.isNaN(low) ? min : low,
-    high: Number.isNaN(high) ? max : high,
-    format: fmt,
-    signal: context?.signal,
-    onChange: (lo, hi) => emit(lo, hi),
-  });
-  shell.body.appendChild(slider.el);
-
-  const emit = (lo: number, hi: number): void => {
-    // A range covering the full extent is "no constraint".
-    const constrained = lo > min || hi < max;
-    publish(
-      s,
-      context,
-      constrained ? { kind: 'range', field: s.field, min: lo, max: hi } : null,
-    );
-    shell.setClear(constrained ? clear : null);
-  };
-
-  const clear = (): void => {
-    slider.set(min, max);
-    emit(min, max);
-  };
-
-  const active = (current?.kind === 'range') && (low > min || high < max);
-  shell.setClear(active ? clear : null);
-  observeSlicer(surface, shell.host, () => [slider.el], tokens, size, s.title);
+function readRange(
+  spec: RangeSlicerSpec,
+  context?: RenderContext,
+  extentOf = (rows: readonly Datum[]): [number, number] | null => extent(rows, spec.field),
+): SliderRange | null {
+  // With nothing left to cascade from, the full range still says what the field holds.
+  const data = extentOf(slicerSource(spec, context)) ?? (spec.cascade ? extent(context?.sourceData ?? [], spec.field) : null);
+  const current = currentValue(spec, context);
+  const bound = (value: number | string | undefined): number => (value == null ? NaN : toNumber(value));
+  return sliderRange(spec, [spec.min ?? data?.[0] ?? 0, spec.max ?? data?.[1] ?? 1],
+    current?.kind === 'range' ? { min: bound(current.min), max: bound(current.max) } : { min: NaN, max: NaN });
 }
 
 function drawRangeCanvas(
@@ -92,31 +71,22 @@ function drawRangeCanvas(
   size: Size,
   context?: RenderContext,
 ): void {
-  const rect = drawTitleBlock(surface, tokens, size, s.title ?? slicerLabel(s));
-  const dataExtent = extent(slicerSource(s, context), s.field);
-  const min = s.min ?? dataExtent?.[0] ?? 0;
-  const max = s.max ?? dataExtent?.[1] ?? 1;
-  const font = fontString(tokens.font.size.small, tokens.font.family, tokens.font.weight.medium);
-  if (!(max > min)) {
+  const rect = drawSlicerLabel(surface, s, tokens, size, SLIDER_HEIGHT);
+  const range = readRange(s, context);
+  if (!range) {
     paintSlicerText(surface, {
       x: rect.x,
       y: rect.y,
-      text: `No numeric range for "${s.field}".`,
-      font,
+      text: noticeOf(s),
+      font: fontString(tokens.font.size.small, tokens.font.family, tokens.font.weight.medium),
       color: tokens.color.textMuted,
       size: tokens.font.size.small,
       baseline: 'top',
     });
     return;
   }
-
-  const current = currentValue(s, context) as RangeSelection | null;
-  const rawLow = current?.kind === 'range' && current.min != null ? toNumber(current.min) : min;
-  const rawHigh = current?.kind === 'range' && current.max != null ? toNumber(current.max) : max;
-  const low = Number.isNaN(rawLow) ? min : Math.max(min, Math.min(max, rawLow));
-  const high = Number.isNaN(rawHigh) ? max : Math.max(low, Math.min(max, rawHigh));
-  const fmt = (v: number): string => formatValue(v, s.format);
-  paintSliderSnapshot(surface, tokens, rect, min, max, low, high, fmt);
+  const format = columnFormat(s.data ?? [], s.field, s.format);
+  paintSliderSnapshot(surface, tokens, rect, range.min, range.max, range.low, range.high, (value) => formatValue(value, format));
 }
 
 function paintSliderSnapshot(

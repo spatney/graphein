@@ -15,6 +15,13 @@ import type {
 } from '../spec/selection';
 import { accessor, hasField, toDate, toKey, toNumber } from '../util/data';
 import { isTemporalValue, temporalRangeBound } from '../util/calendar';
+import { foldText } from '../util/text';
+
+/**
+ * What an empty selection resolves to when its param declares `empty: 'none'`:
+ * a constraint no row satisfies. Compared by identity.
+ */
+export const MATCH_NOTHING: SelectionValue = Object.freeze({ kind: 'point', fields: [], tuples: [] });
 
 /** A selection with no constraint (null, empty set/point/text) matches all. */
 export function isEmptyValue(value: SelectionValue | null | undefined): boolean {
@@ -54,6 +61,7 @@ function selectionValueHasTemporal(value: unknown): boolean {
 function rangeMatcher(
   minValue: unknown,
   maxValue: unknown,
+  maxExclusive = false,
 ): (value: unknown) => boolean {
   const numericMin = minValue != null ? toComparable(minValue) : -Infinity;
   const numericMax = maxValue != null ? toComparable(maxValue) : Infinity;
@@ -65,11 +73,11 @@ function rangeMatcher(
       const date = toDate(value);
       if (!date) return false;
       const c = date.getTime();
-      return c >= lower.time && (upper.exclusive ? c < upper.time : c <= upper.time);
+      return c >= lower.time && (upper.exclusive || maxExclusive ? c < upper.time : c <= upper.time);
     }
     if (Number.isNaN(numericMin) || Number.isNaN(numericMax)) return false;
     const c = toComparable(value);
-    return !Number.isNaN(c) && c >= numericMin && c <= numericMax;
+    return !Number.isNaN(c) && c >= numericMin && (maxExclusive ? c < numericMax : c <= numericMax);
   };
 }
 
@@ -99,6 +107,7 @@ function tupleKey(tuple: readonly unknown[], temporalFields: readonly boolean[])
 export function makeMatcher(
   value: SelectionValue | null | undefined,
 ): (row: Datum) => boolean {
+  if (value === MATCH_NOTHING) return () => false;
   if (isEmptyValue(value)) return () => true;
   const v = value as SelectionValue;
   switch (v.kind) {
@@ -119,15 +128,15 @@ export function makeMatcher(
     }
     case 'range': {
       const read = accessor(v.field);
-      const test = rangeMatcher(v.min, v.max);
+      const test = rangeMatcher(v.min, v.max, v.maxExclusive);
       return (row) => test(read(row));
     }
     case 'text': {
       const read = accessor(v.field);
-      const q = v.query.trim().toLowerCase();
+      const q = foldText(v.query.trim());
       return (row) => {
         const raw = read(row);
-        return raw != null && String(raw).toLowerCase().includes(q);
+        return raw != null && foldText(String(raw)).includes(q);
       };
     }
   }
@@ -139,14 +148,19 @@ export function matchesValue(row: Datum, value: SelectionValue | null | undefine
 }
 
 /** The data field(s) a selection value constrains. */
-function valueFields(value: SelectionValue): string[] {
+export function valueFields(value: SelectionValue): string[] {
   return value.kind === 'point' ? value.fields : [value.field];
 }
 
 /** True when at least one row carries `field` as a column. */
-function columnPresent(rows: readonly Datum[], field: string): boolean {
+export function columnPresent(rows: readonly Datum[], field: string): boolean {
   for (const row of rows) if (hasField(row, field)) return true;
   return false;
+}
+
+/** Whether a selection says anything about these rows: they carry every column it constrains. */
+export function constrainsRows(rows: readonly Datum[], value: SelectionValue): boolean {
+  return valueFields(value).every((field) => columnPresent(rows, field));
 }
 
 /** Keep only the rows matching *every* provided selection (logical AND). */
@@ -154,6 +168,7 @@ export function filterRows(
   rows: readonly Datum[],
   values: ReadonlyArray<SelectionValue | null | undefined>,
 ): Datum[] {
+  if (values.includes(MATCH_NOTHING)) return [];
   const active = values.filter((v): v is SelectionValue => !isEmptyValue(v));
   if (active.length === 0) return rows as Datum[];
   // Skip a clause whose field(s) this dataset doesn't contain: a cross-filter on
@@ -161,7 +176,7 @@ export function filterRows(
   // affects visuals built on a field), not "match nothing". Otherwise fanning a
   // page-wide filter onto a pre-aggregated view would blank it entirely.
   const matchers = active
-    .filter((v) => valueFields(v).every((f) => columnPresent(rows, f)))
+    .filter((v) => constrainsRows(rows, v))
     .map((v) => makeMatcher(v));
   if (matchers.length === 0) return rows as Datum[];
   return rows.filter((row) => matchers.every((m) => m(row)));

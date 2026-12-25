@@ -14,8 +14,9 @@ import { paintBars, type BarGeometry } from './bar';
 import { paintBoxes, type BoxGeometry } from './box';
 import { paintLine, type LineGeometry } from './line';
 import { paintScatter, type ScatterGeometry } from './scatter';
+import { paintViolins, type ViolinGeometry } from './violin';
 
-export type CartesianGeometry = BarGeometry | LineGeometry | AreaGeometry | ScatterGeometry | BoxGeometry;
+export type CartesianGeometry = BarGeometry | LineGeometry | AreaGeometry | ScatterGeometry | BoxGeometry | ViolinGeometry;
 
 /** Paint any cartesian geometry with its renderer's paint pass. */
 export function paintGeometry(surface: Surface, model: CartesianModel, geometry: CartesianGeometry): void {
@@ -30,6 +31,8 @@ export function paintGeometry(surface: Surface, model: CartesianModel, geometry:
       return paintScatter(surface, model, geometry);
     case 'box':
       return paintBoxes(surface, model, geometry);
+    case 'violin':
+      return paintViolins(surface, model, geometry);
   }
 }
 

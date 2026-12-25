@@ -27,6 +27,11 @@ describe('numeric ticks', () => {
     expect(ticks(Number.NaN, 1, 5)).toEqual([]);
   });
 
+  it('never steps below the smallest difference the labels can show', () => {
+    expect(ticks(0, 3, 6, 1)).toEqual([0, 1, 2, 3]);
+    expect(ticks(0, 300, 6, 1)).toEqual(ticks(0, 300, 6));
+  });
+
   it('retains distinct nonzero ticks at tiny magnitudes', () => {
     const values = ticks(1e-20, 5e-20, 4);
     expect(niceDomain(1e-20, 5e-20, 4)).toEqual([1e-20, 5e-20]);

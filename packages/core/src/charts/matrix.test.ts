@@ -4,6 +4,7 @@ import { render } from '../runtime/render';
 import { renderToContext } from '../runtime/headless';
 import { validateSpec } from '../spec/validate';
 import type { MatrixSpec } from '../spec/types';
+import { createSelectionStore } from '../interaction/store';
 import { computeShowAsValue } from './matrix';
 import { createCanvasStub, installCanvasStub, restoreCanvasStub } from '../test/canvasStub';
 
@@ -152,6 +153,72 @@ describe('render — matrix DOM', () => {
     const cells = [...collapsed.container.querySelectorAll('tbody td')] as HTMLElement[];
     expect(cells).toHaveLength(2);
     expect(cells[0].style.background).not.toBe(cells[1].style.background);
+  });
+
+  const groups = (container: HTMLElement) => [...container.querySelectorAll('tbody th')].map((th) => th.textContent);
+  const columnsOf = (container: HTMLElement) => [...container.querySelectorAll('thead th')].slice(1).map((th) => th.textContent);
+  const grouped = (values: unknown[], over: Partial<MatrixSpec> = {}): MatrixSpec => matrixSpec({
+    data: values.map((g, i) => ({ g, other: values[values.length - 1 - i], sales: i + 1 })), rows: ['g'], columns: [], ...over,
+  });
+
+  it('orders groups as numbers, dates and calendar names, not as text', () => {
+    expect(groups(mount(grouped([10, -2, 9.5, 9.25])).container)).toEqual(['-2', '9.25', '9.5', '10']);
+    const days = [new Date(2024, 1, 1), new Date(1965, 5, 1), new Date(2023, 11, 1)];
+    expect(groups(mount(grouped(days)).container)).toEqual(['Jun 1, 1965', 'Dec 1, 2023', 'Feb 1, 2024']);
+    expect(groups(mount(grouped(['Mar', 'Jan', 'Dec', 'Feb'])).container)).toEqual(['Jan', 'Feb', 'Mar', 'Dec']);
+    expect(groups(mount(grouped(['Jan 2024', 'Dec 2023'])).container)).toEqual(['Dec 2023', 'Jan 2024']);
+    expect(groups(mount(grouped(['Tuesday', 'Sunday', 'Friday'])).container)).toEqual(['Sunday', 'Tuesday', 'Friday']);
+    // One value that isn't a month makes the whole level plain text.
+    expect(groups(mount(grouped(['Mar', 'Jan', 'Other'])).container)).toEqual(['Jan', 'Mar', 'Other']);
+  });
+
+  it('orders groups by first appearance, or by an explicit list with the rest after it', () => {
+    const values = ['Low', 'High', 'None', 'Medium'];
+    expect(groups(mount(grouped(values, { rowSort: { by: 'data' } })).container)).toEqual(values);
+    const listed = mount(grouped(values, { rowSort: { values: ['High', 'Medium', 'Low'], order: 'desc' }, columns: ['other'], columnSort: { values: ['None'] } }));
+    expect(groups(listed.container)).toEqual(['High', 'Medium', 'Low', 'None']);
+    expect(columnsOf(listed.container)).toEqual(['None', 'High', 'Low', 'Medium']);
+    // The header sorts by that same order, then its reverse.
+    const header = () => listed.container.querySelector<HTMLElement>('thead button.gtv-sort')!;
+    header().click();
+    header().click();
+    expect(groups(listed.container)).toEqual(['None', 'Low', 'Medium', 'High']);
+  });
+
+  it('tints what a highlight selects among its row and column fields', () => {
+    const spec = matrixSpec({ columns: ['year'], highlight: [{ param: 'region' }, { param: 'year' }] });
+    const { container, inst } = mount(spec);
+    const tinted = () => [...container.querySelectorAll('tbody tr.hl th')].map((th) => th.textContent);
+    inst.setSelection({ region: ['East'] });
+    inst.getSelection();
+    expect(tinted()).toEqual(['East', 'Consumer', 'Corporate']);
+    inst.setSelection({ region: null, year: ['2025'] });
+    inst.getSelection();
+    expect(tinted()).toEqual([]);
+    expect(container.querySelectorAll('tbody td.hl')).toHaveLength(6);
+
+    const store = createSelectionStore({ region: { kind: 'set', field: 'region', values: ['East'] } });
+    const paints = (over: Partial<MatrixSpec>) => {
+      const fills: string[] = [];
+      const stub = createCanvasStub({ measure: (text) => String(text).length * 6, onSet: (name, value) => name === 'fillStyle' && fills.push(String(value)) });
+      renderToContext({ marks: stub.ctx, width: 760, height: 360, store }, { ...spec, ...over });
+      return new Set(fills).size;
+    };
+    expect(paints({})).toBe(paints({ highlight: undefined }) + 1);
+  });
+
+  it('keeps the focus on the toggled group, and totals rows edited in place', () => {
+    const spec = matrixSpec({ columns: [], expandDepth: 0, data: salesRows.map((row) => ({ ...row })) });
+    const { container, inst } = mount(spec);
+    const toggle = () => container.querySelectorAll<HTMLElement>('button.gtv-tog');
+    toggle()[1].focus();
+    toggle()[1].click();
+    expect(document.activeElement?.getAttribute('aria-label')).toBe('Collapse West');
+    // A new group sorts before the focused one, which moves down a row.
+    spec.data!.push({ region: 'North', segment: 'Consumer', sales: 1000 });
+    inst.update(spec);
+    expect(document.activeElement?.getAttribute('aria-label')).toBe('Collapse West');
+    expect(container.querySelectorAll('tbody tr')[1].textContent).toBe('North1,000');
   });
 
   it('honors expandDepth in static exports', () => {

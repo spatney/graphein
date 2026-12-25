@@ -1,13 +1,14 @@
 import type { Surface } from '../render/surface';
-import type { CartesianModel } from '../runtime/cartesian';
+import type { CartesianModel, ResolvedSeries } from '../runtime/cartesian';
+import { columnsOf, rowPixels } from '../runtime/columns';
 import type { BarSpec } from '../spec/types';
 import { roundedRect } from '../shape';
 import { RoughPen } from '../rough';
-import { accessor, toKey, toNumber } from '../util/data';
+import { accessor, toKey } from '../util/data';
 import { staggerProgress } from '../animation/stagger';
 import { rowAlpha } from './emphasis';
 
-type CornerSide = 'top' | 'bottom' | 'left' | 'right' | 'none';
+type CornerSide = 'top' | 'bottom' | 'left' | 'right' | 'none' | 'all';
 
 interface BarRect {
   x: number;
@@ -41,6 +42,10 @@ export interface BarMark {
   /** Stacked layouts: stack identity (sign + category) and level from the baseline. */
   stack?: string;
   level?: number;
+  /** A range bar (`y` to `y2`): it floats, so both of its ends are rounded. */
+  floating?: boolean;
+  /** The row and series this mark draws, for labels and error bars. */
+  source?: { series: ResolvedSeries; row: number };
 }
 
 export interface BarGeometry {
@@ -63,6 +68,7 @@ function defaultRadius(model: CartesianModel, spec: BarSpec): number {
 }
 
 function makeRadii(side: CornerSide, radius: number): number | [number, number, number, number] {
+  if (side === 'all') return radius;
   if (side === 'top') return [radius, radius, 0, 0];
   if (side === 'bottom') return [0, 0, radius, radius];
   if (side === 'right') return [0, radius, radius, 0];
@@ -90,10 +96,15 @@ function drawRect(
   }
 
   const r = Math.min(radius, rect.width / 2, rect.height / 2);
-  ctx.beginPath();
-  roundedRect(ctx, rect.x, rect.y, rect.width, rect.height, makeRadii(rect.cornerSide, r));
   ctx.fillStyle = rect.color;
-  ctx.fill();
+  // Thousands of hairline bars have no visible corners, so skip building a path for each.
+  const sideways = rect.cornerSide === 'left' || rect.cornerSide === 'right';
+  if ((sideways ? rect.height : rect.width) < 1) ctx.fillRect(rect.x, rect.y, rect.width, rect.height);
+  else {
+    ctx.beginPath();
+    roundedRect(ctx, rect.x, rect.y, rect.width, rect.height, makeRadii(rect.cornerSide, r));
+    ctx.fill();
+  }
   if (alpha !== 1) ctx.globalAlpha = prevAlpha;
 }
 
@@ -140,6 +151,7 @@ function orientedRect(
 export function barMarkRect(geometry: Pick<BarGeometry, 'horizontal'>, mark: BarMark): BarRect | null {
   const rect = orientedRect(geometry.horizontal, mark.catStart, mark.catThick, mark.base, mark.end, mark.color);
   if (rect && !mark.rounded) rect.cornerSide = 'none';
+  else if (rect && mark.floating) rect.cornerSide = 'all';
   return rect;
 }
 
@@ -165,40 +177,60 @@ function markKey(seen: Map<string, number>, seriesKey: string, categoryKey: stri
   return n === 0 ? base : `${base}\u0001${n}`;
 }
 
+const SLOTS = new WeakMap<readonly ResolvedSeries[], number>();
+
+/**
+ * How many bars stand side by side in a category: one per series, unless every
+ * category belongs to a single series. Then color only says which group a bar is
+ * in (or repeats its name), and it keeps the whole band.
+ */
+function slotsPerCategory(model: CartesianModel): number {
+  const { series } = model;
+  let slots = SLOTS.get(series);
+  if (slots === undefined) {
+    const owner = new Map<string, number>();
+    const readX = accessor(model.x.field);
+    const shared = series.some(({ rows }, index) =>
+      rows.some((row) => {
+        const key = toKey(readX(row));
+        const first = owner.get(key);
+        if (first === undefined) owner.set(key, index);
+        return first !== undefined && first !== index;
+      }),
+    );
+    SLOTS.set(series, (slots = shared ? series.length : 1));
+  }
+  return slots;
+}
+
 function layoutGroupedBars(model: CartesianModel, out: BarMark[]): number {
   let represented = 0;
   const readX = accessor(model.x.field);
-  const readY = accessor(model.y.field ?? '');
   const horizontal = model.orientation === 'horizontal';
-  const seriesCount = model.series.length;
+  const slots = slotsPerCategory(model);
   const bandWidth = model.x.bandwidth;
-  const subWidth = seriesCount > 1 ? bandWidth / seriesCount : bandWidth;
-  const gap = seriesCount > 1 && subWidth > 3 ? Math.min(1, subWidth * 0.15) : 0;
+  const subWidth = bandWidth / slots;
+  const gap = slots > 1 && subWidth > 3 ? Math.min(1, subWidth * 0.15) : 0;
   const barThick = Math.max(0, subWidth - gap);
-  // Entrance: interpolate every value-axis pixel toward the baseline so bars
-  // grow out of the axis. Identity (`grow(p) === p`) once progress reaches 1.
   const growthOf = entranceGrowth(model);
-  const grow = (pixel: number, t: number): number => model.y.baseline + (pixel - model.y.baseline) * t;
   const seen = new Map<string, number>();
 
   model.series.forEach((series, seriesIndex) => {
-    for (const row of series.rows) {
-      const raw = readY(row);
-      const value = toNumber(raw);
-      if (raw == null || raw === '' || !finite(value)) continue;
-
-      const xValue = readX(row);
-      const center = model.x.pixel(xValue);
-      if (center == null || !Number.isFinite(center)) continue;
-      const valuePixel = model.y.pixel(value);
-      if (!Number.isFinite(valuePixel)) continue;
+    const pixels = rowPixels(model, series);
+    const { y2 } = columnsOf(model, series);
+    for (let i = 0; i < series.rows.length; i++) {
+      const center = pixels.x[i];
+      const from = y2 ? pixels.y[i] : model.y.baseline;
+      const to = y2 ? model.y.scale.map(y2[i]) : pixels.y[i];
+      if (!finite(center) || !finite(from) || !finite(to)) continue;
       represented++;
 
-      const categoryKey = toKey(xValue);
-      const t = growthOf(categoryKey);
-      const catStart = center - bandWidth / 2 + seriesIndex * subWidth + gap / 2;
-      const base = grow(model.y.baseline, t);
-      const end = grow(valuePixel, t);
+      const row = series.rows[i];
+      const categoryKey = toKey(readX(row));
+      const catStart = center - bandWidth / 2 + (slots > 1 ? seriesIndex * subWidth : 0) + gap / 2;
+      const base = from;
+      // Entrance: bars grow out of the axis (or, for a range, out of its start).
+      const end = from + (to - from) * growthOf(categoryKey);
       if (!orientedRect(horizontal, catStart, barThick, base, end, series.color)) continue;
       out.push({
         key: markKey(seen, series.key, categoryKey),
@@ -208,9 +240,11 @@ function layoutGroupedBars(model: CartesianModel, out: BarMark[]): number {
         catThick: barThick,
         base,
         end,
-        color: series.color,
+        color: model.measureColors?.colorOf(row) ?? series.color,
         alpha: rowAlpha(model.emphasis, row),
         rounded: true,
+        ...(y2 ? { floating: true } : {}),
+        source: { series, row: i },
       });
     }
   });
@@ -220,7 +254,6 @@ function layoutGroupedBars(model: CartesianModel, out: BarMark[]): number {
 function layoutStackedBars(model: CartesianModel, out: BarMark[]): number {
   let represented = 0;
   const readX = accessor(model.x.field);
-  const readY = accessor(model.y.field ?? '');
   const horizontal = model.orientation === 'horizontal';
   const positiveTotals = new Map<string, number>();
   const negativeTotals = new Map<string, number>();
@@ -233,14 +266,14 @@ function layoutStackedBars(model: CartesianModel, out: BarMark[]): number {
   const seen = new Map<string, number>();
 
   for (const series of model.series) {
-    for (const row of series.rows) {
+    const centers = rowPixels(model, series).x;
+    const values = columnsOf(model, series).y;
+    for (let i = 0; i < series.rows.length; i++) {
+      const row = series.rows[i];
       const xValue = readX(row);
-      const center = model.x.pixel(xValue);
-      if (center == null || !Number.isFinite(center)) continue;
-
-      const raw = readY(row);
-      const value = toNumber(raw);
-      if (raw == null || raw === '' || !finite(value)) continue;
+      const center = centers[i];
+      const value = values[i];
+      if (!finite(center) || !finite(value)) continue;
       if (value === 0) {
         if (Number.isFinite(model.y.pixel(value))) represented++;
         continue;
@@ -270,11 +303,12 @@ function layoutStackedBars(model: CartesianModel, out: BarMark[]): number {
         catThick: bandWidth,
         base: basePx,
         end: endPx,
-        color: series.color,
+        color: model.measureColors?.colorOf(row) ?? series.color,
         alpha: rowAlpha(model.emphasis, row),
         rounded: false,
         stack: stackEndKey,
         level,
+        source: { series, row: i },
       });
       outerSegments.set(stackEndKey, out.length - 1);
     }

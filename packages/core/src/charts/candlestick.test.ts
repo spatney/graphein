@@ -86,8 +86,20 @@ describe('validateSpec — candlestick', () => {
   it('rejects a misspelled style with a repair and non-string colors / formats', () => {
     const style = validateSpec(spec({ style: 'candles' as never })).errors.find((e) => e.path === 'style');
     expect(style?.fix).toEqual([{ op: 'replace', path: '/style', value: 'candle' }]);
-    const paths = validateSpec(spec({ increaseColor: 3 as never, decreaseColor: '' as never, format: 2 as never })).errors.map((e) => e.path);
-    expect(paths).toEqual(expect.arrayContaining(['increaseColor', 'decreaseColor', 'format']));
+    const { errors, warnings } = validateSpec(spec({ increaseColor: 3 as never, decreaseColor: '' as never, format: 2 as never }));
+    expect(errors.map((e) => e.path).sort()).toEqual(['format', 'increaseColor']);
+    expect(warnings.map((w) => w.path)).toContain('decreaseColor');
+  });
+});
+
+describe('validateSpec — moving averages', () => {
+  it('rejects windows that are not whole periods, and warns about ones longer than the data', () => {
+    for (const movingAverages of [20, [0], [2.5], ['20']]) {
+      expect(validateSpec(spec({ movingAverages: movingAverages as never })).errors.map((e) => e.path)).toEqual(['movingAverages']);
+    }
+    const result = validateSpec(spec({ movingAverages: [2, 5] }));
+    expect(result.errors).toEqual([]);
+    expect(result.warnings.map((w) => w.message)).toEqual([expect.stringContaining('5-period average')]);
   });
 });
 
@@ -178,7 +190,7 @@ describe('drawCandlestick — static draw', () => {
     expect(empty.interaction).toBeUndefined();
     expect(marksOf(empty.surface)).toEqual([]);
     const unusable = draw(spec({}, rows.map((row) => ({ ...row, close: 'n/a' }))));
-    expect(unusable.surface.overlay.textContent).toContain('No usable OHLC data');
+    expect(unusable.surface.overlay.textContent).toContain('No values');
     expect(unusable.surface.evidence.snapshot().data).toMatchObject({ representedRows: 0, omittedRows: 4 });
   });
 
@@ -209,6 +221,27 @@ describe('drawCandlestick — interaction', () => {
     expect(interaction!.hitTest(m.plot.x - 40, m.plot.y + 10)).toBeNull();
   });
 
+  it('reports volume and averages in the tooltip, and focuses the volume bar with its candle', () => {
+    const data = rows.map((row, i) => ({ ...row, volume: [1200, 3400, null, 800][i] }));
+    const full = spec({ movingAverages: [2], encoding: { ...spec().encoding, volume: { field: 'volume' } } }, data);
+    const { interaction, surface } = draw(full);
+    const m = model(full);
+    const at = (i: number) => interaction!.hitTest(m.candles[i].cx, m.volume!.plot.y + 5)!;
+    const extras = (i: number) => at(i).content.rows.slice(5).map((row) => `${row.label} ${row.value}`);
+    expect([0, 1, 2].map(extras)).toEqual([['Volume 1,200'], ['Volume 3,400', 'MA 2 103.00'], ['MA 2 99.00']]);
+
+    const painted = createCanvasStub();
+    at(1).draw!(painted.ctx);
+    const rects = painted.calls.filter((call) => call.name === 'rect').map((call) => call.args as number[]);
+    const [, y, , height] = rects.at(-1)!;
+    expect(y).toBe(m.volume!.plot.y + m.volume!.plot.height - m.candles[1].volumeHeight);
+    expect(height).toBe(m.candles[1].volumeHeight);
+    expect(painted.calls.filter((call) => call.name === 'arc').map((call) => call.args.slice(0, 2))).toEqual([[m.candles[1].cx, m.candles[1].averageYs[0]]]);
+
+    expect(surface.evidence.snapshot().marks.byKind).toMatchObject({ box: { drawn: 4 }, bar: { drawn: 3, visible: 3 } });
+    expect(surface.overlay.textContent).toContain('Volume');
+  });
+
   it('uses the spec format and field titles in the tooltip', () => {
     const titled = spec({ format: '$,.2f', encoding: { ...spec().encoding, close: { field: 'close', title: 'Last' } } });
     const { interaction } = draw(titled);
@@ -222,13 +255,6 @@ describe('drawCandlestick — interaction', () => {
     const m = model(spec());
     expect(interaction!.pick!(m.candles[2].cx - 2, m.plot.y + 30)).toEqual({ kind: 'point', fields: ['date'], tuples: [['2024-01-04']] });
     expect(interaction!.pick!(m.plot.x + m.plot.width + 50, m.plot.y + 30)).toBeNull();
-  });
-
-  it('keeps selection without a tooltip when tooltips are off', () => {
-    const { interaction } = draw(spec({ tooltip: false }));
-    const m = model(spec());
-    expect(interaction!.hitTest(m.candles[0].cx, m.plot.y + 20)).toBeNull();
-    expect(interaction!.pick!(m.candles[0].cx, m.plot.y + 20)).not.toBeNull();
   });
 
   it('recedes every other candle behind a veil with a cutout around the hovered one', () => {
@@ -264,7 +290,7 @@ describe('drawCandlestick — interaction', () => {
     const hover = interaction!.hitTest(m.candles[0].cx, m.plot.y + 20)!;
     const veil = createCanvasStub();
     hover.draw!(veil.ctx);
-    expect(veil.calls).toEqual([]);
+    expect(veil.methodCalls('fill')).toBe(0);
   });
 });
 

@@ -2,6 +2,8 @@ import { describe, it, expect } from 'vitest';
 import { wireViews, specFields, keyFields, isSlicerType } from './wire';
 import type { DashboardView, InteractionLink } from '../spec/dashboard';
 import type { ChartSpec } from '../spec/types';
+import { isSelectable } from '../spec/selectionFields';
+import { listChartTypes, starterSpec } from '../spec/templates';
 
 const barByRegion: ChartSpec = {
   type: 'bar',
@@ -84,6 +86,12 @@ describe('keyFields', () => {
   });
 });
 
+/** The params a wired view reacts to. */
+const reacts = (spec: ChartSpec) => ({
+  filter: (spec.filter ?? []).flatMap((clause) => ('param' in clause ? [clause.param] : [])),
+  highlight: [spec.highlight ?? []].flat().map(({ param }) => param),
+});
+
 describe('isSlicerType', () => {
   it('recognizes slicer types', () => {
     expect(isSlicerType('dropdown')).toBe(true);
@@ -150,6 +158,59 @@ describe('wireViews — auto', () => {
     expect(bar.filter).toContainEqual({ param: 'visibleCategory' });
   });
 
+  it('links every clickable chart type, also explicitly without fields', () => {
+    const peer = { type: 'kpi', value: { field: 'x' } } as ChartSpec;
+    for (const { type } of listChartTypes()) {
+      if (isSlicerType(type) || !isSelectable({ type })) continue;
+      const source = { ...starterSpec(type), data: undefined };
+      const data = starterSpec(type).data;
+      const [auto, target] = wireViews(views(source, peer), 'auto', data).map((view) => view.spec);
+      expect(auto.params?.[0]?.select.fields?.length, type).toBeGreaterThan(0);
+      expect(reacts(auto).highlight, type).toEqual(['__sel__v0']);
+      expect(reacts(target).filter, type).toEqual(['__sel__v0']);
+      const explicit = wireViews(views(source, peer), [{ source: 'v0', target: 'v1', as: 'filter' }], data);
+      expect(reacts(explicit[1].spec).filter, type).toEqual(['__sel__v0']);
+    }
+  });
+
+  it('lets a brush filter the page, except for the chart zooming to its range', () => {
+    const line = { type: 'line', encoding: { x: { field: 'day', type: 'temporal' }, y: { field: 'sales' } } } as ChartSpec;
+    const overview = { ...line, params: [{ name: 'days', select: { type: 'interval' } }] } as ChartSpec;
+    const detail = { ...line, zoom: { param: 'days' } } as ChartSpec;
+    const [brushed, zoomed, total] = wireViews(views(overview, detail, { type: 'kpi', value: { field: 'sales' } }), 'auto').map((view) => view.spec);
+    // Clicking a brushed chart clears its brush, so no click param is added to it.
+    expect(brushed.params).toEqual(overview.params);
+    expect(reacts(brushed)).toEqual({ filter: ['__sel__v1'], highlight: ['days'] });
+    expect(reacts(zoomed)).toEqual({ filter: [], highlight: ['__sel__v1'] });
+    expect(reacts(total).filter).toEqual(['days', '__sel__v1']);
+    const linked = wireViews(views(overview, detail), [{ source: 'v0', target: 'v1', as: 'highlight' }]);
+    expect(reacts(linked[1].spec)).toEqual({ filter: [], highlight: [] });
+  });
+
+  it('never filters a view by a param it publishes itself', () => {
+    const line = (y: string): ChartSpec => ({
+      type: 'line', legend: { interactive: true }, encoding: { x: { field: 'month' }, y: { field: y }, series: { field: 'region' } },
+    });
+    // Both legends write the param "region": filtering by it would drop the hidden series from the legend.
+    const [a, b, total] = wireViews(views(line('sales'), line('units'), { type: 'kpi', value: { field: 'sales' } }), 'auto').map((view) => view.spec);
+    expect(reacts(a).filter).toEqual(['__sel__v1']);
+    expect(reacts(b).filter).toEqual(['__sel__v0']);
+    expect(reacts(total).filter).toEqual(['__sel__v0', 'region', '__sel__v1']);
+  });
+
+  it('highlights instead of filtering for a slicer that asks for it', () => {
+    const [, bar] = wireViews(views({ ...regionSlicer, as: 'highlight' } as ChartSpec, barByRegion), 'auto').map((view) => view.spec);
+    expect(reacts(bar)).toEqual({ filter: [], highlight: ['region', '__sel__v1'] });
+  });
+
+  it('cascades only between slicers, and only into one that opted in', () => {
+    const slicer = (field: string, cascade?: boolean): ChartSpec => ({ type: 'dropdown', field, cascade });
+    const chart: ChartSpec = { type: 'bar', encoding: { x: { field: 'region' }, y: { field: 'sales' } } };
+    const [region, city] = wireViews(views(slicer('region'), slicer('city', true), chart), 'auto').map((view) => view.spec);
+    expect(reacts(region).filter).toEqual([]);
+    expect(reacts(city).filter).toEqual(['region']);
+  });
+
   it('does not mutate the input specs', () => {
     const input = views(regionSlicer, barByRegion);
     const snapshot = JSON.stringify(input);
@@ -190,6 +251,24 @@ describe('wireViews — explicit links', () => {
     const wired2 = wireViews(views(barByRegion, lineByRegion), none);
     expect(wired2[1].spec.highlight).toBeUndefined();
     expect(wired2[1].spec.filter).toBeUndefined();
+  });
+
+  it('listens to clicks as well as to an interactive legend', () => {
+    const source: ChartSpec = {
+      type: 'line', data: [], legend: { interactive: true }, encoding: { x: { field: 'month' }, y: { field: 'sales' }, series: { field: 'region' } },
+    };
+    const [from, to] = wireViews(views(source, barByRegion), [{ source: 'v0', target: 'v1' }]).map((view) => view.spec);
+    expect(from.params?.map(({ name }) => name)).toEqual(['__sel__v0']);
+    expect(reacts(to)).toEqual({ filter: ['region'], highlight: ['__sel__v0'] });
+  });
+
+  it('gives links keyed by different fields a param each', () => {
+    const [bar, line, scatter] = wireViews(views(barByRegion, lineByRegion, scatterByCategory), [
+      { source: 'v0', target: 'v1', as: 'filter' }, { source: 'v0', target: 'v2', as: 'filter', fields: ['category'] },
+    ]).map((view) => view.spec);
+    expect(bar.params?.map(({ name, select }) => [name, select.fields])).toEqual([['__sel__v0', ['region']], ['__sel__v0:category', ['category']]]);
+    expect(reacts(line).filter).toEqual(['__sel__v0']);
+    expect(reacts(scatter).filter).toEqual(['__sel__v0:category']);
   });
 
   it('honors a slicer source with a custom field set', () => {

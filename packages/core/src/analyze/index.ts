@@ -7,3 +7,4 @@ export * from './summarize';
 export * from './autoInsights';
 export * from './regression';
 export * from './recommend';
+export * from './recommendDashboard';

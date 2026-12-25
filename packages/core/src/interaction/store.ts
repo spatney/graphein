@@ -12,7 +12,7 @@
  * no-op `set` doesn't trigger redundant redraws.
  */
 
-import type { SelectionValue } from '../spec/selection';
+import type { SelectionDef, SelectionValue } from '../spec/selection';
 
 /** Notified after a param's value changes. */
 export type SelectionListener = (name: string, value: SelectionValue | null) => void;
@@ -28,11 +28,18 @@ export interface SelectionStore {
   all(): Record<string, SelectionValue | null>;
   /** Defer notifications inside `fn`, emitting each changed param once after it returns. */
   batch?<T>(fn: () => T): T;
+  /**
+   * Record how a param is declared, so visuals that consume it know what an empty
+   * selection means (`empty: 'none'`). Visuals call this for the params they publish.
+   */
+  define?(name: string, def: SelectionDef): void;
+  /** The declaration last recorded for `name`. */
+  definition?(name: string): SelectionDef | undefined;
   /** Subscribe to changes; returns an unsubscribe function. */
   subscribe(listener: SelectionListener): () => void;
 }
 
-function sameValue(a: SelectionValue | null, b: SelectionValue | null): boolean {
+export function sameValue(a: SelectionValue | null, b: SelectionValue | null): boolean {
   if (a === b) return true;
   if (a == null || b == null) return a == null && b == null;
   return JSON.stringify(a) === JSON.stringify(b);
@@ -64,6 +71,7 @@ export function createSelectionStore(
     for (const [k, v] of Object.entries(initial)) values.set(k, freezeSelection(v ?? null));
   }
   const listeners = new Set<SelectionListener>();
+  const definitions = new Map<string, SelectionDef>();
   let batchDepth = 0;
   const pending = new Map<string, SelectionValue | null>();
 
@@ -129,6 +137,13 @@ export function createSelectionStore(
       return Object.freeze(Object.fromEntries(values));
     },
     batch,
+    define(name, def) {
+      const before = definitions.get(name)?.empty ?? 'all';
+      definitions.set(name, def);
+      // A consumer that drew first read the still-empty param with the other meaning.
+      if ((def.empty ?? 'all') !== before) emit(name, values.get(name) ?? null);
+    },
+    definition: (name) => definitions.get(name),
     subscribe(listener) {
       listeners.add(listener);
       return () => listeners.delete(listener);

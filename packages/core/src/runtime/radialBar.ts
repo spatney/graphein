@@ -14,9 +14,10 @@
 import { parseColor, rgbaToCss } from '../color';
 import type { RadialBarSpec } from '../spec/types';
 import type { ThemeTokens } from '../theme';
-import type { Rect, RGBA } from '../types';
+import type { Datum, Rect, RGBA } from '../types';
 import { accessor, toKey, toNumber } from '../util/data';
-import { resolvePalette } from './categories';
+import { categoryRecords, paletteFor } from './categories';
+import { word } from '../format';
 
 export const TAU = Math.PI * 2;
 
@@ -29,7 +30,7 @@ export interface RadialBarItem {
   /** Sum of the category's finite, nonnegative values. */
   value: number;
   /** Source rows summed into `value`. */
-  rows: number;
+  rows: Datum[];
   color: string;
   rgba: RGBA;
 }
@@ -48,59 +49,60 @@ function clamp(value: number, min: number, max: number): number {
   return Math.min(max, Math.max(min, value));
 }
 
-/** The categorical colors to cycle through: `spec.palette` when usable, else the theme's. */
-export function radialBarPalette(spec: Pick<RadialBarSpec, 'palette'>, tokens: ThemeTokens): RGBA[] {
+/** The colors of `keys`, or to cycle through: `spec.palette` when usable, else the theme's. */
+export function radialBarPalette(spec: Pick<RadialBarSpec, 'palette'>, tokens: ThemeTokens, keys: readonly string[] = []): RGBA[] {
   const parse = (colors: unknown): RGBA[] => (Array.isArray(colors) ? colors : [])
     .map((color) => (typeof color === 'string' ? parseColor(color) : null))
     .filter((color): color is RGBA => color != null);
-  const own = parse(resolvePalette(spec.palette, tokens));
+  const own = parse(paletteFor(spec.palette, tokens, keys));
   if (own.length) return own;
   const theme = parse(tokens.color.palette);
   return theme.length ? theme : [parseColor(FALLBACK_COLOR)!];
 }
 
-/** Sum usable values per category (first-seen order) and resolve the scale maximum. */
-export function buildRadialBarModel(spec: RadialBarSpec, palette: readonly RGBA[]): RadialBarModel {
+/**
+ * Sum usable values per category (first-seen order) and resolve the scale
+ * maximum. `colorRows` — the unfiltered rows — fix each category's palette slot,
+ * so a cross-filter never recolors the arcs that remain.
+ */
+export function buildRadialBarModel(spec: RadialBarSpec, tokens: ThemeTokens, colorRows?: readonly Datum[]): RadialBarModel {
   const categoryField = spec.encoding?.category?.field;
   const valueField = spec.encoding?.value?.field;
   const rows = Array.isArray(spec.data) ? spec.data : [];
   if (typeof categoryField !== 'string' || typeof valueField !== 'string') return { items: [], max: 1, represented: 0 };
   const readCategory = accessor(categoryField);
   const readValue = accessor(valueField);
-  const order: string[] = [];
-  const groups = new Map<string, { category: unknown; value: number; rows: number }>();
-  for (const row of rows) {
+  const usable = (row: Datum): number => {
     const value = toNumber(readValue(row));
-    if (!Number.isFinite(value) || value < 0) continue;
+    return value >= 0 ? value : NaN;
+  };
+  const slots = new Map<string, number>();
+  for (const row of colorRows ? [...colorRows, ...rows] : rows) {
+    const key = toKey(readCategory(row));
+    if (!slots.has(key) && !Number.isNaN(usable(row))) slots.set(key, slots.size);
+  }
+  const labels = new Map(categoryRecords(rows, categoryField, undefined, spec.encoding.category.format).map(({ key, label }) => [key, label]));
+  const colors = radialBarPalette(spec, tokens, [...slots.keys()]);
+  const groups = new Map<string, RadialBarItem>();
+  for (const row of rows) {
+    const value = usable(row);
+    if (Number.isNaN(value)) continue;
     const category = readCategory(row);
     const key = toKey(category);
-    let group = groups.get(key);
-    if (!group) {
-      group = { category, value: 0, rows: 0 };
-      groups.set(key, group);
-      order.push(key);
+    let item = groups.get(key);
+    if (!item) {
+      const rgba = colors[slots.get(key)! % colors.length];
+      item = { key, label: labels.get(key) || word('(blank)'), category, value: 0, rows: [], color: rgbaToCss(rgba), rgba };
+      groups.set(key, item);
     }
     // Finite parts can still overflow when summed; saturate rather than go infinite.
-    group.value = Math.min(Number.MAX_VALUE, group.value + value);
-    group.rows += 1;
+    item.value = Math.min(Number.MAX_VALUE, item.value + value);
+    item.rows.push(row);
   }
-  const colors = palette.length ? palette : [parseColor(FALLBACK_COLOR)!];
-  const items = order.map((key, i): RadialBarItem => {
-    const group = groups.get(key)!;
-    const rgba = colors[i % colors.length];
-    return {
-      key,
-      label: key === '' ? '(blank)' : key,
-      category: group.category,
-      value: group.value,
-      rows: group.rows,
-      color: rgbaToCss(rgba),
-      rgba,
-    };
-  });
+  const items = [...groups.values()];
   const largest = items.reduce((m, item) => Math.max(m, item.value), 0);
   const max = typeof spec.max === 'number' && Number.isFinite(spec.max) && spec.max > 0 ? spec.max : largest > 0 ? largest : 1;
-  const represented = items.reduce((n, item) => n + (item.value > 0 ? item.rows : 0), 0);
+  const represented = items.reduce((n, item) => n + (item.value > 0 ? item.rows.length : 0), 0);
   return { items, max, represented };
 }
 

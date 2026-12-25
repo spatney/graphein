@@ -6,23 +6,32 @@
  * never seen Graphein's API can still produce correct charts at runtime. Run the
  * stdio server via the `graphein-mcp` bin, or embed it with {@link createServer}.
  */
-export { createServer, VERSION } from './create-server.js';
+export { createServer, VERSION, type ServerOptions } from './create-server.js';
 export {
   critiqueChartHandler,
+  getChartSchemaHandler,
   listChartTypesHandler,
   renderChartHandler,
   validateChartHandler,
   repairChartHandler,
   recommendChartHandler,
+  recommendDashboardHandler,
   summarizeChartHandler,
+  transformDataHandler,
   type ToolResult,
   type McpContent,
+  type SpecArgs,
   type RenderArgs,
   type CritiqueArgs,
+  type ImageFormat,
   type RepairChartArgs,
   type RecommendChartArgs,
+  type RecommendDashboardArgs,
+  type ListChartTypesArgs,
+  type TransformDataArgs,
 } from './handlers.js';
-export { parseInlineData, parseTabularText, TabularParseError, type TabularRow } from './tabular.js';
+export { parseInlineData, parseTable, parseTabularText, TabularParseError, type ParsedTable, type TabularRow } from './tabular.js';
+export { FileAccessError, resolveFileAccess, type FileAccess } from './files.js';
 export {
   RESOURCES,
   readResourceFile,

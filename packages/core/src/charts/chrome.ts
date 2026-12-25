@@ -9,8 +9,9 @@
  */
 
 import type { Surface } from '../render/surface';
+import type { LegendConfig } from '../spec/types';
 import type { ThemeTokens } from '../theme';
-import type { Rect, Size } from '../types';
+import type { Insets, Rect, Size } from '../types';
 import { fontString, measureText } from '../render/text';
 import { computeFrame, NO_PADDING } from '../layout';
 import {
@@ -21,6 +22,7 @@ import {
   type LegendSymbol,
 } from '../render/overlayText';
 import { fitLabel, labelBox, recordLabel, type LabelRole } from '../render/labelLedger';
+import { word } from '../format';
 
 /**
  * Default outer inset for custom (non-cartesian) charts and slicers: none. The
@@ -66,6 +68,8 @@ interface TextSpec {
    * Text wider than the effective budget is ellipsized rather than overflowing.
    */
   maxWidth?: number;
+  /** What `text` is short for, when the caller shortened it. */
+  fullText?: string;
   /** Classification recorded in the label ledger for diagnostics. */
   role?: LabelRole;
   background?: string;
@@ -78,6 +82,8 @@ export function addOverlayText(surface: Surface, tokens: ThemeTokens, o: TextSpe
   const font = fontString(o.size, tokens.font.family, o.weight ?? tokens.font.weight.normal);
   const budget = o.maxWidth ?? o.width;
   const fitted = fitLabel(o.text, budget, font);
+  const fullText = o.fullText ?? o.text;
+  const truncated = fitted.truncated || fullText !== o.text;
   const geom = {
     left: o.left,
     top: o.top,
@@ -94,8 +100,8 @@ export function addOverlayText(surface: Surface, tokens: ThemeTokens, o: TextSpe
   recordLabel(surface.labels, {
     role: o.role ?? 'data-label',
     text: fitted.text,
-    fullText: o.text,
-    truncated: fitted.truncated,
+    fullText,
+    truncated,
     box,
     angle,
     size: o.size,
@@ -116,7 +122,7 @@ export function addOverlayText(surface: Surface, tokens: ThemeTokens, o: TextSpe
   const el = document.createElement('div');
   el.textContent = fitted.text;
   // Keep the untruncated string reachable on hover and to assistive tech.
-  if (fitted.truncated) el.title = o.text;
+  if (truncated) el.title = fullText;
   el.style.position = 'absolute';
   el.style.font = font;
   el.style.color = o.color;
@@ -147,17 +153,24 @@ export function addOverlayText(surface: Surface, tokens: ThemeTokens, o: TextSpe
 
 /**
  * Render the chart title + subtitle (if any) at the top of the chart and return
- * the inner content rect below them, inset by CHROME_PAD.
+ * the inner content rect below them, inset by the spec's `padding`.
  */
-export function drawTitleBlock(surface: Surface, tokens: ThemeTokens, size: Size, title: unknown): Rect {
+export function drawTitleBlock(
+  surface: Surface,
+  tokens: ThemeTokens,
+  size: Size,
+  title: unknown,
+  padding?: Partial<Insets>,
+): Rect {
   const f = tokens.font;
   const t = resolveTitle(title);
-  let top = CHROME_PAD.top;
-  const innerWidth = size.width - CHROME_PAD.left - CHROME_PAD.right;
+  const pad = { ...CHROME_PAD, ...padding };
+  let top = pad.top;
+  const innerWidth = Math.max(0, size.width - pad.left - pad.right);
 
   if (t.text) {
     addOverlayText(surface, tokens, {
-      left: CHROME_PAD.left,
+      left: pad.left,
       top,
       width: innerWidth,
       text: t.text,
@@ -170,7 +183,7 @@ export function drawTitleBlock(surface: Surface, tokens: ThemeTokens, size: Size
     top += Math.round(f.size.title * 1.3);
     if (t.subtitle) {
       addOverlayText(surface, tokens, {
-        left: CHROME_PAD.left,
+        left: pad.left,
         top,
         width: innerWidth,
         text: t.subtitle,
@@ -186,10 +199,10 @@ export function drawTitleBlock(surface: Surface, tokens: ThemeTokens, size: Size
   }
 
   return {
-    x: CHROME_PAD.left,
+    x: pad.left,
     y: top,
     width: innerWidth,
-    height: Math.max(0, size.height - top - CHROME_PAD.bottom),
+    height: Math.max(0, size.height - top - pad.bottom),
   };
 }
 
@@ -296,6 +309,11 @@ function paintLegendRow(
   });
 }
 
+/** The title a spec gives its legend. */
+export function legendTitle(legend: LegendConfig | boolean | undefined): string | undefined {
+  return typeof legend === 'object' ? legend.title : undefined;
+}
+
 /**
  * Render a categorical legend of swatch + label entries and return the content
  * rect remaining after reserving space for it.
@@ -313,6 +331,7 @@ export function drawCategoricalLegend(
   area: Rect,
   entries: LegendEntry[],
   position: 'top' | 'bottom' | 'left' | 'right' = 'right',
+  title?: string,
 ): Rect {
   if (entries.length === 0) return area;
   const f = tokens.font;
@@ -320,8 +339,15 @@ export function drawCategoricalLegend(
   const font = fontString(labelSize, f.family, f.weight.normal);
   const frame = computeFrame({
     width: area.width, height: area.height, originX: area.x, originY: area.y,
-    padding: NO_PADDING, font: f, legend: { items: entries, position },
+    padding: NO_PADDING, font: f, legend: { items: entries, position, title },
   });
+  if (frame.legendTitle) {
+    addOverlayText(surface, tokens, {
+      left: frame.legendTitle.x, top: frame.legendTitle.y + LEGEND_SWATCH / 2, text: frame.legendTitle.text,
+      maxWidth: frame.legendLabelMaxWidth + LEGEND_SWATCH + LEGEND_LABEL_GAP, color: tokens.color.textMuted, size: labelSize,
+      weight: f.weight.medium, transform: 'translateY(-50%)', role: 'legend', path: '/legend/title',
+    });
+  }
   const shown = frame.legendItems ?? [];
   surface.labels?.omit({
     role: 'legend', reason: frame.dropped.includes('legend') ? 'frame' : 'space',
@@ -337,7 +363,7 @@ export function drawCategoricalLegend(
   }
   if (frame.legendOverflow > 0 && frame.legendOverflowRect) {
     const box = frame.legendOverflowRect;
-    const fullText = `+${frame.legendOverflow} more`;
+    const fullText = word('+{n} more', { n: frame.legendOverflow });
     const fitted = fitLabel(fullText, box.width, font);
     paintLegendRow(surface, tokens, font, labelSize, {
       x: box.x, midY: box.y + box.height / 2,

@@ -1,8 +1,8 @@
 /**
- * Headless dashboard composition â€” `renderDashboardToContext`.
+ * Headless dashboard composition — `renderDashboardToContext`.
  *
  * Lays a dashboard's views out on the same responsive grid as the browser
- * runtime, then paints each view onto one canvas via {@link renderToContext}
+ * runtime, then paints each view onto one canvas via {@link renderChartToContext}
  * translated into its cell. No DOM: the whole page rasterizes to a single PNG
  * server-side, and the per-view reports fold into one aggregate {@link RenderReport}.
  */
@@ -11,11 +11,14 @@ import type { DashboardSpec, DashboardView } from '../spec/dashboard';
 import type { ChartSpec } from '../spec/types';
 import { aggregateDashboardReports, type RenderDiagnostic, type RenderReport, type DashboardRenderReport } from './report';
 import type { HeadlessTarget } from './headless';
+import type { Size } from '../types';
 import { resolveTheme, type ThemeInput, type ThemeTokens } from '../theme';
 import { contrastRatio, parseColor, readableTextColor, rgbaToCss } from '../color';
 import { fitLabel, labelBox, LabelLedger, recordLabel, type LabelRole } from '../render/labelLedger';
 import { paintCanvasText } from '../render/overlayText';
-import { fontString } from '../render/text';
+import { SvgContext } from '../render/svgContext';
+import { fontString, measureText, withTextMeasurement } from '../render/text';
+import { roundedRect } from '../shape';
 import {
   resolveDashboardLayout,
   resolveDashboardSections,
@@ -24,10 +27,15 @@ import {
   stripCellHeight,
   type WiredView,
 } from './dashboard';
-import { DEFAULT_BREAKPOINTS, partitionDashboardViews } from './dashboardLayout';
+import { cardStyle, opaqueBackground, pageTitle, withSharedRows, type CardStyle } from './dashboardChrome';
+import { activeFilters } from './dashboardFilterBar';
+import { DEFAULT_BREAKPOINTS, partitionDashboardViews, stripColumns } from './dashboardLayout';
 import { wireViews } from './wire';
-import { renderToContext } from './headless';
+import type { ChartSet } from '../charts/registry';
+import type { drawDebugCanvas } from './debugCanvas';
+import { renderChartToContext } from './headless';
 import { createSelectionStore } from '../interaction/store';
+import { withLocale } from '../format';
 
 const HEADER_H = 44;
 const SECTION_TITLE_H = 26;
@@ -36,22 +44,6 @@ const CARD_HEADER_TITLE_H = 22;
 const CARD_HEADER_SUBTITLE_H = 18;
 const ACCENT_W = 5;
 
-/** Composite a translucent dashboard/card colour against an opaque backdrop when possible. */
-function opaqueBackground(color: string, behind?: string): string | undefined {
-  const foreground = parseColor(color);
-  if (!foreground || ![foreground.r, foreground.g, foreground.b, foreground.a].every(Number.isFinite)) return undefined;
-  if (foreground.a === 1) return rgbaToCss(foreground);
-  const background = behind ? parseColor(behind) : null;
-  if (!background || background.a !== 1 ||
-    ![background.r, background.g, background.b].every(Number.isFinite)) return undefined;
-  const alpha = foreground.a;
-  return rgbaToCss({
-    r: foreground.r * alpha + background.r * (1 - alpha),
-    g: foreground.g * alpha + background.g * (1 - alpha),
-    b: foreground.b * alpha + background.b * (1 - alpha),
-    a: 1,
-  });
-}
 
 function explicitTextColor(theme: ThemeInput | undefined, key: 'text' | 'textMuted'): boolean {
   if (typeof theme === 'string') return theme !== 'light' && theme !== 'dark';
@@ -62,10 +54,8 @@ function explicitTextColor(theme: ThemeInput | undefined, key: 'text' | 'textMut
 
 /** Resolve chrome text colour, preserving explicit caller tokens even if they are low-contrast. */
 function chromeTextColor(
-  tokens: ThemeTokens, theme: ThemeInput | undefined, key: 'text' | 'textMuted',
-  background: string, viewTheme?: ThemeInput,
+  tokens: ThemeTokens, theme: ThemeInput | undefined, key: 'text' | 'textMuted', background: string,
 ): string {
-  if (explicitTextColor(viewTheme, key)) return resolveTheme(viewTheme).color[key];
   const preferred = tokens.color[key];
   if (explicitTextColor(theme, key)) return preferred;
   const backdrop = parseColor(background);
@@ -78,6 +68,7 @@ function chromeTextColor(
 interface GridSlot { x: number; y: number; w: number; h: number }
 interface CardBox { cx: number; cy: number; cw: number; ch: number; overlapsPaintedCard: boolean }
 interface CardMetrics {
+  style: CardStyle;
   framed: boolean;
   hasHeader: boolean;
   inset: number;
@@ -92,11 +83,12 @@ function overlapsSlot(a: GridSlot, b: GridSlot): boolean {
 
 function cardMetrics(
   view: WiredView,
-  tokens: ThemeTokens,
+  style: CardStyle,
   pageBackground: string,
   pageBackdrop: string,
   overlapsPaintedCard: boolean,
 ): CardMetrics {
+  const { tokens } = style;
   const framed = view.frame ?? true;
   const hasHeader = !!(view.title || view.subtitle);
   const inset = view.padding === 'none' ? 0 : tokens.spacing.sm;
@@ -112,7 +104,7 @@ function cardMetrics(
   // When cards intentionally overlap, a translucent front card may sit over
   // arbitrary chart pixels; don't invent a page-backed opaque colour for its text audit.
   const cardBackdrop = opaqueBackground(cardBackground, overlapsPaintedCard ? undefined : pageBackdrop) ?? cardBackground;
-  return { framed, hasHeader, inset, headerH, cardTitleHeight, cardBackdrop };
+  return { style, framed, hasHeader, inset, headerH, cardTitleHeight, cardBackdrop };
 }
 
 /** Paint and ledger a dashboard chrome label for later aggregate diagnostics. */
@@ -200,20 +192,17 @@ interface HeadlessDashboardState {
 class HeadlessDashboardPainter {
   private readonly breakpoints: { maxWidth: number; cols: number }[];
 
-  constructor(private readonly state: HeadlessDashboardState) {
+  /** Without `charts` it only lays the page out, leaving every card empty. */
+  constructor(
+    private readonly state: HeadlessDashboardState,
+    private readonly charts?: ChartSet,
+    private readonly drawDebug?: typeof drawDebugCanvas,
+  ) {
     this.breakpoints = (state.layout.breakpoints ?? DEFAULT_BREAKPOINTS).slice().sort((a, b) => a.maxWidth - b.maxWidth);
   }
 
   run(): DashboardRenderReport {
-    this.seedParams();
-    this.paintBackground();
-    this.paintHeader();
-    const wired = wireViews(this.state.spec.views as DashboardView[], this.state.spec.interactions ?? 'auto') as WiredView[];
-    // Use the same navigator-vs-grid partition as the browser so headless output
-    // cannot drift from DOM layout for compact slicers or explicitly sectioned views.
-    const { stripViews, gridViews } = partitionDashboardViews(wired, this.state.layout);
-    if (stripViews.length) this.paintNavigator(stripViews);
-    this.paintSections(resolveDashboardSections(gridViews, this.state.layout));
+    this.compose();
     this.appendClippedDiagnostics();
     return aggregateDashboardReports({
       spec: this.state.spec,
@@ -225,16 +214,37 @@ class HeadlessDashboardPainter {
     });
   }
 
-  private textColor(key: 'text' | 'textMuted', background = this.state.pageBackdrop, viewTheme?: ThemeInput): string {
-    return chromeTextColor(this.state.tokens, this.state.spec.theme, key, background, viewTheme);
+  /** What the page needs to show every view in full. */
+  measure(): Size {
+    this.compose();
+    return this.neededSize();
   }
 
-  private seedParams(): void {
+  private compose(): void {
+    const { spec } = this.state;
+    const wired = wireViews(spec.views as DashboardView[], spec.interactions ?? 'auto', spec.data) as WiredView[];
+    this.seedParams(wired);
+    this.paintBackground();
+    this.paintHeader();
+    if (spec.filterBar) this.paintFilterBar(wired);
+    // Use the same navigator-vs-grid partition as the browser so headless output
+    // cannot drift from DOM layout for compact slicers or explicitly sectioned views.
+    const { stripViews, gridViews } = partitionDashboardViews(wired, this.state.layout);
+    if (stripViews.length) this.paintNavigator(stripViews);
+    this.paintSections(resolveDashboardSections(gridViews, this.state.layout));
+  }
+
+  private textColor(key: 'text' | 'textMuted'): string {
+    return chromeTextColor(this.state.tokens, this.state.spec.theme, key, this.state.pageBackdrop);
+  }
+
+  private seedParams(wired: readonly WiredView[]): void {
     const { spec, store } = this.state;
     // Seed dashboard/view param values for static composed views without
     // clobbering an externally shared selection store.
-    for (const param of [...(spec.params ?? []), ...spec.views.flatMap((view) => view.spec.params ?? [])]) {
-      if (param.value !== undefined && store.get(param.name) == null) store.set(param.name, param.value ?? null);
+    for (const { name, select, value } of [...(spec.params ?? []), ...wired.flatMap((view) => view.spec.params ?? [])]) {
+      if (select) store.define?.(name, select);
+      if (value !== undefined && store.get(name) == null) store.set(name, value ?? null);
     }
   }
 
@@ -249,19 +259,55 @@ class HeadlessDashboardPainter {
   private paintHeader(): void {
     const s = this.state;
     // ---- Header: accent rule + title + subtitle ----------------------------
-    const titleText = typeof s.spec.title === 'string' ? s.spec.title : s.spec.title?.text;
-    if (!titleText && !s.spec.subtitle) return;
+    const { text: titleText, subtitle } = pageTitle(s.spec);
+    if (!titleText && !subtitle) return;
     const subtitleOffset = titleText ? 2 + Math.ceil(s.tokens.font.size.title * 1.2) + 2 : 2;
-    const headerHeight = Math.max(HEADER_H, s.spec.subtitle
+    const headerHeight = Math.max(HEADER_H, subtitle
       ? subtitleOffset + Math.ceil(s.tokens.font.size.small * 1.2) + 4
       : 2 + Math.ceil(s.tokens.font.size.title * 1.2) + 4);
     s.ctx.save();
     s.ctx.fillStyle = s.tokens.color.accent;
     s.ctx.fillRect(s.pageX + s.pad, s.cursorY + 2, ACCENT_W, 30);
     if (titleText) this.paintPageTitle(titleText);
-    if (s.spec.subtitle) this.paintPageSubtitle(s.spec.subtitle, subtitleOffset);
+    if (subtitle) this.paintPageSubtitle(subtitle, subtitleOffset);
     s.ctx.restore();
     s.cursorY += headerHeight;
+  }
+
+  /** The selections this page was seeded with, in the words of the browser's filter bar but without its buttons. */
+  private paintFilterBar(wired: readonly WiredView[]): void {
+    const s = this.state;
+    const filters = withLocale(s.spec.locale, () => activeFilters(s.spec, wired, s.store));
+    if (!filters.length) return;
+    const { color, font, spacing } = s.tokens;
+    const chipFont = fontString(font.size.small, font.family, font.weight.medium);
+    const height = Math.ceil(font.size.small * 1.2) + spacing.xs * 2 + 2;
+    const left = s.pageX + s.pad;
+    let x = left;
+    for (const filter of filters) {
+      const width = Math.min(s.innerW, Math.ceil(measureText(filter.text, chipFont).width) + spacing.sm * 2 + 2);
+      if (x > left && x + width > left + s.innerW) {
+        x = left;
+        s.cursorY += height + spacing.xs;
+      }
+      s.ctx.save();
+      s.ctx.beginPath();
+      roundedRect(s.ctx, x + 0.5, s.cursorY + 0.5, width - 1, height - 1, height / 2);
+      s.ctx.fillStyle = color.surface;
+      s.ctx.fill();
+      s.ctx.lineWidth = 1;
+      s.ctx.strokeStyle = color.border;
+      s.ctx.stroke();
+      text(s.target, s.ledger, {
+        text: filter.text, x: x + spacing.sm + 1, y: s.cursorY + spacing.xs + 1, width: width - spacing.sm * 2 - 2,
+        color: color.text, size: font.size.small, family: font.family, weight: font.weight.medium,
+        role: 'other', path: '/filterBar', background: color.surface,
+      });
+      s.ctx.restore();
+      x += width + spacing.sm;
+    }
+    s.cursorY += height + s.gap;
+    s.naturalBottom = Math.max(s.naturalBottom, s.cursorY);
   }
 
   private paintPageTitle(title: string): void {
@@ -287,20 +333,14 @@ class HeadlessDashboardPainter {
   private paintNavigator(stripViews: WiredView[]): void {
     const s = this.state;
     // ---- Navigator strip ---------------------------------------------------
-    const desiredW = Math.max(200, 220);
-    const perRow = Math.max(1, Math.floor((s.innerW + s.gap) / (desiredW + s.gap)));
+    const perRow = stripColumns(stripViews.length, s.innerW, s.gap);
     const cellW = (s.innerW - s.gap * (perRow - 1)) / perRow;
-    let row = 0, col = 0, rowBottom = s.cursorY;
-    for (const view of stripViews) {
-      const h = stripCellHeight(view, s.layout.rowHeight);
-      const x = s.pageX + s.pad + col * (cellW + s.gap);
-      const y = s.cursorY + row * (h + s.gap);
-      this.renderCard(view, x, y, cellW, h, false);
-      rowBottom = Math.max(rowBottom, y + h);
-      col += 1;
-      if (col >= perRow) { col = 0; row += 1; }
+    for (let start = 0; start < stripViews.length; start += perRow) {
+      const row = stripViews.slice(start, start + perRow);
+      const height = Math.max(...row.map((view) => stripCellHeight(view, s.tokens)));
+      row.forEach((view, col) => this.renderCard(view, s.pageX + s.pad + col * (cellW + s.gap), s.cursorY, cellW, height, false));
+      s.cursorY += height + s.gap;
     }
-    s.cursorY = rowBottom + s.gap;
     s.naturalBottom = Math.max(s.naturalBottom, s.cursorY);
   }
 
@@ -375,17 +415,20 @@ class HeadlessDashboardPainter {
     const s = this.state;
     s.naturalRight = Math.max(s.naturalRight, cx + cw + s.pad);
     s.naturalBottom = Math.max(s.naturalBottom, cy + ch);
-    const metrics = cardMetrics(cell, s.tokens, s.pageBackground, s.pageBackdrop, overlapsPaintedCard);
+    if (!this.charts) return;
+    const metrics = cardMetrics(cell, cardStyle(cell, s.spec), s.pageBackground, s.pageBackdrop, overlapsPaintedCard);
     this.paintCardChrome(cell, { cx, cy, cw, ch, overlapsPaintedCard }, metrics);
     this.renderCardContent(cell, { cx, cy, cw, ch, overlapsPaintedCard }, metrics);
   }
 
   private paintCardChrome(cell: WiredView, box: CardBox, metrics: CardMetrics): void {
-    const { ctx, tokens } = this.state;
+    const { ctx } = this.state;
+    const { tokens } = metrics.style;
     const { cx, cy, cw, ch } = box;
     ctx.save();
     if (cell.background || metrics.framed) {
-      ctx.fillStyle = cell.background ?? tokens.color.surface;
+      // A canvas can't fill with a CSS gradient or image.
+      ctx.fillStyle = cell.background && parseColor(cell.background) ? cell.background : tokens.color.surface;
       ctx.fillRect(cx, cy, cw, ch);
     }
     if (metrics.framed) {
@@ -403,17 +446,19 @@ class HeadlessDashboardPainter {
 
   private paintCardLabels(cell: WiredView, box: CardBox, metrics: CardMetrics): void {
     const s = this.state;
+    const { tokens, theme } = metrics.style;
+    const colorOf = (key: 'text' | 'textMuted'): string => chromeTextColor(tokens, theme, key, metrics.cardBackdrop);
     if (cell.title) text(s.target, s.ledger, {
-      text: cell.title, x: box.cx + s.tokens.spacing.md, y: box.cy + s.tokens.spacing.sm,
-      width: Math.max(1, box.cw - s.tokens.spacing.md * 2), color: this.textColor('text', metrics.cardBackdrop, cell.spec.theme),
-      size: s.tokens.font.size.base, family: s.tokens.font.family, weight: s.tokens.font.weight.medium,
+      text: cell.title, x: box.cx + tokens.spacing.md, y: box.cy + tokens.spacing.sm,
+      width: Math.max(1, box.cw - tokens.spacing.md * 2), color: colorOf('text'),
+      size: tokens.font.size.base, family: tokens.font.family, weight: tokens.font.weight.medium,
       role: 'title', path: `/views/${s.viewIndices.get(cell.id)}/title`, background: metrics.cardBackdrop,
     });
     if (cell.subtitle) text(s.target, s.ledger, {
-      text: cell.subtitle, x: box.cx + s.tokens.spacing.md,
-      y: box.cy + s.tokens.spacing.sm + (cell.title ? metrics.cardTitleHeight : 0),
-      width: Math.max(1, box.cw - s.tokens.spacing.md * 2), color: this.textColor('textMuted', metrics.cardBackdrop, cell.spec.theme),
-      size: s.tokens.font.size.small, family: s.tokens.font.family, weight: s.tokens.font.weight.normal,
+      text: cell.subtitle, x: box.cx + tokens.spacing.md,
+      y: box.cy + tokens.spacing.sm + (cell.title ? metrics.cardTitleHeight : 0),
+      width: Math.max(1, box.cw - tokens.spacing.md * 2), color: colorOf('textMuted'),
+      size: tokens.font.size.small, family: tokens.font.family, weight: tokens.font.weight.normal,
       role: 'subtitle', path: `/views/${s.viewIndices.get(cell.id)}/subtitle`, background: metrics.cardBackdrop,
     });
   }
@@ -424,7 +469,7 @@ class HeadlessDashboardPainter {
     const contentY = box.cy + metrics.headerH + metrics.inset;
     const contentW = box.cw - metrics.inset * 2;
     const contentH = box.ch - metrics.headerH - metrics.inset * 2;
-    const viewSpec = inheritInto(cell.spec, s.spec, s.tokens, metrics.hasHeader) as ChartSpec;
+    const viewSpec = inheritInto(cell, s.spec);
     s.ctx.save();
     s.ctx.translate(contentX, contentY);
     s.ctx.beginPath();
@@ -455,8 +500,8 @@ class HeadlessDashboardPainter {
     const right = Math.min(content.contentX + content.contentW, pageClip.x + pageClip.width);
     const bottom = Math.min(content.contentY + content.contentH, pageClip.y + pageClip.height);
     const clip = { x: left - content.contentX, y: top - content.contentY, width: Math.max(0, right - left), height: Math.max(0, bottom - top) };
-    const r = renderToContext({ marks: s.ctx, interaction: s.target.interaction, width: content.contentW, height: content.contentH,
-      clip, store: s.store, frame: metrics.framed }, viewSpec);
+    const r = renderChartToContext({ marks: s.ctx, interaction: s.target.interaction, width: content.contentW, height: content.contentH,
+      clip, store: s.store, frame: metrics.framed }, viewSpec, this.charts!, this.drawDebug);
     s.reports.push({ id: cell.id, index: s.viewIndices.get(cell.id)!, report: r });
     this.recordClippedCard(cell, box, content, pageClip, clip);
   }
@@ -507,9 +552,14 @@ class HeadlessDashboardPainter {
     return cols;
   }
 
+  private neededSize(): Size {
+    const { naturalRight, naturalBottom, pad } = this.state;
+    return { width: Math.ceil(naturalRight), height: Math.ceil(naturalBottom + pad) };
+  }
+
   private appendClippedDiagnostics(): void {
     const s = this.state;
-    const neededSize = { width: Math.ceil(s.naturalRight), height: Math.ceil(s.naturalBottom + s.pad) };
+    const neededSize = this.neededSize();
     for (const finding of s.clippedViews) s.diagnostics.push({
       ...finding,
       message: `${finding.message} The resolved layout needs ${neededSize.width}×${neededSize.height}px at the current layout width.`,
@@ -536,7 +586,17 @@ function createState(target: HeadlessTarget, spec: DashboardSpec): HeadlessDashb
   };
 }
 
-/** Compose a dashboard spec onto a single canvas context. */
-export function renderDashboardToContextImpl(target: HeadlessTarget, spec: DashboardSpec): DashboardRenderReport {
-  return new HeadlessDashboardPainter(createState(target, spec)).run();
+/** Compose a dashboard spec of the given chart types onto a single canvas context. */
+export function renderDashboardToContextImpl(
+  target: HeadlessTarget, spec: DashboardSpec, charts: ChartSet, drawDebug?: typeof drawDebugCanvas,
+): DashboardRenderReport {
+  return withTextMeasurement(() => new HeadlessDashboardPainter(createState(target, withSharedRows(spec)), charts, drawDebug).run(), target.marks);
+}
+
+/** The height a page needs at this width to show every view in full. */
+export function dashboardHeight(spec: DashboardSpec, width: number): number {
+  // Only the filter bar's chips depend on the rows.
+  const page = spec.filterBar ? withSharedRows(spec) : spec;
+  const marks = new SvgContext(width, 1) as unknown as CanvasRenderingContext2D;
+  return withTextMeasurement(() => new HeadlessDashboardPainter(createState({ marks, width, height: 1 }, page)).measure().height);
 }

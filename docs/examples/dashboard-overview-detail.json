@@ -1,0 +1,110 @@
+{
+  "type": "dashboard",
+  "title": {
+    "text": "Site visits",
+    "subtitle": "Drag across the overview to zoom the detail and filter the rest"
+  },
+  "data": [
+    { "day": "2025-03-01", "region": "North", "visits": 35 }, { "day": "2025-03-02", "region": "South", "visits": 39 },
+    { "day": "2025-03-03", "region": "North", "visits": 46 }, { "day": "2025-03-04", "region": "South", "visits": 38 },
+    { "day": "2025-03-05", "region": "North", "visits": 42 }, { "day": "2025-03-06", "region": "South", "visits": 41 },
+    { "day": "2025-03-07", "region": "North", "visits": 43 }, { "day": "2025-03-08", "region": "South", "visits": 39 },
+    { "day": "2025-03-09", "region": "North", "visits": 49 }, { "day": "2025-03-10", "region": "South", "visits": 42 },
+    { "day": "2025-03-11", "region": "North", "visits": 48 }, { "day": "2025-03-12", "region": "South", "visits": 48 },
+    { "day": "2025-03-13", "region": "North", "visits": 42 }, { "day": "2025-03-14", "region": "South", "visits": 50 },
+    { "day": "2025-03-15", "region": "North", "visits": 41 }, { "day": "2025-03-16", "region": "South", "visits": 45 },
+    { "day": "2025-03-17", "region": "North", "visits": 45 }, { "day": "2025-03-18", "region": "South", "visits": 46 },
+    { "day": "2025-03-19", "region": "North", "visits": 43 }, { "day": "2025-03-20", "region": "South", "visits": 52 },
+    { "day": "2025-03-21", "region": "North", "visits": 54 }, { "day": "2025-03-22", "region": "South", "visits": 52 },
+    { "day": "2025-03-23", "region": "North", "visits": 51 }, { "day": "2025-03-24", "region": "South", "visits": 46 },
+    { "day": "2025-03-25", "region": "North", "visits": 53 }, { "day": "2025-03-26", "region": "South", "visits": 44 },
+    { "day": "2025-03-27", "region": "North", "visits": 49 }, { "day": "2025-03-28", "region": "South", "visits": 48 },
+    { "day": "2025-03-29", "region": "North", "visits": 50 }, { "day": "2025-03-30", "region": "South", "visits": 55 },
+    { "day": "2025-03-31", "region": "North", "visits": 55 }, { "day": "2025-04-01", "region": "South", "visits": 58 },
+    { "day": "2025-04-02", "region": "North", "visits": 55 }, { "day": "2025-04-03", "region": "South", "visits": 55 },
+    { "day": "2025-04-04", "region": "North", "visits": 49 }, { "day": "2025-04-05", "region": "South", "visits": 56 },
+    { "day": "2025-04-06", "region": "North", "visits": 48 }, { "day": "2025-04-07", "region": "South", "visits": 52 },
+    { "day": "2025-04-08", "region": "North", "visits": 61 }, { "day": "2025-04-09", "region": "South", "visits": 53 },
+    { "day": "2025-04-10", "region": "North", "visits": 58 }, { "day": "2025-04-11", "region": "South", "visits": 59 },
+    { "day": "2025-04-12", "region": "North", "visits": 61 }, { "day": "2025-04-13", "region": "South", "visits": 59 },
+    { "day": "2025-04-14", "region": "North", "visits": 58 }, { "day": "2025-04-15", "region": "South", "visits": 52 },
+    { "day": "2025-04-16", "region": "North", "visits": 60 }, { "day": "2025-04-17", "region": "South", "visits": 60 },
+    { "day": "2025-04-18", "region": "North", "visits": 56 }, { "day": "2025-04-19", "region": "South", "visits": 64 },
+    { "day": "2025-04-20", "region": "North", "visits": 56 }, { "day": "2025-04-21", "region": "South", "visits": 62 },
+    { "day": "2025-04-22", "region": "North", "visits": 62 }, { "day": "2025-04-23", "region": "South", "visits": 65 },
+    { "day": "2025-04-24", "region": "North", "visits": 62 }, { "day": "2025-04-25", "region": "South", "visits": 61 },
+    { "day": "2025-04-26", "region": "North", "visits": 65 }, { "day": "2025-04-27", "region": "South", "visits": 63 },
+    { "day": "2025-04-28", "region": "North", "visits": 64 }, { "day": "2025-04-29", "region": "South", "visits": 59 }
+  ],
+  "views": [
+    {
+      "id": "overview",
+      "title": "Overview",
+      "w": 12,
+      "h": 2,
+      "spec": {
+        "type": "area",
+        "encoding": {
+          "x": {
+            "field": "day",
+            "type": "temporal"
+          },
+          "y": {
+            "field": "visits"
+          }
+        },
+        "params": [
+          {
+            "name": "period",
+            "select": {
+              "type": "interval"
+            }
+          }
+        ]
+      }
+    },
+    {
+      "id": "detail",
+      "title": "Detail",
+      "w": 8,
+      "h": 3,
+      "spec": {
+        "type": "line",
+        "points": true,
+        "encoding": {
+          "x": {
+            "field": "day",
+            "type": "temporal"
+          },
+          "y": {
+            "field": "visits"
+          }
+        },
+        "zoom": {
+          "param": "period",
+          "fitY": true
+        }
+      }
+    },
+    {
+      "id": "regions",
+      "title": "Visits by region",
+      "w": 4,
+      "h": 3,
+      "spec": {
+        "type": "bar",
+        "labels": true,
+        "encoding": {
+          "x": {
+            "field": "region"
+          },
+          "y": {
+            "field": "visits",
+            "aggregate": "sum",
+            "format": ",d"
+          }
+        }
+      }
+    }
+  ]
+}

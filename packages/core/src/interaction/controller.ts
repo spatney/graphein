@@ -30,6 +30,8 @@ export interface ControllerSelect {
   onPick?(value: SelectionValue | null): void;
   /** Called when an interactive legend swatch is clicked. */
   onLegendToggle?(hit: LegendHitRegion, event: MouseEvent): void;
+  /** Called when the pointer (or keyboard) reaches another mark, and with `null` when it leaves. */
+  onHover?(value: SelectionValue | null): void;
 }
 
 function resolveLegendHit(model: InteractionModel, px: number, py: number): LegendHitRegion | null {
@@ -66,6 +68,10 @@ export class InteractionController {
   private lastPoint: { x: number; y: number } | null = null;
   private pointerInside = false;
   private activeKey: string | null = null;
+  // Set while a drag (brush, pan) owns the pointer.
+  private suspended = false;
+  // The mark last published by a hover selection, so a redraw it causes doesn't publish again.
+  private hoveredKey: string | null = null;
   private selectCfg: ControllerSelect | null = null;
   private pickable = false;
 
@@ -139,8 +145,42 @@ export class InteractionController {
     this.selectCfg = cfg;
   }
 
+  /** Keep hover out of the way while a drag is under way. */
+  suspend(active: boolean): void {
+    this.suspended = active;
+    if (active) this.onLeave();
+  }
+
+  /** Show what is at a point as if the pointer were there, or nothing. For keyboard navigation. */
+  hoverAt(point: { x: number; y: number } | null): Hover | null {
+    if (!this.model || !point) {
+      this.onLeave();
+      return null;
+    }
+    this.pointerInside = true;
+    this.lastPoint = point;
+    const hover = this.model.hitTest(point.x, point.y);
+    if (hover) this.render(hover);
+    else this.clearHover();
+    this.publishHover(hover, point);
+    return hover;
+  }
+
+  /** Pick what is at a point, as a click there would. */
+  pickAt(point: { x: number; y: number }): void {
+    if (this.model?.pick && this.selectCfg?.onPick) this.selectCfg.onPick(this.model.pick(point.x, point.y));
+  }
+
+  private publishHover(hover: Hover | null, point: { x: number; y: number } | null): void {
+    const { onHover } = this.selectCfg ?? {};
+    const key = hover?.key ?? null;
+    if (!onHover || key === this.hoveredKey) return;
+    this.hoveredKey = key;
+    onHover(hover && point ? (this.model?.pick?.(point.x, point.y) ?? null) : null);
+  }
+
   private readonly onMove = (e: PointerEvent): void => {
-    if (!this.model) return;
+    if (!this.model || this.suspended) return;
     this.pending = eventToSurfacePoint(this.surface, e);
     this.lastPoint = this.pending;
     this.pointerInside = true;
@@ -156,6 +196,7 @@ export class InteractionController {
     this.pointerInside = false;
     this.lastPoint = null;
     this.clearHover();
+    this.publishHover(null, null);
   };
 
   private readonly onClick = (e: PointerEvent): void => {
@@ -179,11 +220,9 @@ export class InteractionController {
     if (!pt || !this.model) return;
 
     const hover = this.model.hitTest(pt.x, pt.y);
-    if (!hover) {
-      this.clearHover();
-      return;
-    }
-    this.render(hover);
+    if (hover) this.render(hover);
+    else this.clearHover();
+    this.publishHover(hover, pt);
   };
 
   private render(hover: Hover): void {
@@ -193,7 +232,12 @@ export class InteractionController {
       this.show(hover);
     }
     this.tooltip.place(hover.anchorX, hover.anchorY, this.surface.width, this.surface.height);
-    if (this.selectCfg && this.pickable) this.surface.root.style.cursor = 'pointer';
+    if (this.clickable) this.surface.root.style.cursor = 'pointer';
+  }
+
+  /** Whether a click on a mark does something, which the cursor should show. */
+  private get clickable(): boolean {
+    return this.pickable && Boolean(this.selectCfg?.onPick || this.selectCfg?.onLegendToggle);
   }
 
   private animated(hover: Hover | null): hover is Hover & Required<Pick<Hover, 'paint'>> {
@@ -224,12 +268,12 @@ export class InteractionController {
       // A redraw resets the active key while the tooltip may still be up (the
       // pointer was resting); if the re-check under it finds nothing, it must go.
       this.tooltip.hide();
-      if (this.selectCfg && this.pickable) this.surface.root.style.cursor = '';
+      if (this.clickable) this.surface.root.style.cursor = '';
       return;
     }
     this.activeKey = null;
     this.tooltip.hide();
-    if (this.selectCfg && this.pickable) this.surface.root.style.cursor = '';
+    if (this.clickable) this.surface.root.style.cursor = '';
     if (this.animated(this.shown) && this.focus > 0) {
       this.retargetFocus(0);
       this.kick();

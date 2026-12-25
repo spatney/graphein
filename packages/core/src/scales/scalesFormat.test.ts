@@ -18,6 +18,10 @@ describe('scales/format formatNumber', () => {
     expect(formatNumber(1.23456, 99)).toBe('1.23456');
   });
 
+  it('keeps the zeros of whole numbers at zero precision', () => {
+    expect(formatNumber(200, 0)).toBe('200');
+  });
+
   it('uses compact exponential notation for huge and tiny magnitudes', () => {
     expect(formatNumber(1_200_000, 4)).toBe('1.2e+6');
     expect(formatNumber(-9_876_543_210, 3)).toBe('-9.877e+9');

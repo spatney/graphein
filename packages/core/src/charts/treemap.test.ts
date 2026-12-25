@@ -212,7 +212,59 @@ describe('drawTreemap — smoke', () => {
         }
       }
     }
-    expect(missing?.content.rows).toContainEqual(expect.objectContaining({ label: 'score', value: 'no data' }));
+    expect(missing?.content.rows).toContainEqual(expect.objectContaining({ label: 'score', value: 'No data' }));
+  });
+});
+
+describe('drawTreemap — totals, colors and labels', () => {
+  const encoding = { category: { field: 'category' }, value: { field: 'value' } };
+  const tiles = (spec: TreemapSpec) => drawWithLedgers(spec).labels.byRole('data-label').map((label) => label.fullText);
+
+  it('nets refunds against sales instead of dropping negative rows', () => {
+    expect(tiles(treemapSpec({
+      encoding,
+      data: [
+        { category: 'Sales', value: 100 },
+        { category: 'Sales', value: -60 },
+        { category: 'Returned', value: 5 },
+        { category: 'Returned', value: -9 },
+      ],
+    }))).toEqual(['Sales', '40']);
+  });
+
+  it('treats a numeric code as a category when its color says so', () => {
+    const colors = (type?: 'nominal') => drawWithLedgers(treemapSpec({
+      data: [{ category: 'A', value: 3, code: 1 }, { category: 'B', value: 2, code: 2 }, { category: 'C', value: 1, code: 3 }],
+      encoding: { ...encoding, color: { field: 'code', type } },
+      palette: ['#aa0000', '#00aa00', '#0000aa'],
+    })).evidence.colors.samples.map((paint) => paint.color);
+    const palette = ['rgb(170, 0, 0)', 'rgb(0, 170, 0)', 'rgb(0, 0, 170)'];
+    expect(colors('nominal')).toEqual(palette);
+    expect(colors()).not.toContain(palette[0]);
+  });
+
+  it('pins the color ramp to scale.domain', () => {
+    const colorOf = (domain?: [number, number]) => drawWithLedgers(treemapSpec({
+      data: [{ category: 'A', value: 3, score: 0 }, { category: 'B', value: 2, score: 50 }],
+      encoding: { ...encoding, color: { field: 'score', scale: domain && { domain } } },
+    })).evidence.colors.samples[1].color;
+    expect(colorOf([0, 50])).toBe(colorOf());
+    expect(colorOf([0, 100])).not.toBe(colorOf());
+  });
+
+  it('hides only the values with labels:false', () => {
+    const data = [{ category: 'Platform', value: 60 }];
+    expect(tiles(treemapSpec({ encoding, data }))).toEqual(['Platform', '60']);
+    expect(tiles(treemapSpec({ encoding, data, labels: false }))).toEqual(['Platform']);
+  });
+
+  it('colors more leaves than fit on a call stack', () => {
+    const data = Array.from({ length: 130_000 }, (_, i) => ({ category: i, value: 1, score: i }));
+    const report = renderToContext(
+      { marks: fakeContext().ctx, width: 600, height: 400 },
+      treemapSpec({ data, encoding: { ...encoding, color: { field: 'score' } } }),
+    );
+    expect(report.evidence?.data.representedRows).toBe(130_000);
   });
 });
 

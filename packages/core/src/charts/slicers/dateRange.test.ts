@@ -59,7 +59,8 @@ describe('drawDateRange', () => {
 
     const last7 = [...s.overlay.querySelectorAll('button')].find((b) => b.textContent === 'Last 7d')!;
     last7.dispatchEvent(new MouseEvent('click', { bubbles: true }));
-    expect(c.store.get('day')).toEqual({ kind: 'range', field: 'day', min: '2024-02-08', max: '2024-02-15' });
+    // Seven days including the latest one.
+    expect(c.store.get('day')).toEqual({ kind: 'range', field: 'day', min: '2024-02-09', max: '2024-02-15' });
 
     const all = [...s.overlay.querySelectorAll('button')].find((b) => b.textContent === 'All')!;
     all.dispatchEvent(new MouseEvent('click', { bubbles: true }));
@@ -94,6 +95,45 @@ describe('drawDateRange', () => {
 
     expect(s.overlay.textContent).toContain('No date range for "day".');
     expect(s.overlay.querySelector('[role="slider"]')).toBeNull();
+  });
+
+  it('makes room for the slider in a short card', () => {
+    const layoutAt = (height: number): unknown => {
+      const s = surface();
+      drawDateRange(s, { type: 'dateRange', field: 'day', title: 'Order date', data: rows }, tokens, { width: 320, height }, context());
+      return {
+        label: (s.overlay.firstElementChild as HTMLElement).style.flexDirection === 'row' ? 'beside' : 'above',
+        presets: s.overlay.textContent!.includes('Last 7d'),
+        thumbs: s.overlay.querySelectorAll('[role="slider"]').length,
+      };
+    };
+    expect(layoutAt(130)).toEqual({ label: 'above', presets: true, thumbs: 2 });
+    expect(layoutAt(78)).toEqual({ label: 'above', presets: false, thumbs: 2 });
+    expect(layoutAt(46)).toEqual({ label: 'beside', presets: false, thumbs: 2 });
+  });
+
+  it('keeps its shortcuts on one line, and only where the slider fits below them', () => {
+    const s = surface();
+    const c = context();
+    const spec = { type: 'dateRange', field: 'day', data: rows } as const;
+    const chipsAt = (width: number, height = 110): (string | null)[] => {
+      drawDateRange(s, spec, tokens, { width, height }, c);
+      expect(s.overlay.querySelectorAll('[role=slider]')).toHaveLength(2);
+      return [...s.overlay.querySelectorAll('button')].map((chip) => chip.textContent);
+    };
+    expect(chipsAt(320)).toEqual(['Last 7d', 'Last 30d', 'Last 90d', 'All']);
+    expect(chipsAt(230)).toEqual(['7d', '30d', '90d', 'All']);
+    expect(s.overlay.querySelector('button')!.getAttribute('aria-label')).toBe('Last 7d');
+    expect(chipsAt(320, 80)).toEqual([]);
+    expect(chipsAt(320)).toEqual(['Last 7d', 'Last 30d', 'Last 90d', 'All']);
+  });
+
+  it('shows a month bound as the whole month', () => {
+    const s = surface();
+    drawDateRange(s, { type: 'dateRange', field: 'day', data: rows }, tokens, size,
+      context(rows, { day: { kind: 'range', field: 'day', min: '2024-01', max: '2024-01' } }));
+    const thumbs = [...s.overlay.querySelectorAll('[role="slider"]')].map((thumb) => Number(thumb.getAttribute('aria-valuenow')));
+    expect(thumbs).toEqual([new Date(2024, 0, 1).getTime(), new Date(2024, 0, 31).getTime()]);
   });
 
   it('uses nested date fields and keeps explicit formatted browser bounds', () => {

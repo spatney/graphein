@@ -49,10 +49,10 @@ function axisTitleState(model: CartesianModel): AxisTitleState {
     titleHeight,
     bottomTitleTop: frame.legendRect && frame.legendPosition === 'bottom'
       ? frame.legendRect.y - chromeGap - titleHeight
-      : frame.originY + frame.height - titleHeight,
+      : frame.content.y + frame.content.height - titleHeight,
     leftTitleAnchor: frame.legendRect && frame.legendPosition === 'left'
       ? frame.legendRect.x + frame.legendRect.width + chromeGap
-      : frame.originX,
+      : frame.content.x,
   };
 }
 

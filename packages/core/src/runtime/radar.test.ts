@@ -33,6 +33,26 @@ describe('buildRadarModel', () => {
     expect(model.finiteCount).toBe(6);
   });
 
+  it('formats Date spokes and series through their channel format', () => {
+    const at = (m: number) => new Date(2024, m, 1);
+    const dated = radar([{ axis: at(0), team: at(5), score: 1 }, { axis: at(1), team: at(5), score: 2 }], {
+      encoding: { category: { field: 'axis', format: '%B' }, value: { field: 'score' }, series: { field: 'team', format: '%Y' } },
+    });
+    const model = buildRadarModel(dated, tokens);
+    expect(model.spokes.map((s) => s.label)).toEqual(['January', 'February']);
+    expect(model.series.map((s) => s.label)).toEqual(['2024']);
+  });
+
+  it('keeps a series color when a cross-filter removes the ones before it', () => {
+    const only = buildRadarModel(radar(rows.filter((row) => row.team === 'B')), tokens, rows);
+    expect(only.series[0].color).toBe(buildRadarModel(radar(rows), tokens).series[1].color);
+  });
+
+  it('spends no palette color on rows it cannot place', () => {
+    const colors = (data: typeof rows) => buildRadarModel(radar(data), tokens).series.map((series) => series.color);
+    expect(colors([{ note: 'no category' } as never, ...rows])).toEqual(colors(rows));
+  });
+
   it('keeps the first usable value at a series/spoke and never sums repeats', () => {
     const model = buildRadarModel(radar([...rows, { axis: 'Speed', team: 'A', score: 100 }]), tokens);
     expect(model.series[0].values[0]).toBe(8);

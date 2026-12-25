@@ -17,7 +17,7 @@ export type {
 } from './types';
 export { InteractionController, type ControllerSelect } from './controller';
 export { Tooltip } from './tooltip';
-export { buildCartesianInteraction, tooltipEnabled } from './cartesian';
+export { finishInteraction, buildCartesianInteraction, tooltipEnabled } from './cartesian';
 export {
   createSelectionStore,
   type SelectionStore,
@@ -33,9 +33,13 @@ export {
 } from './predicate';
 export {
   applyPick,
+  publishPick,
+  setSelections,
   resolveEmphasis,
   resolveFilterValues,
   dependentParams,
   DIM_ALPHA,
   type SelectConfig,
+  type SelectionInput,
+  type SelectionShape,
 } from './select';

@@ -1,3 +1,4 @@
+import { inLocale } from '../format/locale';
 import { linear } from './easing';
 
 export interface AnimateOptions {
@@ -60,6 +61,7 @@ export function animate(opts: AnimateOptions): AnimationHandle {
   const now = opts.now ?? defaultNow;
   const raf = opts.raf ?? defaultRaf;
   const cancelRaf = opts.cancelRaf ?? defaultCancelRaf;
+  const onUpdate = inLocale(opts.onUpdate);
   const start = now();
   let cancelled = false;
   let completed = false;
@@ -71,7 +73,7 @@ export function animate(opts: AnimateOptions): AnimationHandle {
     }
 
     const rawT = clamp01((now() - start) / opts.duration);
-    opts.onUpdate(easing(rawT), rawT);
+    onUpdate(easing(rawT), rawT);
 
     if (rawT >= 1) {
       completed = true;

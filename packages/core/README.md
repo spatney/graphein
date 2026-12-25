@@ -8,6 +8,11 @@ One chart is one JSON object. Hand the engine a declarative, JSON-serializable
 scales, ticks, color, shapes, the pivot engine, and the renderer are all hand-written
 (no D3/charting dependencies).
 
+**Coding agents:** the documentation ships with the package. Read
+`node_modules/graphein/dist/docs/agent-guide.md` for how to pick a chart, write its spec and
+check the result, look options up in `spec-reference.md` beside it, and validate specs
+against the JSON Schema at `graphein/schema.json`.
+
 Install the zero-dependency engine:
 
 ```bash
@@ -33,14 +38,30 @@ const spec: ChartSpec = {
 
 const chart = render('#app', spec);
 chart.update(nextSpec); // new data/config (animated)
-chart.resize();         // re-measure after a layout change
+chart.append(rows);     // stream rows in without re-sending the data
+chart.report();         // diagnostics: clipped labels, contrast, unusable rows, …
+chart.toSVG();          // also toPNG() and toCSV()
 chart.destroy();        // tear down
 ```
 
+`renderToSVG(spec, { width, height })` draws the same chart as an SVG document with no
+DOM and no canvas, in Node, Deno, Bun, workers, or an edge function.
+
 ## Chart types
 
-`line` · `area` · `bar` · `scatter` · `pie`/donut · `heatmap` · `kpi` · `table` ·
-`matrix` (pivot) · `box` (box-and-whisker) · `sankey` · `choropleth`.
+`line` · `area` · `bar` · `scatter` · `combo` · `histogram` · `box` · `violin` ·
+`pie`/donut · `heatmap` · `calendarHeatmap` · `treemap` · `sunburst` · `funnel` · `sankey` ·
+`network` · `waterfall` · `slope` · `dumbbell` · `radar` · `radialBar` · `gantt` ·
+`candlestick` · `choropleth` · `bubbleMap` · `gauge` · `bullet` · `kpi` · `table` ·
+`matrix` (pivot), plus five slicers and dashboards that wire them together.
+
+An app that knows its chart types up front can load just those, less than half the size:
+
+```ts
+import { bar, createRender, line } from 'graphein/slim';
+
+const render = createRender([bar, line]);
+```
 
 ## Validation
 
@@ -55,6 +76,12 @@ shape-checked, calculate/filter/bin constraints are reported before rendering,
 and repair skips unsafe or unresolvable JSON Patch operations. Type inference is
 shared across the engine, numbers-first, strict about calendar dates, and supports
 dot-path fields.
+
+`repairSpec(spec)` applies the fixes, and translates specs written for Vega-Lite, Chart.js,
+Plotly, ECharts or Highcharts (`translateSpec` does only that). `recommendChart(rows)` picks a
+chart from the data alone, and reads tables as they come: `"$1,200"`, `"31/01/2024"`, or a
+column for every year. `recommendDashboard(rows)` makes a whole cross-filtering page of them, and `parseTable(text).rows`
+reads the rows from CSV, TSV, a Markdown table or JSON.
 
 ## Agent drafting
 

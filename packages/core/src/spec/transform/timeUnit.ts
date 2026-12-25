@@ -1,11 +1,12 @@
-/** The `timeUnit` transform: truncate a timestamp to the start of a calendar unit. */
+/** The `timeUnit` transform: reduce a timestamp to a calendar period or repeating unit. */
 
 import type { Datum } from '../../types';
 import type { TimeUnit, TimeUnitTransform } from './types';
 import { accessor, toDate } from '../../util/data';
 import { addLocalDays, startOfLocalDay } from '../../util/calendar';
+import { formatDate } from '../../format';
 
-/** Truncate `date` to the start of `unit` (local time). */
+/** Truncate `date` to the start of a calendar `unit` (local time); repeating units leave it unchanged. */
 export function truncateTo(date: Date, unit: TimeUnit): Date {
   const year = date.getFullYear();
   const month = date.getMonth();
@@ -36,14 +37,61 @@ export function truncateTo(date: Date, unit: TimeUnit): Date {
   }
 }
 
+type RepeatingUnit = 'quarterName' | 'monthName' | 'weekday' | 'dayOfMonth' | 'hourOfDay';
+
+/** What each repeating unit writes, and its place in the cycle. */
+const REPEATING: Record<RepeatingUnit, { value: (date: Date) => string | number; position: (date: Date) => number }> = {
+  quarterName: { value: (date) => formatDate(date, 'Q%q'), position: (date) => date.getMonth() },
+  monthName: { value: (date) => formatDate(date, '%b'), position: (date) => date.getMonth() },
+  // Weeks read Monday to Sunday.
+  weekday: { value: (date) => formatDate(date, '%a'), position: (date) => (date.getDay() + 6) % 7 },
+  dayOfMonth: { value: (date) => date.getDate(), position: (date) => date.getDate() },
+  hourOfDay: { value: (date) => date.getHours(), position: (date) => date.getHours() },
+};
+
+const HAS_ZONE = /(?:z|[+-]\d{2}:?\d{2})$/i;
+
 /**
- * Apply a {@link TimeUnitTransform}, writing a truncated `Date` to `as`. Rows whose
- * field can't be parsed as a date receive `null`.
+ * The same clock reading in local time as `date` has in UTC. Everything that
+ * draws or formats a date does so locally, so this is what shows UTC days.
+ */
+function utcClock(date: Date): Date {
+  return new Date(
+    date.getUTCFullYear(),
+    date.getUTCMonth(),
+    date.getUTCDate(),
+    date.getUTCHours(),
+    date.getUTCMinutes(),
+    date.getUTCSeconds(),
+    date.getUTCMilliseconds(),
+  );
+}
+
+/**
+ * Apply a {@link TimeUnitTransform}. Rows whose field can't be parsed as a date
+ * receive `null` (and sort last when the unit repeats).
  */
 export function applyTimeUnit(transform: TimeUnitTransform, data: Datum[]): Datum[] {
+  const { timeUnit, as, utc } = transform;
   const read = accessor(transform.field);
-  return data.map((row) => {
-    const date = toDate(read(row));
-    return { ...row, [transform.as]: date ? truncateTo(date, transform.timeUnit) : null };
+  const dates = data.map((row) => {
+    const raw = read(row);
+    const date = toDate(raw);
+    // A string without a zone was parsed as local calendar time already.
+    return date && utc && (typeof raw !== 'string' || HAS_ZONE.test(raw)) ? utcClock(date) : date;
   });
+  const repeating = REPEATING[timeUnit as RepeatingUnit];
+  if (!repeating) {
+    return data.map((row, i) => {
+      const date = dates[i];
+      return { ...row, [as]: date ? truncateTo(date, timeUnit) : null };
+    });
+  }
+  return data
+    .map((row, i) => {
+      const date = dates[i];
+      return { row: { ...row, [as]: date ? repeating.value(date) : null }, position: date ? repeating.position(date) : Infinity };
+    })
+    .sort((a, b) => (a.position === b.position ? 0 : a.position - b.position))
+    .map((entry) => entry.row);
 }

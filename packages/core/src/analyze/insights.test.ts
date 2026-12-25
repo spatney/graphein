@@ -180,3 +180,18 @@ describe('analyzeChart — families', () => {
     expect(analyzeChart({ type: 'line', data: [], encoding: { x: { field: 'a' }, y: { field: 'b' } } } as ChartSpec)).toBeNull();
   });
 });
+
+describe('analyzeChart — what is drawn', () => {
+  const line = (data: Record<string, unknown>[], extra: object = {}): ChartSpec =>
+    ({ type: 'line', data, encoding: { x: { field: 'day', type: 'temporal' }, y: { field: 'v' } }, ...extra }) as ChartSpec;
+
+  it('follows the x axis, not the order of the rows', () => {
+    const [series] = analyzeChart(line([{ day: '2024-03', v: 30 }, { day: '2024-01', v: 10 }, { day: null, v: 99 }, { day: '2024-02', v: 20 }]))!.series!;
+    expect(series).toMatchObject({ first: { value: 10 }, last: { value: 30 }, max: { value: 30 }, count: 3 });
+  });
+
+  it('leaves out rows that a literal filter hides', () => {
+    const spec = line([{ day: '2024-01', v: 1, kind: 'a' }, { day: '2024-02', v: 5, kind: 'a' }, { day: '2024-03', v: 900, kind: 'b' }], { filter: [{ field: 'kind', equals: 'a' }] });
+    expect(analyzeChart(spec)!.series![0].max.value).toBe(5);
+  });
+});

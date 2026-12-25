@@ -1,8 +1,8 @@
 import { describe, expect, it } from 'vitest';
 import { validateSpec } from '../spec/validate';
-import type { ChartType } from '../spec/types';
+import type { ChartType, FieldDef } from '../spec/types';
 import type { Datum } from '../types';
-import { recommendChart } from './recommend';
+import { recommendChart, type RecommendOptions } from './recommend';
 
 function expectAllValid(data: Datum[]) {
   const results = recommendChart(data, { maxResults: 10 });
@@ -195,4 +195,80 @@ describe('recommendChart', () => {
       }
     }
   });
+});
+
+describe('recommendChart — first choice', () => {
+  const day = (i: number): string => `2024-01-${String(i + 1).padStart(2, '0')}`;
+  const byDayAndGroup = [0, 1, 2, 3].flatMap((i) => ['a', 'b'].map((group, j) => ({ day: day(i), group, v: i + j + 1 })));
+  const regions = [{ region: 'East', sales: 5 }, { region: 'West', sales: 9 }, { region: 'North', sales: 3 }];
+
+  it.each<[string, Datum[], RecommendOptions['intent'], ChartType]>([
+    ['prices', [0, 1, 2].map((i) => ({ date: day(i), open: 10 + i, high: 14 + i, low: 8 + i, close: 11 + i, volume: 900 })), undefined, 'candlestick'],
+    ['tasks with a start and an end', [{ task: 'Design', start: day(0), end: day(9) }, { task: 'Build', start: day(7), end: day(20) }], undefined, 'gantt'],
+    ['coordinates', [{ city: 'Oslo', lat: 59.9, lon: 10.7, pop: 700 }, { city: 'Rome', lat: 41.9, lon: 12.5, pop: 2800 }], undefined, 'bubbleMap'],
+    ['numeric years', [2019, 2020, 2021].map((year, i) => ({ year, revenue: 10 * i + 5 })), undefined, 'line'],
+    ['parts of a whole', regions, 'composition', 'pie'],
+    ['parts of a whole over time', byDayAndGroup, 'composition', 'area'],
+  ])('suits %s', (_, rows, intent, type) => {
+    const [first] = recommendChart(rows, { intent });
+    expect(first.spec.type).toBe(type);
+    expect(validateSpec(first.spec)).toMatchObject({ valid: true, warnings: [] });
+  });
+
+  it.each<[string, Datum[], ChartType, object]>([
+    [' measures side by side', [0, 1, 2].map((i) => ({ day: day(i), revenue: 100 + i, costs: 80 - i, churn: 0.02 })), 'line',
+      { transform: [{ fold: ['revenue', 'costs'], as: ['measure', 'value'] }], encoding: { series: { field: 'measure' } }, title: 'Revenue and Costs over Day' }],
+    [' a column per year', [{ country: 'France', 2022: 10, 2023: 12, 2024: 15 }, { country: 'Spain', 2022: 8, 2023: 9, 2024: 14 }], 'line',
+      { transform: [{ fold: ['2022', '2023', '2024'], as: ['year', 'value'] }], encoding: { x: { field: 'year' }, series: { field: 'country' } } }],
+    [' actual and plan', regions.map((row) => ({ region: row.region, actual: row.sales, plan: row.sales + 1 })), 'bar',
+      { encoding: { x: { field: 'region' }, series: { field: 'measure' } } }],
+    [' two quantities no axis can share', [0, 1, 2].map((i) => ({ day: day(i), revenue: 9000 + i, margin: 0.2 + i / 100 })), 'combo',
+      { layers: [{ mark: 'bar', encoding: { y: { field: 'revenue' } } }, { mark: 'line', axis: 'right', encoding: { y: { field: 'margin' } } }] }],
+    [' numbers and dates written as text', [{ day: '05/01/2024', price: '$1,200' }, { day: '25/01/2024', price: '$980' }], 'line',
+      { transform: [{ parse: { day: 'dayFirst', price: 'number' } }], encoding: { y: { field: 'price', format: '$,.0f' } } }],
+    [' text spread over columns', [{ month: 'Jan 2024', revenue: '$1,200', costs: '$900' }, { month: 'Feb 2024', revenue: '$1,300', costs: '$950' }], 'line',
+      { transform: [{ parse: { revenue: 'number', costs: 'number' } }, { fold: ['revenue', 'costs'] }], encoding: { y: { field: 'value', format: '$,.0f' } } }],
+    [' two categories', byDayAndGroup.map(({ day: d, group, v }) => ({ store: `S${d.slice(-1)}`, group, v })), 'bar',
+      { encoding: { x: { field: 'store' }, series: { field: 'group' } } }],
+  ])('reads a table of%s', (_, rows, type, spec) => {
+    const [first] = recommendChart(rows);
+    expect(first.spec).toMatchObject({ type, data: rows, ...spec });
+    expect(first.spec.data).toBe(rows);
+    expect(validateSpec(first.spec).errors).toEqual([]);
+    expect(validateSpec(first.spec).warnings.filter(({ rule }) => rule !== 'combo-dual-axis')).toEqual([]);
+  });
+
+  it('asks whether measures that share an axis share a unit, but not whether years do', () => {
+    const codes = (rows: Datum[]) => recommendChart(rows)[0].findings?.map(({ code }) => code);
+    expect(codes([{ d: day(0), a: 1, b: 2 }, { d: day(1), a: 3, b: 2 }])).toEqual(['shared-unit']);
+    expect(codes([{ city: 'Bern', 2023: 1, 2024: 2 }, { city: 'Rome', 2023: 3, 2024: 2 }])).toEqual([]);
+  });
+
+  it('never treats identifiers as quantities', () => {
+    const rows = Array.from({ length: 12 }, (_, i) => ({ order_id: 1001 + i, score: (i * 37) % 50 }));
+    const quantities = recommendChart(rows, { maxResults: 20 }).flatMap(({ spec }) => {
+      const { encoding, value } = spec as { encoding?: Record<string, FieldDef>; value?: { field: string } };
+      return [...Object.values(encoding ?? {}).filter((def) => def.type === 'quantitative').map((def) => def.field), value?.field];
+    });
+    expect(quantities).toContain('score');
+    expect(quantities).not.toContain('order_id');
+  });
+
+  it('reads the data once however many charts it considers', () => {
+    let reads = 0;
+    const rows = Array.from({ length: 500 }, (_, i) => ({
+      get category() { reads++; return `c${i % 20}`; },
+      get value() { reads++; return i; },
+    }));
+    recommendChart(rows);
+    expect(reads / rows.length).toBeLessThan(15);
+  });
+
+  it('tells a flow from a cycle in linear time', () => {
+    const links = Array.from({ length: 40_000 }, (_, i) => ({ source: `n${i % 8_000}`, target: `n${(i % 8_000) + 1 + (i % 5)}`, value: 1 }));
+    const started = performance.now();
+    expect(recommendChart(links, { maxResults: 20 }).map((rec) => rec.spec.type)).toContain('sankey');
+    // The quadratic version took over 20 s.
+    expect(performance.now() - started).toBeLessThan(4_000);
+  }, 30_000);
 });

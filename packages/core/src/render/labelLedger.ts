@@ -267,8 +267,10 @@ export function recordDomLabels(
       0,
       rect.width - (parseFloat(style.paddingLeft) || 0) - (parseFloat(style.paddingRight) || 0),
     );
+    // The canvas measures without letter spacing, which large numbers tighten.
+    const spacing = (parseFloat(style.letterSpacing) || 0) * text.length;
     const fitted =
-      style.textOverflow === 'ellipsis' ? fitLabel(text, budget, font) : { text, truncated: false };
+      style.textOverflow === 'ellipsis' ? fitLabel(text, budget - spacing, font) : { text, truncated: false };
     const width = Math.min(rect.width, measureText(fitted.text, font).width);
     const paint = scanDomPaintContext(el, host, style, rect, origin, background);
     if (paint.behindScroll) continue;

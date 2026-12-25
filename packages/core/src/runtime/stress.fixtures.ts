@@ -110,7 +110,8 @@ function repeatedRows(spec: ChartSpec, count: number): ChartSpec {
       if (spec.type === 'heatmap') row[field] = `${index ? 'Hour' : 'Day'} ${index ? i % 25 : Math.floor(i / 25)}`;
       else if (spec.type === 'matrix') row[field] = `${index ? 'Segment' : 'Region'} ${index ? i % 8 : Math.floor(i / 8)}`;
       else if (profile.kind === 'pair') row[field] = `Group ${Math.floor(i / 2)}`;
-      else if (spec.type === 'sankey') row[field] = `${row[field]} ${Math.floor(i / source.length)}`;
+      // Copies of a graph keep their nodes' groups.
+      else if (profile.kind === 'flow') row[field] = field === 'team' ? row[field] : `${row[field]} ${Math.floor(i / source.length)}`;
       else row[field] = `${row[field]} ${i}`;
     }
     for (const field of profile.temporal) {
@@ -151,9 +152,10 @@ function ordinarySpec(spec: ChartSpec): ChartSpec {
   ]);
   if (spec.type === 'matrix') return withRows(spec, ['North', 'South'].flatMap((region, r) =>
     ['Consumer', 'Business', 'Enterprise'].map((segment, s) => ({ region, segment, sales: 90 + r * 25 + s * 18 }))));
-  if (spec.type === 'box') {
+  if (spec.type === 'box' || spec.type === 'violin') {
     const source = rowsOf(spec)!;
-    return withRows(spec, (repeatedRows(spec, 12).data as Datum[]).map((row, i) => ({ ...row, tier: source[i % source.length].tier })));
+    const [group] = typeCoverage(spec.type).nominal;
+    return withRows(spec, (repeatedRows(spec, 12).data as Datum[]).map((row, i) => ({ ...row, [group]: source[i % source.length][group] })));
   }
   if (spec.type === 'choropleth') return measures(spec, (value, i) => value + i * 5);
   if (typeCoverage(spec.type).kind === 'value') return measures(spec, (value, i) => value * (i ? 1.08 : 0.92));

@@ -7,8 +7,9 @@
  * the open to the close in the up / down color, or with `style: 'ohlc'` a bar
  * with an open tick on the left and a close tick on the right. Candles are
  * batched by paint (one path per color), so a thousand periods stay cheap, and
- * each one is recorded as render evidence. Hover focuses the period under the
- * pointer; updates carry every candle to its new prices.
+ * each one is recorded as render evidence. Volume bars stand in their own pane
+ * below and moving averages run across the candles. Hover focuses the period under
+ * the pointer; updates carry every candle, bar and average to its new values.
  */
 
 import type { Surface } from '../render/surface';
@@ -16,10 +17,18 @@ import type { Rect, Size } from '../types';
 import type { CandlestickSpec, ChartSpec } from '../spec/types';
 import type { ThemeTokens } from '../theme';
 import type { Hover, HoverPaintState, InteractionModel, TooltipRow } from '../interaction/types';
+import { cartesianBrush } from '../interaction/brush';
+import type { BrushTarget } from '../interaction/gestures';
 import { FOCUS_VEIL, hoverFocusEnabled, paintCutoutVeil } from '../interaction/veil';
 import { RoughPen } from '../rough';
 import { drawAxesUnderlay, drawOverlay } from '../axes';
-import { formatNumber, formatValue } from '../format';
+import { addText } from '../axes/text';
+import { TICK_SIZE } from '../layout';
+import { fontString } from '../render/text';
+import { toKey } from '../util/data';
+import { crisp } from '../util/math';
+import { decimateIndices, GAP_INDEX } from '../decimate';
+import { formatMeasure, formatNumber, word } from '../format';
 import { staggerProgress } from '../animation/stagger';
 import { buildCandlestickModel, type Candle, type CandlestickModel } from '../runtime/candlestick';
 import { drawAnnotationLabels, drawAnnotations } from './annotations';
@@ -42,6 +51,10 @@ export interface CandleMark {
   bottom: number;
   openY: number;
   closeY: number;
+  /** Height of the volume bar. */
+  volume: number;
+  /** Pixel y of each moving average (NaN before it starts). */
+  averages: readonly number[];
   color: string;
   /** Highlight alpha, carried so emphasis changes fade instead of snapping. */
   emph: number;
@@ -51,6 +64,9 @@ export interface CandleMark {
 
 /** Fraction of the entrance spread across candles as a left-to-right wave. */
 const ENTRANCE_STAGGER = 0.4;
+/** Volume supports the prices, so its bars are lighter than the candles. */
+const VOLUME_OPACITY = 0.5;
+const AVERAGE_WIDTH = 1.5;
 
 const clamp01 = (value: number): number => (value < 0 ? 0 : value > 1 ? 1 : value);
 const easeOut = (value: number): number => 1 - (1 - value) * (1 - value);
@@ -65,6 +81,8 @@ function markOf(candle: Candle, emph: number): CandleMark {
     bottom: candle.bottom,
     openY: candle.openY,
     closeY: candle.closeY,
+    volume: candle.volumeHeight,
+    averages: candle.averageYs,
     color: candle.color,
     emph,
     alpha: 1,
@@ -80,6 +98,7 @@ function heldMark(mark: CandleMark, k: number, alpha: number): CandleMark {
     bottom: lerp(mid, mark.bottom, k),
     openY: lerp(mid, mark.openY, k),
     closeY: lerp(mid, mark.closeY, k),
+    volume: mark.volume * k,
     alpha,
   };
 }
@@ -94,6 +113,8 @@ const CANDLE_MORPH: MorphPlan<CandleMark> = {
     bottom: lerp(a.bottom, b.bottom, t),
     openY: lerp(a.openY, b.openY, t),
     closeY: lerp(a.closeY, b.closeY, t),
+    volume: lerp(a.volume, b.volume, t),
+    averages: b.averages.map((y, i) => (Number.isFinite(a.averages[i]) ? lerp(a.averages[i], y, t) : y)),
     // A candle whose direction flips passes through a doji while its color turns.
     color: mixColor(a.color, b.color, t),
     emph: lerp(a.emph, b.emph, t),
@@ -117,6 +138,7 @@ function openingMark(mark: CandleMark, k: number): CandleMark {
     closeY,
     top: lerp(Math.min(mark.openY, closeY), mark.top, wick),
     bottom: lerp(Math.max(mark.openY, closeY), mark.bottom, wick),
+    volume: mark.volume * body,
     alpha: mark.alpha * clamp01(k / 0.2),
   };
 }
@@ -250,7 +272,7 @@ function paintSketchCandles(ctx: CanvasRenderingContext2D, model: CandlestickMod
 function paintCandles(surface: Surface, model: CandlestickModel, marks: readonly CandleMark[]): void {
   if (marks.length === 0) return;
   const ctx = surface.marks.ctx;
-  const { plot } = model;
+  const plot = model.pricePlot;
   const clip: Rect = { x: plot.x - 1, y: plot.y - 1, width: plot.width + 2, height: plot.height + 2 };
   const ohlc = model.style === 'ohlc';
   ctx.save();
@@ -281,13 +303,102 @@ function paintCandles(surface: Surface, model: CandlestickModel, marks: readonly
   }
 }
 
-function tooltipEnabled(spec: CandlestickSpec): boolean {
-  const tooltip = spec.tooltip;
-  return !(tooltip === false || (tooltip && typeof tooltip === 'object' && tooltip.show === false));
+/** The volume pane's gridlines, scale labels and caption; its bars stand on the period axis. */
+function drawVolumeAxis(surface: Surface, model: CandlestickModel, stage: 'underlay' | 'text'): void {
+  const { volume, spec, tokens } = model;
+  if (!volume) return;
+  const { plot, title } = volume;
+  const axis = spec.axes?.y;
+  if (stage === 'underlay') {
+    if (axis?.grid === false) return;
+    const ctx = surface.marks.ctx;
+    ctx.save();
+    ctx.lineWidth = 1;
+    ctx.strokeStyle = tokens.color.grid;
+    ctx.beginPath();
+    for (const { pos } of volume.ticks) {
+      ctx.moveTo(plot.x, crisp(pos));
+      ctx.lineTo(plot.x + plot.width, crisp(pos));
+    }
+    ctx.stroke();
+    ctx.restore();
+    return;
+  }
+  const size = tokens.font.size.small;
+  const font = fontString(size, tokens.font.family, tokens.font.weight.normal);
+  const text = { color: tokens.color.textMuted, size, axis: 'y', path: '/encoding/volume' } as const;
+  if (volume.captioned) addText(surface, font, { ...text, left: plot.x, top: plot.y - Math.round(size * 1.35), text: title, maxWidth: plot.width, role: 'axis-title' });
+  else surface.labels?.omit({ role: 'axis-title', reason: 'space', required: false, count: 1, example: title, axis: 'y', path: text.path });
+  if (axis?.show === false || axis?.labels === false) return;
+  for (const { pos, label } of volume.ticks) {
+    addText(surface, font, {
+      ...text, left: 0, top: pos, width: Math.max(0, plot.x - TICK_SIZE - 4), text: label, align: 'right', transform: 'translateY(-50%)', role: 'axis-label',
+    });
+  }
+}
+
+function paintVolume(surface: Surface, model: CandlestickModel, marks: readonly CandleMark[]): void {
+  if (!model.volume) return;
+  const { plot } = model.volume;
+  const floor = plot.y + plot.height;
+  const ctx = surface.marks.ctx;
+  const pen = model.sketch ? new RoughPen(ctx, model.sketch) : null;
+  ctx.save();
+  ctx.beginPath();
+  ctx.rect(plot.x - 1, plot.y - 1, plot.width + 2, plot.height + 1);
+  ctx.clip();
+  for (const group of paintGroups(marks)) {
+    ctx.globalAlpha = group.opacity * VOLUME_OPACITY;
+    ctx.fillStyle = group.color;
+    ctx.beginPath();
+    // Periods squeezed onto the same pixels hide behind the tallest of them.
+    const tallest = new Map<number, CandleMark>();
+    for (const mark of group.marks) if (mark.volume > (tallest.get(mark.cx)?.volume ?? 0)) tallest.set(mark.cx, mark);
+    for (const { cx, width, volume } of tallest.values()) {
+      if (pen) pen.rect(cx - width / 2, floor - volume, width, volume, { stroke: group.color, fill: group.color });
+      else ctx.rect(cx - width / 2, floor - volume, width, volume);
+    }
+    if (!pen) ctx.fill();
+  }
+  ctx.restore();
+  for (const { cx, width, volume, color, emph, alpha } of marks) {
+    if (volume > 0) surface.evidence?.mark('bar', cx - width / 2, floor - volume, width, volume, color, VOLUME_OPACITY * emph * alpha, plot, 1, undefined, emph < 1);
+  }
+}
+
+/** Trace each average through its candles' centers, so the lines travel with them. */
+function paintAverages(surface: Surface, model: CandlestickModel, marks: readonly CandleMark[], alpha: number): void {
+  const { averages, pricePlot: plot, sketch } = model;
+  if (averages.length === 0) return;
+  const line = [...marks].sort((a, b) => a.cx - b.cx);
+  const xs = line.map((mark) => mark.cx);
+  const ctx = surface.marks.ctx;
+  ctx.save();
+  ctx.beginPath();
+  ctx.rect(plot.x, plot.y, plot.width, plot.height);
+  ctx.clip();
+  ctx.globalAlpha = alpha;
+  ctx.lineWidth = AVERAGE_WIDTH;
+  ctx.lineJoin = 'round';
+  averages.forEach(({ color }, k) => {
+    const ys = line.map((mark) => mark.averages[k]);
+    const kept = decimateIndices(xs, ys, xs.length, Math.max(200, plot.width * 2)) ?? xs.map((_, i) => i);
+    const points = kept.filter((i) => i !== GAP_INDEX && Number.isFinite(ys[i])).map((i) => ({ x: xs[i], y: ys[i] }));
+    if (points.length === 0) return;
+    if (sketch) {
+      new RoughPen(ctx, sketch).polyline(points, { stroke: color, strokeWidth: AVERAGE_WIDTH });
+      return;
+    }
+    ctx.strokeStyle = color;
+    ctx.beginPath();
+    points.forEach(({ x, y }, i) => (i ? ctx.lineTo(x, y) : ctx.moveTo(x, y)));
+    ctx.stroke();
+  });
+  ctx.restore();
 }
 
 function formatPrice(value: number, format: string | undefined): string {
-  return format ? formatValue(value, format) : formatNumber(value, ',');
+  return formatMeasure(value, format);
 }
 
 /** Signed close − open change with its percentage of the open (raw values, never corrected). */
@@ -295,92 +406,130 @@ function changeText(candle: Candle, format: string | undefined): string {
   const change = candle.close - candle.open;
   const sign = change > 0 ? '+' : change < 0 ? '-' : '';
   const magnitude = formatPrice(Math.abs(change), format);
-  const pct = candle.open !== 0 ? (change / Math.abs(candle.open)) * 100 : NaN;
-  const share = Number.isFinite(pct) ? ` (${sign}${Math.abs(pct).toFixed(2)}%)` : '';
+  const share = candle.open !== 0 ? ` (${sign}${formatNumber(Math.abs(change / candle.open), '.2%')})` : '';
   return `${sign}${magnitude}${share}`;
 }
 
-function tooltipRows(candle: Candle, spec: CandlestickSpec, format: string | undefined): TooltipRow[] {
+function tooltipRows(candle: Candle, model: CandlestickModel): TooltipRow[] {
+  const { spec, volume, averages, priceFormat: format } = model;
   const enc = spec.encoding;
-  return [
-    { label: enc.open.title ?? 'Open', value: formatPrice(candle.open, format) },
-    { label: enc.high.title ?? 'High', value: formatPrice(candle.high, format) },
-    { label: enc.low.title ?? 'Low', value: formatPrice(candle.low, format) },
-    { label: enc.close.title ?? 'Close', value: formatPrice(candle.close, format) },
-    { swatch: candle.color, label: 'Change', value: changeText(candle, format), strong: true },
+  const rows: TooltipRow[] = [
+    { label: enc.open.title ?? word('Open'), value: formatPrice(candle.open, format) },
+    { label: enc.high.title ?? word('High'), value: formatPrice(candle.high, format) },
+    { label: enc.low.title ?? word('Low'), value: formatPrice(candle.low, format) },
+    { label: enc.close.title ?? word('Close'), value: formatPrice(candle.close, format) },
+    { swatch: candle.color, label: word('Change'), value: changeText(candle, format), strong: true },
   ];
+  if (volume && candle.volume !== undefined) {
+    rows.push({ label: volume.title, value: formatPrice(candle.volume, enc.volume?.format) });
+  }
+  averages.forEach(({ label, color }, k) => {
+    const value = candle.averages[k];
+    // A mean of whole prices is rarely whole itself.
+    if (Number.isFinite(value)) rows.push({ swatch: color, label, value: formatPrice(value, format === ',.0f' && !spec.format ? ',.2f' : format) });
+  });
+  return rows;
 }
 
-/** The focus cutout each hover last painted, so the next hover can glide from it. */
-const FOCUS_FRAMES = new WeakMap<Hover, Rect>();
+/** What a hover last painted, so the next one can glide from it. */
+interface FocusFrame {
+  /** The hovered candle, and its volume bar when there is one. */
+  cutouts: Rect[];
+  x: number;
+  averages: number[];
+}
+
+const FOCUS_FRAMES = new WeakMap<Hover, FocusFrame>();
 
 function buildCandlestickInteraction(
   model: CandlestickModel,
   spec: CandlestickSpec,
   tokens: ThemeTokens,
 ): InteractionModel | undefined {
-  const { plot, candles } = model;
+  const { plot, pricePlot, volume, candles } = model;
   if (candles.length === 0) return undefined;
   const xField = spec.encoding.x.field;
   const ohlc = model.style === 'ohlc';
-  const order = candles.map((_, i) => i).sort((a, b) => candles[a].cx - candles[b].cx || a - b);
-  const centers = order.map((i) => candles[i].cx);
+  let ordered: Candle[] | undefined;
   // Index-style: the candle nearest the pointer's x, anywhere up the plot.
   const nearest = (px: number): Candle => {
+    ordered ??= [...candles].sort((a, b) => a.cx - b.cx);
     let lo = 0;
-    let hi = centers.length - 1;
+    let hi = ordered.length - 1;
     while (lo < hi) {
       const mid = (lo + hi) >> 1;
-      if (centers[mid] < px) lo = mid + 1;
+      if (ordered[mid].cx < px) lo = mid + 1;
       else hi = mid;
     }
-    if (lo > 0 && Math.abs(centers[lo - 1] - px) <= Math.abs(centers[lo] - px)) lo -= 1;
-    return candles[order[lo]];
+    if (lo > 0 && Math.abs(ordered[lo - 1].cx - px) <= Math.abs(ordered[lo].cx - px)) lo -= 1;
+    return ordered[lo];
   };
   const within = (px: number, py: number): boolean =>
     px >= plot.x - 6 && px <= plot.x + plot.width + 6 && py >= plot.y - 6 && py <= plot.y + plot.height + 6;
-  const showTooltip = tooltipEnabled(spec);
   const focusEnabled = hoverFocusEnabled(spec);
-  const veilColor = spec.background ?? tokens.color.background;
+  const background = spec.background ?? tokens.color.background;
 
+  const inside = (area: Rect, x0: number, x1: number, y0: number, y1: number): Rect => {
+    const x = Math.max(area.x, x0);
+    const y = Math.max(area.y, y0);
+    return { x, y, width: Math.max(0, Math.min(area.x + area.width, x1) - x), height: Math.max(0, Math.min(area.y + area.height, y1) - y) };
+  };
   // Focus recedes every other period behind a veil, leaving the hovered candle
-  // (wick and body, with a little air) clear; the cutout glides between candles.
-  const cutout = (candle: Candle): Rect => {
+  // (wick and body, with a little air) and its volume clear.
+  const focusOf = (candle: Candle): FocusFrame => {
     const half = Math.max(3, halfExtent(markOf(candle, 1), ohlc) + 2);
     const top = Math.min(candle.top, candle.openY, candle.closeY) - 3;
     const bottom = Math.max(candle.bottom, candle.openY, candle.closeY) + 4;
-    const x0 = Math.max(plot.x, candle.cx - half);
-    const x1 = Math.min(plot.x + plot.width, candle.cx + half);
-    const y0 = Math.max(plot.y, top);
-    const y1 = Math.min(plot.y + plot.height, bottom);
-    return { x: x0, y: y0, width: Math.max(0, x1 - x0), height: Math.max(0, y1 - y0) };
+    const cutouts = [inside(pricePlot, candle.cx - half, candle.cx + half, top, bottom)];
+    if (volume) {
+      const floor = volume.plot.y + volume.plot.height;
+      cutouts.push(inside(volume.plot, candle.cx - half, candle.cx + half, floor - candle.volumeHeight, floor));
+    }
+    return { cutouts, x: candle.cx, averages: [...candle.averageYs] };
   };
   const focus = (ictx: CanvasRenderingContext2D, hover: Hover, candle: Candle, state: HoverPaintState): void => {
-    if (!focusEnabled) return;
-    const target = cutout(candle);
-    const previous = state.from ? FOCUS_FRAMES.get(state.from) : undefined;
-    const rect = previous
-      ? {
-          x: lerp(previous.x, target.x, state.glide),
-          y: lerp(previous.y, target.y, state.glide),
-          width: lerp(previous.width, target.width, state.glide),
-          height: lerp(previous.height, target.height, state.glide),
-        }
-      : target;
-    FOCUS_FRAMES.set(hover, rect);
-    paintCutoutVeil(ictx, plot, veilColor, FOCUS_VEIL * state.focus, (c) => c.rect(rect.x, rect.y, rect.width, rect.height));
+    const target = focusOf(candle);
+    const from = state.from ? FOCUS_FRAMES.get(state.from) : undefined;
+    const glide = (a: number | undefined, b: number): number => (a !== undefined && Number.isFinite(a) ? lerp(a, b, state.glide) : b);
+    const frame: FocusFrame = {
+      cutouts: target.cutouts.map((rect, i) => {
+        const past = from?.cutouts[i];
+        return { x: glide(past?.x, rect.x), y: glide(past?.y, rect.y), width: glide(past?.width, rect.width), height: glide(past?.height, rect.height) };
+      }),
+      x: glide(from?.x, target.x),
+      averages: target.averages.map((y, i) => glide(from?.averages[i], y)),
+    };
+    FOCUS_FRAMES.set(hover, frame);
+    if (focusEnabled) {
+      paintCutoutVeil(ictx, plot, background, FOCUS_VEIL * state.focus, (c) => {
+        for (const rect of frame.cutouts) c.rect(rect.x, rect.y, rect.width, rect.height);
+      });
+    }
+    ictx.save();
+    ictx.globalAlpha = state.focus;
+    ictx.strokeStyle = background;
+    ictx.lineWidth = 2;
+    frame.averages.forEach((y, k) => {
+      if (!(y >= pricePlot.y && y <= pricePlot.y + pricePlot.height)) return;
+      ictx.fillStyle = model.averages[k].color;
+      ictx.beginPath();
+      ictx.arc(frame.x, y, 3.5, 0, Math.PI * 2);
+      ictx.fill();
+      ictx.stroke();
+    });
+    ictx.restore();
   };
 
   return {
     region: { x: plot.x, y: plot.y, width: plot.width, height: plot.height },
     hitTest: (px, py) => {
-      if (!showTooltip || !within(px, py)) return null;
+      if (!within(px, py)) return null;
       const candle = nearest(px);
       const hover: Hover = {
         key: `candle:${candle.sourceIndex}`,
         anchorX: candle.cx,
-        anchorY: Math.max(plot.y, Math.min(candle.top, plot.y + plot.height)),
-        content: { title: candle.label, rows: tooltipRows(candle, spec, model.priceFormat) },
+        anchorY: Math.max(pricePlot.y, Math.min(candle.top, pricePlot.y + pricePlot.height)),
+        content: { title: model.labelOf(candle), rows: tooltipRows(candle, model) },
       };
       hover.paint = (ictx, state) => focus(ictx, hover, candle, state);
       hover.draw = (ictx) => focus(ictx, hover, candle, { focus: 1, glide: 1 });
@@ -389,6 +538,25 @@ function buildCandlestickInteraction(
     pick: (px, py) => {
       if (!within(px, py)) return null;
       return { kind: 'point', fields: [xField], tuples: [[nearest(px).x]] };
+    },
+    brush: (def) => ({ ...cartesianBrush(model.base, { ...def, fields: undefined }), ...(model.axis === 'band' ? periodBrush(model, xField) : {}) }),
+    zoomAxis: model.zoomAxis,
+  };
+}
+
+/** Dragging over evenly spaced periods selects the ones whose candles it covers. */
+function periodBrush({ candles, zoomAxis: { scale } }: CandlestickModel, field: string): Pick<BrushTarget, 'select' | 'spanOf'> {
+  const half = Math.abs(scale.map(1) - scale.map(0)) / 2;
+  return {
+    select: ([from, to]) => {
+      const values = candles.filter(({ cx }) => cx >= from && cx <= to).map(({ x }) => x);
+      return values.length ? { kind: 'set', field, values } : null;
+    },
+    spanOf: (value) => {
+      if (value?.kind !== 'set' || value.field !== field) return null;
+      const chosen = new Set(value.values.map(toKey));
+      const centers = candles.filter(({ x }) => chosen.has(toKey(x))).map(({ cx }) => cx);
+      return centers.length ? [Math.min(...centers) - half, Math.max(...centers) + half] : null;
     },
   };
 }
@@ -402,8 +570,8 @@ export function drawCandlestick(
 ): InteractionModel | void {
   surface.evidence?.begin('rows');
   const candlestick = spec as CandlestickSpec;
-  const model = buildCandlestickModel(candlestick, tokens, size);
-  surface.evidence?.data(model.candles.length, 'rows');
+  const model = buildCandlestickModel(candlestick, tokens, { ...size, view: context?.view });
+  surface.evidence?.data(model.candles.length, 'rows', 0, model.hiddenRows);
   const emphasis = context?.emphasis ?? null;
   const finals = model.candles.map((candle) => markOf(candle, rowAlpha(emphasis, candle.row)));
   // Update morph: candles travel from the ones on screen (new periods open out of
@@ -421,15 +589,19 @@ export function drawCandlestick(
   stashMorphFrame(surface, 'candlestick', frame);
 
   drawAxesUnderlay(surface, model.base);
+  drawVolumeAxis(surface, model, 'underlay');
+  paintVolume(surface, model, frame);
   paintCandles(surface, model, frame);
+  paintAverages(surface, model, [...(moved?.items ?? frame), ...model.beyond.map((candle) => markOf(candle, 1))], progress ?? 1);
   if (model.candles.length === 0) {
     drawOverlay(surface, model.base);
     const rows = Array.isArray(candlestick.data) ? candlestick.data.length : 0;
-    drawNoData(surface, tokens, model.plot, rows === 0 ? 'No data' : 'No usable OHLC data');
+    drawNoData(surface, tokens, model.plot, rows === 0 ? 'No data' : 'No values');
     return;
   }
   drawAnnotations(surface, model.base);
   drawOverlay(surface, model.base);
+  drawVolumeAxis(surface, model, 'text');
   if (model.thinnedTicks > 0 && candlestick.axes?.x?.show !== false && candlestick.axes?.x?.labels !== false) {
     // Index-axis labels skipped for room; every candle stays identifiable by its tooltip.
     surface.labels?.omit({ role: 'axis-label', reason: 'collision', required: false, count: model.thinnedTicks, axis: 'x', path: '/axes/x' });

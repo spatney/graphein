@@ -1,7 +1,8 @@
 /**
  * Generates the doc tables that must never drift from source:
  * - docs/spec-reference.md: the chart-type table (from the chart definitions
- *   registry + templates) and the diagnostics table (from the catalog);
+ *   registry + templates), the diagnostics table (from the catalog) and the words a
+ *   locale can translate;
  * - README.md: the MCP tool table (from the MCP server's tool metadata).
  *
  * Usage: `npm run gen:docs` (write) or `npm run gen:docs -- --check` (exit 1 on drift).
@@ -10,6 +11,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { BUILT_IN_WORDS } from '../src/format/locale';
 import { DIAGNOSTIC_CATALOG } from '../src/runtime/diagnostics';
 import { chartDefinition } from '../src/spec/chartDefinitions';
 import { listChartTypes } from '../src/spec/templates';
@@ -47,6 +49,10 @@ export function chartTypesTable(): string {
   ].join('\n');
 }
 
+export function builtInWords(): string {
+  return BUILT_IN_WORDS.map((word) => `\`${word}\``).join(' · ');
+}
+
 export function mcpToolsTable(): string {
   return [
     '| Tool | Title | Description |',
@@ -65,11 +71,9 @@ function replaceGenerated(text: string, name: string, content: string): string {
 }
 
 export function generatedDocs(): Record<string, string> {
-  const spec = replaceGenerated(
-    replaceGenerated(read('docs/spec-reference.md'), 'chart-types', chartTypesTable()),
-    'diagnostics',
-    diagnosticsTable(),
-  );
+  const sections = { 'chart-types': chartTypesTable(), 'built-in-words': builtInWords(), diagnostics: diagnosticsTable() };
+  const spec = Object.entries(sections)
+    .reduce((text, [name, content]) => replaceGenerated(text, name, content), read('docs/spec-reference.md'));
   const readme = replaceGenerated(read('README.md'), 'mcp-tools', mcpToolsTable());
   return { 'docs/spec-reference.md': spec, 'README.md': readme };
 }

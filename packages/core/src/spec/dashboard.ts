@@ -11,9 +11,11 @@
  */
 
 import type { Datum } from '../types';
+import type { LocaleConfig } from '../format/locale';
 import type { ThemeInput } from '../theme';
 import type { ChartSpec, Dimensions, TitleConfig } from './types';
 import type { SelectionParam } from './selection';
+import type { Transform } from './transform/types';
 
 export interface DashboardResponsiveSpan {
   /** Dashboard/section width threshold in px. Smallest matching maxWidth wins. */
@@ -46,7 +48,10 @@ export interface DashboardView {
   subtitle?: string;
   /** Whether to draw the card frame. Defaults to true. */
   frame?: boolean;
-  /** Card background override. */
+  /**
+   * Card background, also behind the chart. When the inherited theme's text would be
+   * unreadable on it, the card uses the theme's dark (or light) counterpart.
+   */
   background?: string;
   /** Solid accent bar color for the card. */
   accent?: string;
@@ -71,9 +76,16 @@ export interface InteractionLink {
   source: string;
   /** Target view id(s), or '*' for every other view. */
   target: string | string[] | '*';
-  /** How targets react. Default: 'filter' for slicers, 'highlight' for charts. */
+  /**
+   * How targets react. Default: `'filter'` for slicers (or their own `as`), brushes
+   * and what an interactive legend hides, `'highlight'` for clicks.
+   */
   as?: 'highlight' | 'filter' | 'none';
-  /** Identity fields to match on. Defaults to the source's key field(s). */
+  /**
+   * Fields to match on. Defaults to the source's key field(s): what identifies the
+   * clicked mark. Naming other columns selects their values among the rows under
+   * the mark.
+   */
   fields?: string[];
 }
 
@@ -133,11 +145,16 @@ export interface DashboardSpec {
   type: 'dashboard';
   /** Shared dataset; views without their own `data` inherit this. */
   data?: Datum[];
+  /** Steps applied to the shared `data` before any view reads it, so a calculation is written once. */
+  transform?: Transform[];
   theme?: ThemeInput;
+  /** Language for every view that doesn't set its own, see {@link BaseSpec.locale}. */
+  locale?: string | LocaleConfig;
   title?: string | TitleConfig;
   /** Optional muted subtitle shown under the title in the dashboard header. */
   subtitle?: string;
   background?: string;
+  /** Page size in px; a page taller than `height` scrolls inside it. Default: the container's width, as tall as its content. */
   dimensions?: Dimensions;
   /** Dashboard-level named selections (e.g. seeded initial values). */
   params?: SelectionParam[];
@@ -146,15 +163,23 @@ export interface DashboardSpec {
   views: DashboardView[];
   /**
    * Cross-interaction policy:
-   * - 'auto' (default): compatible sources cross-filter the page — slicers and
-   *   chart clicks subset peer views that share their dataset, or peer views on
-   *   separate data only when those views explicitly reference the selected field
-   *   (encodings, value refs, table/matrix fields, facets, etc.). The clicked
-   *   chart dims its own unpicked marks instead of hiding them.
+   * - 'auto' (default): compatible sources cross-filter the page. Slicers and
+   *   clicks on chart marks, table rows and matrix cells subset peer views that
+   *   share their dataset, or peer views on separate data only when those views
+   *   explicitly reference the selected field (encodings, value refs, table/matrix
+   *   fields, facets, etc.). The clicked view emphasizes its own pick instead of
+   *   hiding the rest. A slicer with `as: 'highlight'` highlights instead of
+   *   filtering, and one with `cascade: true` also follows the other slicers.
    * - 'none': views are laid out but not linked.
    * - an array of {@link InteractionLink}: explicit wiring (replaces auto).
    */
   interactions?: 'auto' | 'none' | InteractionLink[];
+  /**
+   * Show a row under the header with one removable chip per active selection
+   * ("Region: West, East") and a "Clear all" button. Hidden while nothing is
+   * selected; static exports list the selections they were seeded with. Default false.
+   */
+  filterBar?: boolean;
 }
 
 /**

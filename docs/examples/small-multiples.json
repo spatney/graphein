@@ -1,0 +1,37 @@
+{
+  "type": "line",
+  "title": {
+    "text": "Three measures, one glance",
+    "subtitle": "Each panel has its own scale, so shapes compare and sizes do not"
+  },
+  "facet": {
+    "field": "metric",
+    "columns": 3,
+    "yScale": "independent",
+    "sort": "none"
+  },
+  "points": true,
+  "data": [
+    { "metric": "Revenue ($K)", "month": "2025-01", "value": 410 }, { "metric": "Revenue ($K)", "month": "2025-02", "value": 424 },
+    { "metric": "Revenue ($K)", "month": "2025-03", "value": 432.4 }, { "metric": "Revenue ($K)", "month": "2025-04", "value": 457.6 },
+    { "metric": "Revenue ($K)", "month": "2025-05", "value": 453.4 }, { "metric": "Revenue ($K)", "month": "2025-06", "value": 477.2 },
+    { "metric": "Revenue ($K)", "month": "2025-07", "value": 492.6 }, { "metric": "Revenue ($K)", "month": "2025-08", "value": 510.8 },
+    { "metric": "Active customers", "month": "2025-01", "value": 12800 }, { "metric": "Active customers", "month": "2025-02", "value": 13060 },
+    { "metric": "Active customers", "month": "2025-03", "value": 13216 }, { "metric": "Active customers", "month": "2025-04", "value": 13684 },
+    { "metric": "Active customers", "month": "2025-05", "value": 13606 }, { "metric": "Active customers", "month": "2025-06", "value": 14048 },
+    { "metric": "Active customers", "month": "2025-07", "value": 14334 }, { "metric": "Active customers", "month": "2025-08", "value": 14672 },
+    { "metric": "Churn (%)", "month": "2025-01", "value": 3.4 }, { "metric": "Churn (%)", "month": "2025-02", "value": 3.32 },
+    { "metric": "Churn (%)", "month": "2025-03", "value": 3.27 }, { "metric": "Churn (%)", "month": "2025-04", "value": 3.13 },
+    { "metric": "Churn (%)", "month": "2025-05", "value": 3.15 }, { "metric": "Churn (%)", "month": "2025-06", "value": 3.02 },
+    { "metric": "Churn (%)", "month": "2025-07", "value": 2.93 }, { "metric": "Churn (%)", "month": "2025-08", "value": 2.82 }
+  ],
+  "encoding": {
+    "x": {
+      "field": "month",
+      "type": "temporal"
+    },
+    "y": {
+      "field": "value"
+    }
+  }
+}

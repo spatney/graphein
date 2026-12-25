@@ -1,13 +1,13 @@
 # Graphein example specs
 
 Each file is a complete, runnable [`ChartSpec`](../spec-reference.md) (or
-[`DashboardSpec`](../spec-reference.md#dashboards)) with small inline data. Drop one
-into `render()` — or `renderDashboard()` for the dashboard example:
+[`DashboardSpec`](../spec-reference.md#dashboards)) with small inline data. They ship with the
+package. Drop one into `render()` — or `renderDashboard()` for the dashboard example:
 
 ```ts
 import { render, renderDashboard } from 'graphein';
-import line from 'graphein/docs/examples/line.json';
-import dashboard from 'graphein/docs/examples/dashboard.json';
+import line from 'graphein/examples/line.json';
+import dashboard from 'graphein/examples/dashboard.json';
 render('#app', line);
 renderDashboard('#app', dashboard);
 ```
@@ -15,8 +15,12 @@ renderDashboard('#app', dashboard);
 | File | Type | Expected diagnostics |
 | --- | --- | --- |
 | [line.json](./line.json) | line | — |
+| [line-forecast.json](./line-forecast.json) | line + trend with a confidence band and forecast, extremes labelled | — |
+| [line-german.json](./line-german.json) | line (filled) in German through `locale`, with `insights` | — |
+| [small-multiples.json](./small-multiples.json) | line in panels with independent scales (`facet`) | — |
 | [area-stacked.json](./area-stacked.json) | area (stacked) | — |
 | [bar-grouped.json](./bar-grouped.json) | bar (grouped) | — |
+| [bar-ranked.json](./bar-ranked.json) | bar (horizontal, sorted, labelled) that sums its rows with `aggregate` | — |
 | [combo-dual-axis.json](./combo-dual-axis.json) | combo (dual axis) | `combo-dual-axis` info: the example intentionally demonstrates a secondary axis. |
 | [transform-aggregate.json](./transform-aggregate.json) | bar + in-spec `transform` (filter + aggregate) | — |
 | [scatter.json](./scatter.json) | scatter (bubble) | — |
@@ -31,7 +35,9 @@ renderDashboard('#app', dashboard);
 | [matrix.json](./matrix.json) | matrix | — |
 | [pivot-matrix.json](./pivot-matrix.json) | matrix (pivot) + show-as % + heatmap | — |
 | [box.json](./box.json) | box (distribution) | — |
+| [violin.json](./violin.json) | violin (density + quartile box) | — |
 | [sankey.json](./sankey.json) | sankey (flow) | — |
+| [network.json](./network.json) | network (directed links, node groups) | — |
 | [choropleth.json](./choropleth.json) | choropleth (map) | — |
 | [radar.json](./radar.json) | radar (spider profile, several series) | — |
 | [gantt.json](./gantt.json) | gantt (tasks, progress, milestones) | — |
@@ -42,6 +48,7 @@ renderDashboard('#app', dashboard);
 | [bar-sketch.json](./bar-sketch.json) | bar + hand-drawn `sketch` mode | — |
 | [slicer-dropdown.json](./slicer-dropdown.json) | dropdown slicer | — |
 | [dashboard.json](./dashboard.json) | dashboard (auto cross-filter + highlight) | — |
+| [dashboard-overview-detail.json](./dashboard-overview-detail.json) | dashboard (brush an overview to zoom a detail and filter the rest) | — |
 | [dashboard-sections.json](./dashboard-sections.json) | dashboard (sections + cards + responsive) | — |
 
 All examples are validated against [`../chart-spec.schema.json`](../chart-spec.schema.json),

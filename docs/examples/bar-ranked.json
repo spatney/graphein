@@ -1,0 +1,32 @@
+{
+  "type": "bar",
+  "title": {
+    "text": "Bookings by account executive",
+    "subtitle": "One row per deal; the chart adds them up"
+  },
+  "orientation": "horizontal",
+  "sort": "descending",
+  "labels": true,
+  "data": [
+    { "rep": "Avery", "amount": 420 }, { "rep": "Finley", "amount": 310 },
+    { "rep": "Emery", "amount": 180 }, { "rep": "Drew", "amount": 560 },
+    { "rep": "Casey", "amount": 240 }, { "rep": "Blake", "amount": 390 },
+    { "rep": "Avery", "amount": 275 }, { "rep": "Finley", "amount": 610 },
+    { "rep": "Emery", "amount": 145 }, { "rep": "Drew", "amount": 330 },
+    { "rep": "Casey", "amount": 505 }, { "rep": "Blake", "amount": 220 },
+    { "rep": "Avery", "amount": 360 }, { "rep": "Finley", "amount": 190 },
+    { "rep": "Emery", "amount": 480 }, { "rep": "Drew", "amount": 255 },
+    { "rep": "Casey", "amount": 305 }, { "rep": "Blake", "amount": 450 }
+  ],
+  "encoding": {
+    "x": {
+      "field": "rep"
+    },
+    "y": {
+      "field": "amount",
+      "aggregate": "sum",
+      "title": "Bookings ($K)",
+      "format": "$,.0fK"
+    }
+  }
+}

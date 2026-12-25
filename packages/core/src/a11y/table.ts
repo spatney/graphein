@@ -20,11 +20,12 @@ export const SR_ONLY_STYLE =
 /** Cap rows so assistive tech isn't flooded by huge datasets. */
 const MAX_ROWS = 100;
 
-/** Stable union of keys across (possibly heterogeneous) rows, in first-seen order. */
+/** Stable union of keys across the (possibly heterogeneous) tabulated rows, in first-seen order. */
 function columnsOf(data: readonly Datum[]): string[] {
   const seen = new Set<string>();
   const columns: string[] = [];
-  for (const row of data) {
+  for (let i = 0; i < Math.min(data.length, MAX_ROWS); i++) {
+    const row = data[i];
     if (row && typeof row === 'object') {
       for (const key of Object.keys(row)) {
         if (!seen.has(key)) {

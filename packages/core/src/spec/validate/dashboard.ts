@@ -1,6 +1,15 @@
-import { isObject, type Reporter, type ValidationError, type ValidationResult } from './common';
+import type { ChartType } from '../types';
+import type { Datum } from '../../types';
+import { dataFields } from '../../util/profile';
+import { isSelectable, isSlicerType } from '../selectionFields';
+import { readOnPage } from '../textValues';
+import { applyTransforms, type Transform } from '../transform';
+import { checkNumber, isObject, type Reporter, type ValidationError, type ValidationResult } from './common';
 import { validateThemePalette } from './fieldDef';
-import { validateInteraction } from './interaction';
+import { validateFieldList, validateInteraction } from './interaction';
+import { validateLocale } from './locale';
+import { validateShape } from './shape';
+import { validateTransform } from './transform';
 
 export type ChildValidator = (spec: unknown) => ValidationResult;
 
@@ -15,46 +24,61 @@ export function validateDashboardCore(spec: Record<string, unknown>, validateChi
   const err = (path: string, message: string, extra?: Partial<ValidationError>) => errors.push({ path, message, ...extra });
   const warn = (path: string, message: string, extra?: Partial<ValidationError>) => warnings.push({ path, message, ...extra });
   validateThemePalette(spec.theme, warn);
+  validateLocale(spec.locale, err, warn);
   if (spec.data !== undefined && !Array.isArray(spec.data)) err('data', '"data" must be an array of records.');
-  const ids = validateViews(spec, validateChild, err, warn);
+  const ids = validateViews(spec, sharedRows(spec, errors, err, warn), validateChild, err, warn);
   validateInteraction(spec, err, warn);
-  validateDashboardInteractions(spec.interactions, ids, err);
-  if (spec.subtitle !== undefined && typeof spec.subtitle !== 'string') err('subtitle', '"subtitle" must be a string.');
+  validateDashboardInteractions(spec, ids, err, warn);
   validateLayout(spec.layout, ids, err);
+  validateShape('dashboard', spec, errors, warnings);
   return { valid: errors.length === 0, errors, warnings };
 }
 
+/** The rows views inherit: the page's data after its own `transform`, or undefined without any. */
+function sharedRows(spec: Record<string, unknown>, errors: readonly ValidationError[], err: Reporter, warn: Reporter): unknown[] | undefined {
+  const rows = Array.isArray(spec.data) ? spec.data as Datum[] : undefined;
+  if (spec.transform === undefined) return rows;
+  const errorsBefore = errors.length;
+  validateTransform(spec.transform, rows?.length ? new Set(dataFields(rows)) : null, err, warn);
+  if (errors.length > errorsBefore || !rows) return rows;
+  try {
+    return applyTransforms(spec.transform as Transform[], rows);
+  } catch {
+    // Malformed rows, which every view that reads them reports.
+    return rows;
+  }
+}
+
 /** Validate dashboard cards and collect the valid ids used by later references. */
-function validateViews(spec: Record<string, unknown>, validateChild: ChildValidator, err: Reporter, warn: Reporter): Set<string> {
+function validateViews(spec: Record<string, unknown>, rows: unknown[] | undefined, validateChild: ChildValidator, err: Reporter, warn: Reporter): Set<string> {
   const ids = new Set<string>();
   const views = spec.views;
   if (!Array.isArray(views) || views.length === 0) {
     err('views', '"dashboard" requires a non-empty "views" array.');
     return ids;
   }
-  views.forEach((v, i) => validateView(`views[${i}]`, v, i, spec, ids, validateChild, err, warn));
+  views.forEach((v, i) => validateView(`views[${i}]`, v, i, spec, rows, ids, validateChild, err, warn));
   return ids;
 }
 
-function validateView(path: string, v: unknown, index: number, root: Record<string, unknown>, ids: Set<string>, validateChild: ChildValidator, err: Reporter, warn: Reporter): void {
-  if (!isObject(v)) {
-    err(path, 'Each view must be an object { id, spec }.');
-    return;
-  }
+function validateView(path: string, v: unknown, index: number, page: Record<string, unknown>, rows: unknown[] | undefined, ids: Set<string>, validateChild: ChildValidator, err: Reporter, warn: Reporter): void {
+  if (!isObject(v)) return;
   validateViewIdentity(path, v, ids, err);
   validateViewFrame(path, v, err);
-  validateResponsive(`${path}.responsive`, v.responsive, err);
   if (!isObject(v.spec)) {
     err(`${path}.spec`, 'A view needs a "spec" (a chart or slicer).');
     return;
   }
-  const childSpec = v.spec.data === undefined && Array.isArray(root.data) ? { ...v.spec, data: root.data } : v.spec;
-  const res = validateChild(childSpec);
+  const inherits = v.spec.data === undefined && rows !== undefined;
+  const res = validateChild(inherits ? { ...v.spec, data: rows } : v.spec);
   const prefix = (p: string) => (p ? `views[${index}].spec.${p}` : `views[${index}].spec`);
-  // Keep descriptive evidence without applying child-relative patches at the
-  // dashboard root.
-  for (const { path: childPath, message, fix: _fix, ...detail } of res.errors) err(prefix(childPath), message, detail);
-  for (const { path: childPath, message, fix: _fix, ...detail } of res.warnings) warn(prefix(childPath), message, detail);
+  const relocate = (finding: ValidationError): ValidationError => {
+    if (!finding.fix) return finding;
+    const { shared, own } = inherits ? readOnPage(finding, page) : { shared: [], own: finding.fix };
+    return { ...finding, fix: [...shared, ...own.map((op) => ({ ...op, path: `/views/${index}/spec${op.path}` }))] };
+  };
+  for (const { path: childPath, message, ...detail } of res.errors.map(relocate)) err(prefix(childPath), message, detail);
+  for (const { path: childPath, message, ...detail } of res.warnings.map(relocate)) warn(prefix(childPath), message, detail);
 }
 
 function validateViewIdentity(path: string, v: Record<string, unknown>, ids: Set<string>, err: Reporter): void {
@@ -63,51 +87,27 @@ function validateViewIdentity(path: string, v: Record<string, unknown>, ids: Set
   else ids.add(v.id);
 }
 
+/** Grid placement counts cells, from one. */
 function validateViewFrame(path: string, v: Record<string, unknown>, err: Reporter): void {
-  for (const k of ['x', 'y', 'w', 'h'] as const) {
-    const n = v[k];
-    if (n !== undefined && (typeof n !== 'number' || !Number.isFinite(n) || n < 1)) err(`${path}.${k}`, `"${k}" must be a positive number.`);
-  }
-  for (const k of ['title', 'subtitle', 'background', 'accent'] as const) {
-    if (v[k] !== undefined && typeof v[k] !== 'string') err(`${path}.${k}`, `"${k}" must be a string.`);
-  }
-  if (v.frame !== undefined && typeof v.frame !== 'boolean') err(`${path}.frame`, '"frame" must be a boolean.');
-  if (v.padding !== undefined && v.padding !== 'none' && v.padding !== 'standard') err(`${path}.padding`, 'Expected "none" or "standard".');
+  for (const key of ['x', 'y', 'w', 'h'] as const) checkNumber(`${path}.${key}`, v[key], { min: 1 }, err);
+  if (!Array.isArray(v.responsive)) return;
+  v.responsive.forEach((rule, i) => {
+    if (!isObject(rule)) return;
+    const at = `${path}.responsive[${i}]`;
+    if (rule.maxWidth === undefined) err(`${at}.maxWidth`, 'A responsive rule needs a "maxWidth" in pixels.');
+    for (const key of ['maxWidth', 'w', 'h'] as const) checkNumber(`${at}.${key}`, rule[key], { min: 1 }, err);
+  });
+}
+function validateDashboardInteractions(spec: Record<string, unknown>, ids: Set<string>, err: Reporter, warn: Reporter): void {
+  const { interactions, views } = spec;
+  if (!Array.isArray(interactions)) return;
+  const specs = new Map((Array.isArray(views) ? views : []).filter(isObject).map((view) => [view.id, view.spec]));
+  interactions.forEach((link, i) => validateLink(`interactions[${i}]`, link, ids, specs, err, warn));
 }
 
-function validateResponsive(path: string, responsive: unknown, err: Reporter): void {
-  if (responsive === undefined) return;
-  if (!Array.isArray(responsive)) {
-    err(path, '"responsive" must be an array of { maxWidth, w?, h?, hidden? }.');
-    return;
-  }
-  responsive.forEach((rule, j) => validateResponsiveRule(`${path}[${j}]`, rule, err));
-}
-
-function validateResponsiveRule(path: string, rule: unknown, err: Reporter): void {
-  if (!isObject(rule)) {
-    err(path, 'Each responsive rule must be an object { maxWidth, w?, h?, hidden? }.');
-    return;
-  }
-  const maxWidth = rule.maxWidth;
-  if (typeof maxWidth !== 'number' || !Number.isFinite(maxWidth) || maxWidth < 1) err(`${path}.maxWidth`, '"maxWidth" must be a positive number.');
-  for (const k of ['w', 'h'] as const) {
-    const n = rule[k];
-    if (n !== undefined && (typeof n !== 'number' || !Number.isFinite(n) || n < 1)) err(`${path}.${k}`, `"${k}" must be a positive number.`);
-  }
-  if (rule.hidden !== undefined && typeof rule.hidden !== 'boolean') err(`${path}.hidden`, '"hidden" must be a boolean.');
-}
-
-function validateDashboardInteractions(interactions: unknown, ids: Set<string>, err: Reporter): void {
-  if (interactions === undefined || interactions === 'auto' || interactions === 'none') return;
-  if (!Array.isArray(interactions)) {
-    err('interactions', '"interactions" must be "auto", "none", or an array of links.');
-    return;
-  }
-  interactions.forEach((link, i) => validateLink(`interactions[${i}]`, link, ids, err));
-}
-
-function validateLink(path: string, link: unknown, ids: Set<string>, err: Reporter): void {
+function validateLink(
+  path: string, link: unknown, ids: Set<string>, specs: ReadonlyMap<unknown, unknown>, err: Reporter, warn: Reporter,
+): void {
   if (!isObject(link)) {
     err(path, 'Each link must be an object { source, target }.');
     return;
@@ -115,6 +115,28 @@ function validateLink(path: string, link: unknown, ids: Set<string>, err: Report
   if (typeof link.source !== 'string' || !ids.has(link.source)) err(`${path}.source`, 'Link "source" must reference a view id.');
   validateLinkTarget(`${path}.target`, link.target, ids, err);
   if (link.as !== undefined && !['highlight', 'filter', 'none'].includes(link.as as string)) err(`${path}.as`, 'Expected "highlight", "filter", or "none".');
+  validateFieldList(`${path}.fields`, link.fields, err);
+  warnDeadLink(path, link, specs, warn);
+}
+
+/** A link can be well-formed and still do nothing; say so rather than leave the page silently unlinked. */
+function warnDeadLink(path: string, link: Record<string, unknown>, specs: ReadonlyMap<unknown, unknown>, warn: Reporter): void {
+  const specOf = (id: unknown): { type?: ChartType; as?: unknown; cascade?: unknown } => (isObject(specs.get(id)) ? specs.get(id) as object : {});
+  const source = specOf(link.source);
+  if (!source.type || link.as === 'none') return;
+  const slicer = isSlicerType(source.type);
+  if (!slicer && !isSelectable({ type: source.type })) {
+    warn(`${path}.source`, `A "${source.type}" chart has nothing to click, so this link never applies. Link from a slicer or a chart with clickable marks.`);
+    return;
+  }
+  const filters = (link.as ?? (slicer ? source.as ?? 'filter' : 'highlight')) === 'filter';
+  for (const target of Array.isArray(link.target) ? link.target : [link.target]) {
+    const { type, cascade } = specOf(target);
+    if (target === link.source && filters) warn(`${path}.target`, 'A view is never filtered by its own selection; use "as": "highlight" to emphasize it.');
+    else if (type && isSlicerType(type) && !(filters && cascade === true)) {
+      warn(`${path}.target`, `Slicer "${String(target)}" only follows other selections when it has "cascade": true and the link filters.`);
+    }
+  }
 }
 
 function validateLinkTarget(path: string, target: unknown, ids: Set<string>, err: Reporter): void {
@@ -128,80 +150,36 @@ function validateLinkTarget(path: string, target: unknown, ids: Set<string>, err
   }
 }
 
-/** Validate page-level layout chrome and references to previously collected ids. */
+/** Validate layout sizes, and that sections name each view once. */
 function validateLayout(layout: unknown, ids: Set<string>, err: Reporter): void {
-  if (layout === undefined) return;
-  if (!isObject(layout)) {
-    err('layout', '"layout" must be an object { cols?, rowHeight?, gap?, breakpoints?, navigators?, sections? }.');
-    return;
+  if (!isObject(layout)) return;
+  for (const key of ['cols', 'rowHeight', 'maxWidth'] as const) checkNumber(`layout.${key}`, layout[key], { min: 1 }, err);
+  for (const key of ['gap', 'padding'] as const) checkNumber(`layout.${key}`, layout[key], { min: 0 }, err);
+  if (Array.isArray(layout.breakpoints)) {
+    layout.breakpoints.forEach((breakpoint, i) => {
+      if (!isObject(breakpoint)) return;
+      for (const key of ['maxWidth', 'cols'] as const) {
+        const path = `layout.breakpoints[${i}].${key}`;
+        if (breakpoint[key] === undefined) err(path, `A breakpoint needs "${key}".`);
+        checkNumber(path, breakpoint[key], { min: 1 }, err);
+      }
+    });
   }
-  validateLayoutScalars(layout, err);
-  validateBreakpoints(layout.breakpoints, err);
-  validateSections(layout.sections, ids, err);
+  if (!Array.isArray(layout.sections)) return;
+  const placed = new Set<string>();
+  layout.sections.forEach((section, i) => validateSection(`layout.sections[${i}]`, section, ids, placed, err));
 }
 
-function validateLayoutScalars(layout: Record<string, unknown>, err: Reporter): void {
-  for (const k of ['cols', 'rowHeight', 'gap', 'maxWidth', 'padding'] as const) {
-    const n = layout[k];
-    if (n !== undefined && (typeof n !== 'number' || !Number.isFinite(n) || n < 0)) err(`layout.${k}`, `"${k}" must be a non-negative number.`);
-  }
-  if (layout.navigators !== undefined && layout.navigators !== 'top' && layout.navigators !== 'inline') err('layout.navigators', 'Expected "top" or "inline".');
-  if (layout.preset !== undefined && !['auto', 'kpi-first', 'sidebar'].includes(layout.preset as string)) err('layout.preset', 'Expected "auto", "kpi-first", or "sidebar".');
-  if (layout.density !== undefined && !['compact', 'standard', 'comfortable'].includes(layout.density as string)) err('layout.density', 'Expected "compact", "standard", or "comfortable".');
-}
-
-function validateBreakpoints(breakpoints: unknown, err: Reporter): void {
-  if (breakpoints === undefined) return;
-  if (!Array.isArray(breakpoints)) {
-    err('layout.breakpoints', '"breakpoints" must be an array of { maxWidth, cols }.');
-    return;
-  }
-  breakpoints.forEach((bp, i) => {
-    if (!isObject(bp)) {
-      err(`layout.breakpoints[${i}]`, 'Each breakpoint must be an object { maxWidth, cols }.');
-      return;
-    }
-    for (const k of ['maxWidth', 'cols'] as const) {
-      const n = bp[k];
-      if (typeof n !== 'number' || !Number.isFinite(n) || n < 1) err(`layout.breakpoints[${i}].${k}`, `"${k}" must be a positive number.`);
-    }
-  });
-}
-
-function validateSections(sections: unknown, ids: Set<string>, err: Reporter): void {
-  if (sections === undefined) return;
-  if (!Array.isArray(sections)) {
-    err('layout.sections', '"sections" must be an array of dashboard sections.');
-    return;
-  }
-  const sectionViewIds = new Set<string>();
-  sections.forEach((section, i) => validateSection(`layout.sections[${i}]`, section, ids, sectionViewIds, err));
-}
-
-function validateSection(path: string, section: unknown, ids: Set<string>, sectionViewIds: Set<string>, err: Reporter): void {
-  if (!isObject(section)) {
-    err(path, 'Each section must be an object { views }.');
-    return;
-  }
-  validateSectionScalars(path, section, err);
+function validateSection(path: string, section: unknown, ids: Set<string>, placed: Set<string>, err: Reporter): void {
+  if (!isObject(section)) return;
+  for (const key of ['cols', 'rowHeight'] as const) checkNumber(`${path}.${key}`, section[key], { min: 1 }, err);
   if (!Array.isArray(section.views)) err(`${path}.views`, '"views" must be an array of view ids.');
-  else section.views.forEach((id, j) => validateSectionView(`${path}.views[${j}]`, id, ids, sectionViewIds, err));
+  else section.views.forEach((id, i) => validateSectionView(`${path}.views[${i}]`, id, ids, placed, err));
 }
 
-function validateSectionScalars(path: string, section: Record<string, unknown>, err: Reporter): void {
-  for (const k of ['id', 'title', 'subtitle', 'background'] as const) {
-    if (section[k] !== undefined && typeof section[k] !== 'string') err(`${path}.${k}`, `"${k}" must be a string.`);
-  }
-  for (const k of ['cols', 'rowHeight'] as const) {
-    const n = section[k];
-    if (n !== undefined && (typeof n !== 'number' || !Number.isFinite(n) || n < 1)) err(`${path}.${k}`, `"${k}" must be a positive number.`);
-  }
-  if (section.collapsed !== undefined && typeof section.collapsed !== 'boolean') err(`${path}.collapsed`, '"collapsed" must be a boolean.');
-}
-
-function validateSectionView(path: string, id: unknown, ids: Set<string>, sectionViewIds: Set<string>, err: Reporter): void {
+function validateSectionView(path: string, id: unknown, ids: Set<string>, placed: Set<string>, err: Reporter): void {
   if (typeof id !== 'string' || id === '') err(path, 'Section view references must be non-empty strings.');
   else if (!ids.has(id)) err(path, `Section view "${id}" must reference an existing view id.`);
-  else if (sectionViewIds.has(id)) err(path, `View "${id}" is already assigned to another section.`);
-  else sectionViewIds.add(id);
+  else if (placed.has(id)) err(path, `View "${id}" is already assigned to another section.`);
+  else placed.add(id);
 }

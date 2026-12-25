@@ -9,7 +9,7 @@ import { morphFrameOf } from '../charts/morphFrame';
 /** Custom canvas charts whose updates carry marks to the new data. */
 const MORPHING: ChartType[] = [
   'waterfall', 'funnel', 'treemap', 'heatmap', 'calendarHeatmap', 'choropleth',
-  'sankey', 'combo', 'histogram', 'slope', 'dumbbell', 'bullet',
+  'sankey', 'network', 'combo', 'histogram', 'slope', 'dumbbell', 'bullet',
   'radar', 'gantt', 'sunburst', 'candlestick', 'bubbleMap', 'radialBar',
 ];
 
@@ -188,6 +188,32 @@ describe('custom morph limits', () => {
       step(40);
       expect(log.map((call) => call.name)).toContain('drawImage');
       for (let i = 0; i < 100 && frames.length; i++) step(16);
+    } finally {
+      chart.destroy();
+    }
+  });
+
+  it('fades a map whose outlines are too long to repaint every frame', () => {
+    // One region whose border winds across the whole map, a vertex every pixel.
+    const border = Array.from({ length: 160 }, (_, r) => Array.from({ length: 500 }, (_v, i) => [r % 2 ? 500 - i : i, r * 2])).flat();
+    const map = (lon: number): ChartSpec => sized({
+      type: 'bubbleMap',
+      projection: 'identity',
+      geo: { type: 'FeatureCollection', features: [{ type: 'Feature', geometry: { type: 'Polygon', coordinates: [border] } }] },
+      data: [{ lon, lat: 100 }],
+      encoding: { longitude: { field: 'lon' }, latitude: { field: 'lat' } },
+    } as ChartSpec, { duration: 160 });
+    const chart = render(mount(), map(100));
+    try {
+      const log = marksLog(chart);
+      log.length = 0;
+      step(40);
+      expect(painted(log), 'the entrance leaves the finished marks alone').toEqual([]);
+      for (let i = 0; i < 100 && frames.length; i++) step(16);
+      chart.update(map(200));
+      log.length = 0;
+      step(40);
+      expect(log.map((call) => call.name)).toContain('drawImage');
     } finally {
       chart.destroy();
     }

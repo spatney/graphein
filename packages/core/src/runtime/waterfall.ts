@@ -15,13 +15,14 @@ import type { Rect } from '../types';
 import type { ThemeTokens } from '../theme';
 import type { WaterfallSpec } from '../spec/types';
 import { accessor, toKey, toNumber } from '../util/data';
-import { ticks as numericTicks } from '../ticks';
 import { bandScale, linearScale } from '../scales';
-import { formatNumber, formatValue } from '../format';
+import { formatMeasure, formatValue, tickFormat, word } from '../format';
 import { computeFrame, NO_PADDING, type Frame } from '../layout';
 import { resolveSketch, type ResolvedSketch } from '../spec/sketch';
 import type { CartesianModel, XModel } from './cartesian';
 import type { BuildOptions } from './cartesian';
+import { resolveContinuousDomain, tickNumbers } from './resolve';
+import { choosesTicks, fitAxis, fitsUpright, type TicksFit } from '../axes/tickFit';
 
 /** Whether a bar is an upward step, a downward step, or an absolute total. */
 export type WaterfallKind = 'increase' | 'decrease' | 'total';
@@ -49,7 +50,7 @@ export interface WaterfallBar {
   sourceIndex?: number;
   /** Fill color resolved from kind. */
   color: string;
-  /** Pixel rect (filled after scales are built). */
+  /** Pixel rect, clipped to the plot (filled after scales are built); flat when an explicit domain leaves the bar out. */
   rect: Rect;
 }
 
@@ -78,11 +79,8 @@ export interface WaterfallModel {
   sketch: ResolvedSketch | null;
 }
 
-function labelFor(value: unknown): string {
-  if (value == null) return '';
-  if (value instanceof Date)
-    return Number.isFinite(value.getTime()) ? value.toISOString().slice(0, 10) : String(value);
-  return String(value);
+function stageLabel(spec: WaterfallSpec, value: unknown): string {
+  return formatValue(value, spec.axes?.x?.format ?? spec.encoding.stage.format);
 }
 
 function titleInput(spec: WaterfallSpec): { text?: string; subtitle?: string } | undefined {
@@ -134,6 +132,8 @@ function resolveWaterfallBars(
       complete = false;
       continue;
     }
+    // A total before any step has only its own value to stand for: the opening balance.
+    if (isTotal && bars.length === 0 && Number.isFinite(num)) running = num;
     const base = isTotal ? 0 : running;
     const top = isTotal ? running : running + num;
     const kind: WaterfallKind = isTotal ? 'total' : num < 0 ? 'decrease' : 'increase';
@@ -142,7 +142,7 @@ function resolveWaterfallBars(
     // steps float between their previous and next cumulative levels.
     bars.push({
       key: `${sourceIndex}:${key}`,
-      label: labelFor(raw),
+      label: stageLabel(spec, raw),
       delta: isTotal ? 0 : num,
       cumulative: top,
       kind,
@@ -161,7 +161,7 @@ function resolveWaterfallBars(
   if (spec.showTotal && complete && data.length > 0) {
     bars.push({
       key: '__total__',
-      label: spec.totalLabel ?? 'Total',
+      label: spec.totalLabel ?? word('Total'),
       delta: 0,
       cumulative: running,
       kind: 'total',
@@ -177,23 +177,32 @@ function resolveWaterfallBars(
 }
 
 function resolveWaterfallDomain(
+  data: Record<string, unknown>[],
   spec: WaterfallSpec,
   minLevel: number,
   maxLevel: number,
-): { yDomain: [number, number]; yTickValues: number[]; yLabels: string[]; format?: string } {
+  fits?: TicksFit,
+): { domain: [number, number]; tickValues: number[]; places: number[]; labels: string[]; format?: string } {
+  const { value } = spec.encoding;
+  const axis = spec.axes?.y;
   // The y domain covers every intermediate level plus the zero baseline, then
   // snaps to tick endpoints so gridlines and labels meet the plot boundaries.
-  const d0 = Math.min(0, minLevel);
-  const d1 = Math.max(0, maxLevel);
-  const yTickValues = numericTicks(d0, d1, spec.axes?.y?.ticks ?? 6);
-  let yDomain: [number, number] = [
-    Math.min(yTickValues[0] ?? d0, d0),
-    Math.max(yTickValues[yTickValues.length - 1] ?? d1, d1),
-  ];
-  if (yDomain[0] === yDomain[1]) yDomain = [yDomain[0], yDomain[0] + 1];
-  const format = spec.encoding.value.format ?? spec.axes?.y?.format;
-  const yLabels = yTickValues.map((v) => (format ? formatValue(v, format) : formatNumber(v, ',')));
-  return { yDomain, yTickValues, yLabels, format };
+  // Bars float from a running total, which a log scale has no baseline for.
+  const { domain, tickValues: ticks, places, explicit } = resolveContinuousDomain({
+    data,
+    field: value.field,
+    scale: { ...value.scale, type: 'linear' },
+    rawDomain: [Math.min(0, minLevel), Math.max(0, maxLevel)],
+    zeroDefault: true,
+    tickCount: axis?.ticks ?? 6,
+    explicitTicks: tickNumbers(axis?.tickValues),
+    fits: fits && ((at) => fits(at, [])),
+  });
+  // With no level but zero there is no scale to read, just the baseline.
+  const flat = minLevel === maxLevel && !explicit && !axis?.tickValues?.length;
+  const tickValues = flat ? [0] : ticks;
+  const ticksAs = tickFormat(axis?.format, value.format, tickValues);
+  return { domain, tickValues, places, labels: tickValues.map((v) => formatMeasure(v, ticksAs)), format: value.format ?? axis?.format };
 }
 
 function waterfallCategories(
@@ -205,10 +214,10 @@ function waterfallCategories(
   // Labels intentionally preserve repeated stage names while category keys remain
   // unique. Axis text tells the user the stage; the key tells the band scale the
   // exact slot to use.
-  const categories = data.map((row) => labelFor(readStage(row)));
+  const categories = data.map((row) => stageLabel(spec, readStage(row)));
   const categoryKeys = data.map((row, index) => `${index}:${toKey(readStage(row))}`);
   if (spec.showTotal && complete && data.length > 0) {
-    categories.push(spec.totalLabel ?? 'Total');
+    categories.push(spec.totalLabel ?? word('Total'));
     categoryKeys.push('__total__');
   }
   return { categories, categoryKeys };
@@ -232,6 +241,7 @@ function resolveWaterfallFrame(
       labels: categories,
       title: spec.axes?.x?.title ?? spec.encoding.stage.title,
       edgeAnchored: false,
+      labelAngle: spec.axes?.x?.labelAngle,
     },
     yAxis: {
       show: spec.axes?.y?.show !== false,
@@ -245,7 +255,9 @@ function placeWaterfallBars(
   bars: WaterfallBar[],
   band: ReturnType<typeof bandScale>,
   yPixel: (v: number) => number,
+  plot: Rect,
 ): void {
+  const bottom = plot.y + plot.height;
   // Rects are resolved once in the model so connectors, hit-testing, evidence,
   // and labels all share identical geometry.
   for (const bar of bars) {
@@ -253,19 +265,22 @@ function placeWaterfallBars(
     if (left == null) continue;
     const topPx = yPixel(Math.max(bar.base, bar.top));
     const botPx = yPixel(Math.min(bar.base, bar.top));
-    bar.rect = { x: left, y: topPx, width: band.bandwidth, height: Math.max(1, botPx - topPx) };
+    const top = Math.min(bottom, Math.max(plot.y, topPx));
+    const outside = botPx < plot.y - 1e-6 || topPx > bottom + 1e-6;
+    bar.rect = { x: left, y: top, width: band.bandwidth, height: outside ? 0 : Math.max(1, Math.min(bottom, botPx) - top) };
   }
 }
 
-function waterfallConnectors(bars: WaterfallBar[], yPixel: (v: number) => number): WaterfallConnector[] {
+function waterfallConnectors(bars: WaterfallBar[], yPixel: (v: number) => number, plot: Rect): WaterfallConnector[] {
   const connectors: WaterfallConnector[] = [];
   // Connectors join the ending cumulative level of bar i to the start of bar i+1.
   // Invisible bars are skipped so we never draw misleading connector fragments.
   for (let i = 0; i < bars.length - 1; i++) {
     const a = bars[i];
     const b = bars[i + 1];
-    if (a.rect.width === 0 || b.rect.width === 0) continue;
-    connectors.push({ x1: a.rect.x + a.rect.width, x2: b.rect.x, y: yPixel(a.cumulative) });
+    const y = yPixel(a.cumulative);
+    if (a.rect.width === 0 || b.rect.width === 0 || y < plot.y - 1e-6 || y > plot.y + plot.height + 1e-6) continue;
+    connectors.push({ x1: a.rect.x + a.rect.width, x2: b.rect.x, y });
   }
   return connectors;
 }
@@ -287,6 +302,11 @@ function buildWaterfallBase(input: {
 }): CartesianModel {
   const { spec, tokens, data, frame, plot, categories, categoryKeys, band, yScale, yTickValues, yLabels, format, sketch } = input;
   const readStage = accessor(spec.encoding.stage.field);
+  const firstSlot = new Map<string, string>();
+  data.forEach((row, i) => {
+    const key = toKey(readStage(row));
+    if (!firstSlot.has(key)) firstSlot.set(key, categoryKeys[i]);
+  });
   const xModel: XModel = {
     kind: 'band',
     field: spec.encoding.stage.field,
@@ -298,10 +318,8 @@ function buildWaterfallBase(input: {
       // First accept an explicit slot key (used by annotations/reporting for
       // duplicate stages), then fall back to the first matching raw stage value
       // for legacy tooltip/axis consumers.
-      const direct = band.map(toKey(value));
-      if (direct != null) return direct + band.bandwidth / 2;
-      const index = data.findIndex((row) => toKey(readStage(row)) === toKey(value));
-      const p = index < 0 ? undefined : band.map(categoryKeys[index]);
+      const key = toKey(value);
+      const p = band.map(key) ?? band.map(firstSlot.get(key) ?? '');
       return p == null ? undefined : p + band.bandwidth / 2;
     },
   };
@@ -340,10 +358,13 @@ export function buildWaterfallModel(
   const sketch = resolveSketch(spec);
   const resolvedBars = resolveWaterfallBars(data, spec, tokens);
   const { bars } = resolvedBars;
-  const { yDomain, yTickValues, yLabels, format } =
-    resolveWaterfallDomain(spec, resolvedBars.minLevel, resolvedBars.maxLevel);
   const { categories, categoryKeys } = waterfallCategories(data, spec, resolvedBars.complete);
-  const frame = resolveWaterfallFrame(spec, tokens, opts, categories, yLabels);
+  const { axis, frame } = fitAxis(
+    (fits) => resolveWaterfallDomain(data, spec, resolvedBars.minLevel, resolvedBars.maxLevel, fits),
+    ({ labels }) => resolveWaterfallFrame(spec, tokens, opts, categories, labels),
+    ({ plot }) => (choosesTicks(spec.axes?.y) ? fitsUpright(plot.height, tokens) : undefined),
+  );
+  const { format } = axis;
   const plot = frame.plot;
   const band = bandScale({
     domain: categoryKeys,
@@ -351,9 +372,9 @@ export function buildWaterfallModel(
     paddingInner: spec.encoding.stage.scale?.padding ?? 0.3,
     paddingOuter: (spec.encoding.stage.scale?.padding ?? 0.3) / 2,
   });
-  const yScale = linearScale({ domain: yDomain, range: [plot.y + plot.height, plot.y] });
+  const yScale = linearScale({ domain: axis.domain, range: [plot.y + plot.height, plot.y] });
   const yPixel = (v: number): number => yScale.map(v);
-  placeWaterfallBars(bars, band, yPixel);
+  placeWaterfallBars(bars, band, yPixel, plot);
   const base = buildWaterfallBase({
     spec,
     tokens,
@@ -364,8 +385,8 @@ export function buildWaterfallModel(
     categoryKeys,
     band,
     yScale,
-    yTickValues,
-    yLabels,
+    yTickValues: axis.tickValues,
+    yLabels: axis.labels,
     format,
     sketch,
   });
@@ -375,7 +396,7 @@ export function buildWaterfallModel(
     frame,
     plot,
     bars,
-    connectors: waterfallConnectors(bars, yPixel),
+    connectors: waterfallConnectors(bars, yPixel, plot),
     format,
     cornerRadius: Math.max(0, spec.cornerRadius ?? Math.min(2, tokens.radius.sm)),
     showLabels: spec.labels !== false,

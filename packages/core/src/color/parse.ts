@@ -1,21 +1,6 @@
 import type { RGBA } from '../types';
-import { clamp01 } from './convert';
-
-/** A small but useful set of CSS named colors. */
-const NAMED: Record<string, RGBA> = {
-  transparent: { r: 0, g: 0, b: 0, a: 0 },
-  white: { r: 255, g: 255, b: 255, a: 1 },
-  black: { r: 0, g: 0, b: 0, a: 1 },
-  red: { r: 255, g: 0, b: 0, a: 1 },
-  green: { r: 0, g: 128, b: 0, a: 1 },
-  blue: { r: 0, g: 0, b: 255, a: 1 },
-  gray: { r: 128, g: 128, b: 128, a: 1 },
-  grey: { r: 128, g: 128, b: 128, a: 1 },
-  orange: { r: 255, g: 165, b: 0, a: 1 },
-  purple: { r: 128, g: 0, b: 128, a: 1 },
-  teal: { r: 0, g: 128, b: 128, a: 1 },
-  yellow: { r: 255, g: 255, b: 0, a: 1 },
-};
+import { clamp01, oklabToRgb, oklchToOklab } from './convert';
+import { namedColorHex } from './names';
 
 function hslToRgb(h: number, s: number, l: number): { r: number; g: number; b: number } {
   h = ((h % 360) + 360) % 360;
@@ -60,73 +45,68 @@ function parseHex(hex: string): RGBA | null {
   return null;
 }
 
-function finiteNumber(token: string): number | null {
-  if (!/^[-+]?(?:\d+\.?\d*|\.\d+)(?:e[-+]?\d+)?%?$/i.test(token)) return null;
-  const value = Number(token.endsWith('%') ? token.slice(0, -1) : token);
-  return Number.isFinite(value) ? value : null;
+/** A channel token as a number; a percentage is scaled so that 100% equals `full`, and `none` is 0. */
+function channel(token: string, full: number): number {
+  if (token === 'none') return 0;
+  if (!/^[-+]?(?:\d+\.?\d*|\.\d+)(?:e[-+]?\d+)?%?$/.test(token)) return NaN;
+  return token.endsWith('%') ? (Number(token.slice(0, -1)) / 100) * full : Number(token);
 }
 
-function alpha(token: string | undefined): number | null {
-  if (token === undefined) return 1;
-  const parsed = finiteNumber(token);
-  if (parsed == null) return null;
-  return clamp01(token.endsWith('%') ? parsed / 100 : parsed);
+const DEGREES_PER_UNIT: Record<string, number> = { deg: 1, grad: 0.9, rad: 180 / Math.PI, turn: 360 };
+
+/** A hue angle in degrees. */
+function hue(token: string): number {
+  const unit = /(deg|grad|rad|turn)$/.exec(token)?.[1];
+  return unit ? channel(token.slice(0, -unit.length), NaN) * DEGREES_PER_UNIT[unit] : channel(token, NaN);
+}
+
+const channel255 = (value: number): number => Math.round(Math.max(0, Math.min(255, value)));
+
+/** Opaque color for the three channel tokens of a CSS color function. */
+function parseFunction(kind: string, [first, second, third]: string[]): Omit<RGBA, 'a'> {
+  switch (kind) {
+    case 'rgb':
+      return {
+        r: channel255(channel(first, 255)),
+        g: channel255(channel(second, 255)),
+        b: channel255(channel(third, 255)),
+      };
+    case 'hsl':
+      // Bare saturation and lightness numbers are percentages: hsl(210 50 40).
+      return hslToRgb(hue(first), clamp01(channel(second, 100) / 100), clamp01(channel(third, 100) / 100));
+    case 'oklab':
+      return oklabToRgb({ L: clamp01(channel(first, 1)), a: channel(second, 0.4), b: channel(third, 0.4) });
+    default:
+      return oklabToRgb(
+        oklchToOklab({
+          L: clamp01(channel(first, 1)),
+          C: Math.max(0, channel(second, 0.4)),
+          h: (hue(third) * Math.PI) / 180,
+        }),
+      );
+  }
 }
 
 /**
  * Parse a CSS color string into RGBA (r,g,b in 0..255, a in 0..1).
- * Supports hex (#rgb/#rgba/#rrggbb/#rrggbbaa), rgb()/rgba(), hsl()/hsla(),
- * and a small set of named colors. Returns null when unparseable.
+ * Supports every CSS color name, hex (#rgb/#rgba/#rrggbb/#rrggbbaa), and
+ * rgb()/hsl()/oklch()/oklab() with commas or spaces, percentages, angle units
+ * and an optional alpha. Returns null when unparseable.
  */
 export function parseColor(input: string): RGBA | null {
   if (typeof input !== 'string') return null;
   const str = input.trim().toLowerCase();
-  if (str === '') return null;
-
-  if (str in NAMED) return { ...NAMED[str] };
+  if (str === 'transparent') return { r: 0, g: 0, b: 0, a: 0 };
   if (str.startsWith('#')) return parseHex(str);
 
-  const fn = /^(rgba?|hsla?)\(([^)]+)\)$/.exec(str);
-  if (!fn) return null;
-  const kind = fn[1];
-  const parts = fn[2]
-    .split(/[,/\s]+/)
-    .map((p) => p.trim())
-    .filter((p) => p !== '');
-
-  const num = (p: string): number | null => {
-    const value = finiteNumber(p);
-    return value == null ? null : p.endsWith('%') ? value / 100 : value;
-  };
-
-  if (kind === 'rgb' || kind === 'rgba') {
-    if (parts.length < 3) return null;
-    const ch = (p: string): number | null => {
-      const value = finiteNumber(p);
-      if (value == null) return null;
-      return Math.round(p.endsWith('%') ? clamp01(value / 100) * 255 : Math.max(0, Math.min(255, value)));
-    };
-    const r = ch(parts[0]);
-    const g = ch(parts[1]);
-    const b = ch(parts[2]);
-    const a = alpha(parts[3]);
-    if (r == null || g == null || b == null || a == null) return null;
-    return {
-      r,
-      g,
-      b,
-      a,
-    };
+  const fn = /^(?:(rgb|hsl)a?|(oklch|oklab))\(([^)]+)\)$/.exec(str);
+  if (!fn) {
+    const hex = namedColorHex(str);
+    return hex === undefined ? null : parseHex(`#${hex}`);
   }
-  // hsl / hsla
-  if (parts.length < 3) return null;
-  const h = finiteNumber(parts[0]);
-  const sValue = num(parts[1]);
-  const lValue = num(parts[2]);
-  const a = alpha(parts[3]);
-  if (h == null || sValue == null || lValue == null || a == null) return null;
-  const s = clamp01(sValue);
-  const l = clamp01(lValue);
-  const { r, g, b } = hslToRgb(h, s, l);
-  return { r, g, b, a };
+  const tokens = fn[3].split(/[,/\s]+/).filter((token) => token !== '');
+  if (tokens.length < 3 || tokens.length > 4) return null;
+  const { r, g, b } = parseFunction(fn[1] ?? fn[2], tokens);
+  const a = tokens[3] === undefined ? 1 : clamp01(channel(tokens[3], 1));
+  return Number.isNaN(r + g + b + a) ? null : { r, g, b, a };
 }

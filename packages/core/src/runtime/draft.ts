@@ -107,16 +107,16 @@ export function draft(spec: unknown, options: DraftOptions = {}): DraftResult {
   let patches: JsonPatchOp[] = [];
   let repairs: AppliedRepair[] = [];
   let validation = validateSpec(working);
+  // A valid spec can still carry warnings with a safe fix (a misspelled option is
+  // ignored, not an error), and data-level repair also corrects field names.
+  const fixable = [...validation.errors, ...validation.warnings].some((finding) => finding.fix && finding.fixLevel !== 'data');
 
-  if (shouldRepair && (!validation.valid || level === 'data')) {
-    // Data-level repair also corrects things validation reports as *warnings*
-    // (a typo'd field name still parses), so it must run even for a spec that
-    // is already structurally valid.
+  if (shouldRepair && (fixable || !validation.valid || level === 'data')) {
     const repaired = repairSpec(working, { level });
     working = repaired.spec;
     patches = repaired.applied;
     repairs = repaired.appliedDetails;
-    validation = validateSpec(working);
+    validation = { ...validateSpec(working), errors: repaired.remaining };
   }
 
   if (!validation.valid) {

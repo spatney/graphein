@@ -1,54 +1,39 @@
-import { sequential, sequentialColorScale, rgbaToCss } from '../color';
-import { formatValue } from '../format';
-import type { Surface } from '../render/surface';
-import { fontString, measureText } from '../render/text';
-import { bandScale } from '../scales';
-import { roundedRect } from '../shape';
-import { RoughPen } from '../rough';
-import { resolveSketch } from '../spec/sketch';
-import type { ChartSpec, HeatmapSpec } from '../spec/types';
-import type { Datum, Rect, Size } from '../types';
-import type { ThemeTokens } from '../theme';
-import { accessor, toKey, toNumber, uniqueValues } from '../util/data';
+import { parseColor, rgbaToCss } from '../color';
+import { figurePrinter, formatMeasure, formatValue, word } from '../format';
+import { addText } from '../axes/text';
+import { makeMatcher } from '../interaction/predicate';
 import type { InteractionModel } from '../interaction/types';
+import { MIN_VIABLE_PLOT_SIZE } from '../layout';
+import type { Surface } from '../render/surface';
+import { fontString, measureText, widestText } from '../render/text';
+import { RoughPen } from '../rough';
+import { categoryRecords, type CategoryRecord } from '../runtime/categories';
+import { orderCategories } from '../runtime/categoryOrder';
+import { bandScale, type BandScale } from '../scales';
+import { resolveSketch } from '../spec/sketch';
+import type { AxisConfig, ChartSpec, FieldDef, HeatmapSpec } from '../spec/types';
+import type { ThemeTokens } from '../theme';
+import type { Datum, FieldType, Rect, Size } from '../types';
+import { accessor, inferType, toKey, toNumber } from '../util/data';
 import type { RenderContext } from './index';
+import { FIELD_MAX_CELL, frameField, morphCells, paintCells, ringCell, type CellMark } from './cells';
+import { addOverlayText, drawTitleBlock } from './chrome';
+import { colorLegendTitle, colorRamp, drawColorRampLegend, rampLegendConfig, rampLegendHeight, readableWithin, themedScheme, type ColorRamp } from './colorRamp';
 import { rowAlpha } from './emphasis';
-import { addOverlayText, CHROME_PAD, drawTitleBlock } from './chrome';
-import { drawCellBoundary } from './boundary';
+import { compositeOver, inkOn, knownBackdrop } from './legibility';
+import { perDraw } from './memo';
 import { drawNoData } from './noData';
-import { drawColorRampLegend, readableWithin } from './colorRamp';
-import { lerp, lerpRect, mixFill, morphInput, morphKeyed, rampAt, stashMorphFrame, type MorphPlan, type RampFill } from './morphFrame';
 
 const MIN_GRID_SIZE = 8;
+/** Steps of the color ramp that cells are painted in. */
+const SHADES = 1000;
 /** Above this cell count, sketch mode keeps clean cells (rough fills get too dense/slow). */
 const MAX_ROUGH_CELLS = 800;
+/** Rotated column labels may claim this share of the height, as on a cartesian axis. */
+const MAX_LABEL_BAND_FRACTION = 0.4;
 
 function clamp(value: number, min: number, max: number): number {
   return Math.max(min, Math.min(max, value));
-}
-
-function finite(value: number): boolean {
-  return Number.isFinite(value);
-}
-
-interface CategoryValue {
-  key: string;
-  label: string;
-  raw: unknown;
-}
-
-function categoryValues(rows: readonly Datum[], field: string, format?: string): CategoryValue[] {
-  return uniqueValues(rows, field).map((raw) => ({
-    key: toKey(raw),
-    label: raw == null ? '' : formatValue(raw, format),
-    raw,
-  }));
-}
-
-function measureMax(labels: readonly string[], font: string): number {
-  let max = 0;
-  for (const label of labels) max = Math.max(max, measureText(label, font).width);
-  return max;
 }
 
 export function heatmapColorDomain(rows: readonly Datum[], field: string): [number, number] | null {
@@ -57,139 +42,213 @@ export function heatmapColorDomain(rows: readonly Datum[], field: string): [numb
   let max = -Infinity;
   for (const row of rows) {
     const value = toNumber(read(row));
-    if (!finite(value)) continue;
+    if (Number.isNaN(value)) continue;
     min = Math.min(min, value);
     max = Math.max(max, value);
   }
   return min === Infinity ? null : [min, max];
 }
 
-function drawRoundedCell(
-  ctx: CanvasRenderingContext2D,
-  x: number,
-  y: number,
-  width: number,
-  height: number,
-  radius: number,
-): void {
-  if (!finite(x) || !finite(y) || !finite(width) || !finite(height) || width <= 0 || height <= 0)
-    return;
-  ctx.beginPath();
-  roundedRect(ctx, x, y, width, height, Math.min(radius, width / 2, height / 2));
-  ctx.fill();
+/** The categories along one side of the grid. */
+interface HeatmapAxis {
+  records: CategoryRecord[];
+  /** Numbers and dates run in order, so a thinned set of labels still names every place. */
+  ordered: boolean;
 }
 
-type BandScaleModel = ReturnType<typeof bandScale>;
-type HeatmapColorScale = ReturnType<typeof sequentialColorScale>;
+/**
+ * Numbers and dates ascend and names keep the data's order, unless `scale.domain`
+ * lists the categories to show. Two numbers or dates bound an ordered axis, as
+ * they would a continuous one.
+ */
+function heatmapAxis(rows: readonly Datum[], def: FieldDef, axis: AxisConfig | undefined): HeatmapAxis {
+  const type: FieldType = def.type ?? (rows.length ? inferType(rows, def.field) : 'nominal');
+  const ordered = type === 'quantitative' || type === 'temporal';
+  const domain = def.scale?.domain;
+  const bounded = ordered && domain?.length === 2;
+  const shown = bounded ? rows.filter(makeMatcher({ kind: 'range', field: def.field, min: domain[0], max: domain[1] })) : rows;
+  const listed = bounded ? undefined : domain;
+  const format = axis?.format ?? def.format;
+  const records = categoryRecords(shown, def.field, listed, format).map((record) => ({
+    ...record,
+    label: (format && record.raw != null ? formatValue(record.raw, format) : record.label) || word('(blank)'),
+  }));
+  const placed = listed ? records : orderCategories(records, type);
+  return { records: def.scale?.reverse ? [...placed].reverse() : placed, ordered };
+}
 
-interface HeatmapCellValue {
+interface HeatmapCell {
+  column: number;
+  line: number;
   value: number;
-  xRaw: unknown;
-  yRaw: unknown;
-  fill: string;
+  row: Datum;
 }
 
-/** A cell as drawn, keyed by its x/y categories so an update can carry it to its new place and color. */
-interface HeatmapMorphCell extends RampFill {
-  key: string;
-  rect: Rect;
-  /** Highlight alpha, carried so emphasis changes fade instead of snapping. */
-  emph: number;
-  /** Fade for cells arriving or leaving mid-morph. */
-  alpha: number;
+interface HeatmapData {
+  x: HeatmapAxis;
+  y: HeatmapAxis;
+  /** One cell per x/y pair; when rows repeat a pair the last one wins, as it would have painted on top. */
+  cells: HeatmapCell[];
+  extent: [number, number] | null;
 }
 
-const HEATMAP_MORPH: MorphPlan<HeatmapMorphCell> = {
-  lerp: (a, b, t) => ({
-    key: b.key,
-    rect: lerpRect(a.rect, b.rect, t),
-    ...mixFill(a, b, t),
-    emph: lerp(a.emph, b.emph, t),
-    alpha: lerp(a.alpha, b.alpha, t),
-  }),
-  enter: (b, t) => ({ ...b, alpha: t }),
-  exit: (a, t) => ({ ...a, alpha: a.alpha * (1 - t) }),
-};
-
-interface HeatmapLayoutArgs {
-  rows: readonly Datum[];
-  readX: (row: Datum) => unknown;
-  readY: (row: Datum) => unknown;
-  readColor: (row: Datum) => unknown;
-  xScale: BandScaleModel;
-  yScale: BandScaleModel;
-  cscale: HeatmapColorScale;
-  colorDomain: [number, number];
-  scheme: string;
-  emphasis: RenderContext['emphasis'] | null;
-}
-
-function layoutHeatmapCells(args: HeatmapLayoutArgs): { cells: HeatmapMorphCell[]; cellValue: Map<string, HeatmapCellValue> } {
-  const { rows, readX, readY, readColor, xScale, yScale, cscale, colorDomain, scheme, emphasis } = args;
-  const cells: HeatmapMorphCell[] = [];
-  const cellValue = new Map<string, HeatmapCellValue>();
-
+function readHeatmap(spec: HeatmapSpec): HeatmapData {
+  const rows = spec.data ?? [];
+  const { encoding, axes } = spec;
+  const x = heatmapAxis(rows, encoding.x, axes?.x);
+  const y = heatmapAxis(rows, encoding.y, axes?.y);
+  const columnOf = new Map(x.records.map((record, i) => [record.key, i]));
+  const lineOf = new Map(y.records.map((record, i) => [record.key, i]));
+  const readX = accessor(encoding.x.field);
+  const readY = accessor(encoding.y.field);
+  const readColor = accessor(encoding.color.field);
+  const cells = new Map<number, HeatmapCell>();
   for (const row of rows) {
     const value = toNumber(readColor(row));
-    if (!finite(value)) continue;
-
-    const rawX = readX(row);
-    const rawY = readY(row);
-    const xk = toKey(rawX);
-    const yk = toKey(rawY);
-    const sx = xScale.map(xk);
-    const sy = yScale.map(yk);
-    if (sx === undefined || sy === undefined) continue;
-
-    const key = `${xk}\u0000${yk}`;
-    const fill = rgbaToCss(cscale.map(value));
-    cellValue.set(key, { value, xRaw: rawX, yRaw: rawY, fill });
-    const rect = { x: sx, y: sy, width: xScale.bandwidth, height: yScale.bandwidth };
-    const ramp = { scheme, at: rampAt(colorDomain, value) };
-    cells.push({ key, rect, fill, ramp, emph: rowAlpha(emphasis, row), alpha: 1 });
+    if (Number.isNaN(value)) continue;
+    const column = columnOf.get(toKey(readX(row)));
+    const line = lineOf.get(toKey(readY(row)));
+    if (column === undefined || line === undefined) continue;
+    cells.set(line * x.records.length + column, { column, line, value, row });
   }
-  return { cells, cellValue };
+  const drawn = [...cells.values()];
+  return { x, y, cells: drawn, extent: heatmapColorDomain(drawn.map((cell) => cell.row), encoding.color.field) };
 }
 
-/** Paint cells at their highlight × fade alpha, clipped to `clip`. */
-function paintHeatmapCells(
-  surface: Surface,
-  cells: readonly HeatmapMorphCell[],
-  clip: Rect,
-  cellRadius: number,
-  tokens: ThemeTokens,
-  pen: RoughPen | null,
-): void {
-  const ctx = surface.marks.ctx;
-  ctx.save();
-  ctx.beginPath();
-  ctx.rect(clip.x, clip.y, clip.width, clip.height);
-  ctx.clip();
-
-  for (const cell of cells) {
-    const { x, y, width, height } = cell.rect;
-    const alpha = cell.emph * cell.alpha;
-    ctx.globalAlpha = alpha;
-    if (pen) {
-      pen.rect(x, y, width, height, { fill: cell.fill, fillStyle: 'solid' });
-    } else {
-      ctx.fillStyle = cell.fill;
-      drawRoundedCell(ctx, x, y, width, height, cellRadius);
-    }
-    const boundary = drawCellBoundary(ctx, x, y, width, height, cellRadius, tokens, alpha, pen);
-    surface.evidence?.mark('cell', x, y, width, height, cell.fill, alpha, clip, 1, undefined, alpha < 1, boundary);
-    ctx.globalAlpha = 1;
-  }
-
-  ctx.restore();
+/** How the column labels are drawn: flat or rotated, and every how many columns. */
+interface ColumnLabels {
+  angle: number;
+  every: number;
+  /** Room one label has along its own direction. */
+  budget: number;
+  height: number;
 }
 
-/** No grid to draw: cells on screen fade out, and a later update fades its cells in. */
-function drawLeavingCells(surface: Surface, tokens: ThemeTokens, size: Size, context?: RenderContext): void {
-  const morph = morphInput<HeatmapMorphCell[]>(context);
-  const leaving = morph ? morphKeyed(morph.from, [], morph.t, HEATMAP_MORPH).exits : [];
-  stashMorphFrame(surface, 'heatmap', leaving);
-  if (leaving.length) paintHeatmapCells(surface, leaving, { x: 0, y: 0, ...size }, Math.min(2, tokens.radius.sm), tokens, null);
+/**
+ * Flat labels while each column has room for its own. Every name matters, so
+ * names that don't fit rotate, or else shorten to their column, as long as at
+ * least half of each stays readable; numbers and dates (and names too dense for
+ * either) are thinned instead.
+ */
+function planColumnLabels(axis: HeatmapAxis, width: number, height: number, tokens: ThemeTokens, labelAngle?: number): ColumnLabels {
+  const { spacing, font } = tokens;
+  const size = font.size.small;
+  const step = width / axis.records.length;
+  const widest = widestText(axis.records.map((record) => record.label), fontString(size, font.family, font.weight.normal));
+  const flat = (every: number, budget: number): ColumnLabels => ({ angle: 0, every, budget: budget - spacing.xs, height: Math.ceil(size * 1.7) });
+  const rotated = (angle: number): ColumnLabels => {
+    const radians = (angle * Math.PI) / 180;
+    const budget = Math.min(widest, height * MAX_LABEL_BAND_FRACTION);
+    return {
+      angle,
+      budget,
+      every: Math.max(1, Math.ceil(size / (step * Math.sin(radians)))),
+      height: Math.ceil(budget * Math.sin(radians) + size * 1.35 * Math.cos(radians)) + 6,
+    };
+  };
+  if (labelAngle !== undefined && labelAngle > 0) return rotated(Math.min(90, labelAngle));
+  if (widest + spacing.md <= step) return flat(1, step);
+  const every = Math.ceil((widest + spacing.md) / Math.max(1, step));
+  const thinned = flat(every, Math.min(every * step, width / 3));
+  if (labelAngle !== undefined || axis.ordered) return thinned;
+  const diagonal = rotated(45);
+  const legible = diagonal.every === 1;
+  if (legible && diagonal.budget >= widest) return diagonal;
+  if (step - spacing.xs >= widest / 2) return flat(1, step);
+  return legible && diagonal.budget >= widest / 2 ? diagonal : thinned;
+}
+
+interface HeatmapLayout {
+  grid: Rect;
+  xScale: BandScale;
+  yScale: BandScale;
+  /** Cells too small for gaps and outlines: one contiguous field in a frame. */
+  field: boolean;
+  /** Null when hidden. */
+  columnLabels: ColumnLabels | null;
+  /** Room for row labels left of the grid; 0 when hidden. */
+  rowGutter: number;
+  xTitle?: string;
+  yTitle?: string;
+  legend: Rect | null;
+}
+
+/** Which optional chrome a layout keeps; the grid's own space comes first. */
+interface HeatmapChrome {
+  titles: boolean;
+  legend: boolean;
+}
+
+function axisTitle(def: FieldDef, axis: AxisConfig | undefined): string | undefined {
+  return axis?.show === false ? undefined : axis?.title ?? def.title;
+}
+
+const titleHeight = (tokens: ThemeTokens): number => Math.round(tokens.font.size.base * 1.35);
+
+function layoutHeatmap(spec: HeatmapSpec, data: HeatmapData, content: Rect, tokens: ThemeTokens, clean: boolean): HeatmapLayout {
+  const { x, y } = data;
+  const { spacing, font } = tokens;
+  const axes = spec.axes ?? {};
+  const shows = (axis: AxisConfig | undefined): boolean => axis?.show !== false && axis?.labels !== false;
+  const legend = rampLegendConfig(spec.legend, true);
+  const widestRow = shows(axes.y)
+    ? widestText(y.records.map((record) => record.label), fontString(font.size.small, font.family, font.weight.normal))
+    : 0;
+  const rowGutter = shows(axes.y) ? Math.ceil(clamp(widestRow + spacing.sm, 28, Math.min(110, content.width * 0.32))) : 0;
+
+  const fit = (chrome: HeatmapChrome): HeatmapLayout => {
+    const xTitle = chrome.titles ? axisTitle(spec.encoding.x, axes.x) : undefined;
+    const yTitle = chrome.titles ? axisTitle(spec.encoding.y, axes.y) : undefined;
+    const titleSpace = titleHeight(tokens) + spacing.xs;
+    const left = rowGutter + (yTitle ? titleSpace : 0);
+    const width = Math.max(0, content.width - left);
+    const columnLabels = shows(axes.x) ? planColumnLabels(x, width, content.height, tokens, axes.x?.labelAngle) : null;
+    const below = (columnLabels?.height ?? 0) + (xTitle ? titleSpace : 0);
+    const legendHeight = rampLegendHeight(tokens);
+    const legendSpace = legend && chrome.legend ? legendHeight + spacing.sm : 0;
+    let grid: Rect = {
+      x: content.x + left,
+      y: content.y + (legend?.top ? legendSpace : 0),
+      width,
+      height: Math.max(0, content.height - below - legendSpace),
+    };
+    const field = clean && Math.min(grid.width / x.records.length, grid.height / y.records.length) < FIELD_MAX_CELL;
+    const legendY = legend?.top ? content.y : grid.y + grid.height + below + spacing.xs;
+    // A field's frame runs just outside its cells.
+    if (field) grid = { x: grid.x + 1, y: grid.y + 1, width: Math.max(0, grid.width - 2), height: Math.max(0, grid.height - 2) };
+    const padding = field ? { paddingInner: 0, paddingOuter: 0 } : { paddingInner: 0.06, paddingOuter: 0.02 };
+    return {
+      grid,
+      xScale: bandScale({ domain: x.records.map((record) => record.key), range: [grid.x, grid.x + grid.width], ...padding }),
+      yScale: bandScale({ domain: y.records.map((record) => record.key), range: [grid.y, grid.y + grid.height], ...padding }),
+      field, columnLabels, rowGutter, xTitle, yTitle,
+      legend: legendSpace ? { x: grid.x, y: legendY, width: grid.width, height: legendHeight } : null,
+    };
+  };
+
+  const roomy = ({ grid }: HeatmapLayout): boolean => Math.min(grid.width, grid.height) >= MIN_VIABLE_PLOT_SIZE;
+  let layout = fit({ titles: true, legend: true });
+  if (!roomy(layout)) layout = fit({ titles: false, legend: true });
+  if (!roomy(layout)) layout = fit({ titles: false, legend: false });
+  return layout;
+}
+
+function heatmapMarks(data: HeatmapData, layout: HeatmapLayout, ramp: ColorRamp, tokens: ThemeTokens, emphasis: RenderContext['emphasis']): CellMark[] {
+  const { xScale, yScale } = layout;
+  const lefts = data.x.records.map((record) => xScale.map(record.key)!);
+  const tops = data.y.records.map((record) => yScale.map(record.key)!);
+  const radius = Math.min(2, tokens.radius.sm);
+  // Thousands of cells share far fewer colors than an eye could tell apart, and each one costs parsing.
+  const shades: string[] = [];
+  return data.cells.map(({ column, line, value, row }) => ({
+    key: `${data.x.records[column].key}\u0000${data.y.records[line].key}`,
+    rect: { x: lefts[column], y: tops[line], width: xScale.bandwidth, height: yScale.bandwidth },
+    radius,
+    fill: shades[Math.round(ramp.at(value) * SHADES)] ??= rgbaToCss(ramp.fill(value)),
+    ramp: { scheme: ramp.scheme, at: ramp.at(value) },
+    emph: rowAlpha(emphasis, row),
+    alpha: 1,
+  }));
 }
 
 function drawHeatmapFrame(
@@ -198,9 +257,12 @@ function drawHeatmapFrame(
   grid: Rect,
   pen: RoughPen | null,
   roughness: number | null,
+  field: boolean,
 ): void {
   const ctx = surface.marks.ctx;
-  if (pen) {
+  if (field) {
+    frameField(ctx, grid, tokens);
+  } else if (pen) {
     pen.rect(grid.x, grid.y, grid.width, grid.height, {
       stroke: tokens.color.border,
       roughness: (roughness ?? 0) * 0.6,
@@ -217,189 +279,195 @@ function drawHeatmapFrame(
   }
 }
 
-interface HeatmapLabelArgs {
-  surface: Surface;
-  tokens: ThemeTokens;
-  content: Rect;
-  grid: Rect;
-  size: Size;
-  xCats: readonly CategoryValue[];
-  yCats: readonly CategoryValue[];
-  xScale: BandScaleModel;
-  yScale: BandScaleModel;
-  labelSize: number;
-  labelFont: string;
-  leftGutter: number;
+/** Print each cell's value where it fits, in whichever ink contrasts with the cell as painted. */
+function drawCellValues(surface: Surface, tokens: ThemeTokens, frame: readonly CellMark[], data: HeatmapData, layout: HeatmapLayout, format?: string): void {
+  const { small, tiny } = tokens.font.size;
+  const width = layout.xScale.bandwidth - 6;
+  const height = layout.yScale.bandwidth - 2;
+  const omit = (count: number, example?: string): void => {
+    surface.labels?.omit({ role: 'data-label', reason: 'space', required: false, count, example, path: '/labels' });
+  };
+  if (height < tiny * 1.2 || width < tiny * 0.5) {
+    omit(data.cells.length);
+    return;
+  }
+  const values = new Map(data.cells.map((cell) => [`${data.x.records[cell.column].key}\u0000${data.y.records[cell.line].key}`, cell.value]));
+  const print = figurePrinter(data.cells.map(({ value }) => value), format);
+  const labelled = frame.flatMap((cell) => {
+    const value = values.get(cell.key);
+    return value === undefined || cell.alpha < 0.5 ? [] : [{ cell, text: print(value) }];
+  });
+  const weight = tokens.font.weight.medium;
+  const fits = (text: string, size: number): boolean => measureText(text, fontString(size, tokens.font.family, weight)).width <= width;
+  // One size across the grid: labels of mixed sizes would read as emphasis.
+  const size = height >= small * 1.2 && labelled.every(({ text }) => fits(text, small)) ? small : tiny;
+  const backdrop = knownBackdrop(surface, tokens);
+  for (const { cell, text } of labelled) {
+    if (!fits(text, size)) {
+      omit(1, text);
+      continue;
+    }
+    const fill = parseColor(cell.fill);
+    const opacity = cell.emph * cell.alpha;
+    const under = fill && (opacity < 1 && backdrop ? compositeOver(fill, opacity, backdrop) : { ...fill, a: 1 });
+    addOverlayText(surface, tokens, {
+      left: cell.rect.x + cell.rect.width / 2,
+      top: cell.rect.y + cell.rect.height / 2,
+      text,
+      color: under ? inkOn(under, tokens) : tokens.color.text,
+      size,
+      weight,
+      transform: 'translate(-50%, -50%)',
+      background: under ? rgbaToCss(under) : undefined,
+      path: '/labels',
+    });
+  }
 }
 
-function drawHeatmapYLabels(args: HeatmapLabelArgs): void {
-  const { surface, tokens, content, yCats, yScale, labelSize, labelFont, leftGutter } = args;
-  const yLabelBudget = Math.max(0, leftGutter - tokens.spacing.sm);
-  const yLabelMinGap = labelSize * 1.35;
-  let lastYLabelMid = -Infinity;
-  for (const cat of yCats) {
-    const sy = yScale.map(cat.key);
-    if (sy === undefined) continue;
-    const mid = sy + yScale.bandwidth / 2;
-    if (mid - lastYLabelMid < yLabelMinGap) {
-      surface.labels?.omit({
-        role: 'axis-label',
-        reason: 'collision',
-        required: true,
-        example: cat.label,
-        axis: 'y',
-        path: '/encoding/y',
-      });
+function drawRowLabels(surface: Surface, tokens: ThemeTokens, layout: HeatmapLayout, { records, ordered }: HeatmapAxis): void {
+  const { grid, yScale, rowGutter } = layout;
+  if (!rowGutter) return;
+  const size = tokens.font.size.small;
+  const font = fontString(size, tokens.font.family, tokens.font.weight.normal);
+  const budget = Math.max(0, rowGutter - tokens.spacing.sm);
+  let previous = -Infinity;
+  for (const { key, label } of records) {
+    const middle = yScale.map(key)! + yScale.bandwidth / 2;
+    const reason = middle - previous < size * 1.35 ? 'collision' : readableWithin(label, budget, font) ? null : 'unreadable';
+    if (reason) {
+      surface.labels?.omit({ role: 'axis-label', reason, required: !ordered, example: label, axis: 'y', path: '/encoding/y' });
       continue;
     }
-    if (!readableWithin(cat.label, yLabelBudget, labelFont)) {
-      surface.labels?.omit({
-        role: 'axis-label',
-        reason: 'unreadable',
-        required: true,
-        example: cat.label,
-        axis: 'y',
-        path: '/encoding/y',
-      });
-      continue;
-    }
+    previous = middle;
     addOverlayText(surface, tokens, {
-      left: content.x,
-      top: mid,
-      width: yLabelBudget,
-      text: cat.label,
+      left: grid.x - rowGutter,
+      top: middle,
+      width: budget,
+      text: label,
       color: tokens.color.textMuted,
-      size: labelSize,
+      size,
       align: 'right',
       transform: 'translateY(-50%)',
-      maxWidth: yLabelBudget,
+      maxWidth: budget,
       role: 'axis-label',
       axis: 'y',
       path: '/encoding/y',
     });
-    lastYLabelMid = mid;
   }
 }
 
-function drawHeatmapXLabels(args: HeatmapLabelArgs): void {
-  const { surface, tokens, grid, size, xCats, xScale, labelSize, labelFont } = args;
-  const widestX = measureMax(xCats.map((cat) => cat.label), labelFont);
-  const every = Math.max(1, Math.ceil((widestX + tokens.spacing.md) / Math.max(1, xScale.step)));
-  const xLabelTop = grid.y + grid.height + 6;
-  xCats.forEach((cat, index) => {
-    if (index % every !== 0) {
-      surface.labels?.omit({
-        role: 'axis-label',
-        reason: 'collision',
-        required: true,
-        example: cat.label,
-        axis: 'x',
-        path: '/encoding/x',
+function drawColumnLabels(surface: Surface, tokens: ThemeTokens, layout: HeatmapLayout, content: Rect, { records, ordered }: HeatmapAxis): void {
+  const { grid, xScale, columnLabels: plan } = layout;
+  if (!plan) return;
+  const size = tokens.font.size.small;
+  const font = fontString(size, tokens.font.family, tokens.font.weight.normal);
+  const top = grid.y + grid.height + 6;
+  const right = content.x + content.width;
+  let previousEnd = -Infinity;
+  records.forEach(({ key, label }, i) => {
+    const omit = (reason: 'collision' | 'unreadable'): void =>
+      surface.labels?.omit({ role: 'axis-label', reason, required: !ordered, example: label, axis: 'x', path: '/encoding/x' });
+    if (i % plan.every !== 0) {
+      omit('collision');
+      return;
+    }
+    const center = xScale.map(key)! + xScale.bandwidth / 2;
+    const base = { text: label, color: tokens.color.textMuted, size, role: 'axis-label', axis: 'x', path: '/encoding/x' } as const;
+    if (plan.angle > 0) {
+      // The text ends under its column and rises toward it from the left, where the canvas may be near.
+      const cos = Math.cos((plan.angle * Math.PI) / 180);
+      const budget = cos > 0.01 ? Math.min(plan.budget, (center - content.x) / cos) : plan.budget;
+      if (!readableWithin(label, budget, font)) {
+        omit('unreadable');
+        return;
+      }
+      addText(surface, font, {
+        ...base,
+        left: Math.min(right - 1, center + (plan.angle === 90 ? size * 0.6 : 0)),
+        top,
+        align: 'right',
+        transform: `translateX(-100%) rotate(-${plan.angle}deg)`,
+        transformOrigin: '100% 0%',
+        maxWidth: budget,
       });
       return;
     }
-    const sx = xScale.map(cat.key);
-    if (sx === undefined) return;
-    const maxWidth = Math.max(0, Math.min(xScale.step - tokens.spacing.xs, size.width - 4));
-    if (!readableWithin(cat.label, maxWidth, labelFont)) {
-      surface.labels?.omit({
-        role: 'axis-label',
-        reason: 'unreadable',
-        required: true,
-        example: cat.label,
-        axis: 'x',
-        path: '/encoding/x',
-      });
+    if (!readableWithin(label, plan.budget, font)) {
+      omit('unreadable');
       return;
     }
-    addOverlayText(surface, tokens, {
-      left: sx + xScale.bandwidth / 2,
-      top: xLabelTop,
-      text: cat.label,
-      color: tokens.color.textMuted,
-      size: labelSize,
-      transform: 'translateX(-50%)',
-      maxWidth,
-      role: 'axis-label',
-      axis: 'x',
-      path: '/encoding/x',
-    });
+    const width = Math.min(plan.budget, measureText(label, font).width);
+    const left = clamp(center - width / 2, content.x, right - width);
+    if (left < previousEnd + 6) {
+      omit('collision');
+      return;
+    }
+    previousEnd = left + width;
+    addOverlayText(surface, tokens, { ...base, left: left + width / 2, top, transform: 'translateX(-50%)', maxWidth: plan.budget });
   });
 }
 
-interface HeatmapInteractionArgs {
-  heatmap: HeatmapSpec;
-  tokens: ThemeTokens;
-  grid: Rect;
-  xCats: readonly CategoryValue[];
-  yCats: readonly CategoryValue[];
-  xScale: BandScaleModel;
-  yScale: BandScaleModel;
-  cellValue: ReadonlyMap<string, HeatmapCellValue>;
-  cellRadius: number;
+function drawAxisTitles(surface: Surface, tokens: ThemeTokens, spec: HeatmapSpec, layout: HeatmapLayout): void {
+  const { grid, xTitle, yTitle, rowGutter, columnLabels } = layout;
+  const { size, family, weight } = tokens.font;
+  const font = fontString(size.base, family, weight.medium);
+  const height = titleHeight(tokens);
+  const text = { color: tokens.color.text, size: size.base, weight: weight.medium, role: 'axis-title' } as const;
+  if (xTitle) {
+    addText(surface, font, {
+      ...text, text: xTitle, axis: 'x', left: grid.x + grid.width / 2, top: grid.y + grid.height + (columnLabels?.height ?? 0) + 2,
+      transform: 'translateX(-50%)', maxWidth: grid.width,
+    });
+  }
+  if (yTitle) {
+    addText(surface, font, {
+      ...text, text: yTitle, axis: 'y', left: grid.x - rowGutter - tokens.spacing.xs - height / 2, top: grid.y + grid.height / 2,
+      transform: 'translate(-50%, -50%) rotate(-90deg)', maxWidth: grid.height,
+    });
+  }
+  for (const [axis, drawn] of [['x', xTitle], ['y', yTitle]] as const) {
+    const wanted = axisTitle(spec.encoding[axis], spec.axes?.[axis]);
+    if (wanted && !drawn) surface.labels?.omit({ role: 'axis-title', reason: 'frame', required: true, example: wanted, axis, path: `/axes/${axis}` });
+  }
 }
 
-function buildHeatmapInteraction(args: HeatmapInteractionArgs): InteractionModel {
-  const { heatmap, tokens, grid, xCats, yCats, xScale, yScale, cellValue, cellRadius } = args;
-  const { x, y, color } = heatmap.encoding;
-  const bw = xScale.bandwidth;
-  const bh = yScale.bandwidth;
-  const colorLabel = color.title ?? color.field;
-  const hitCell = (px: number, py: number) => {
-    if (px < grid.x || px > grid.x + grid.width || py < grid.y || py > grid.y + grid.height)
-      return null;
-    const xi = Math.floor((px - grid.x) / xScale.step);
-    const yi = Math.floor((py - grid.y) / yScale.step);
-    const xc = xCats[xi];
-    const yc = yCats[yi];
-    if (!xc || !yc) return null;
-    const sx = xScale.map(xc.key);
-    const sy = yScale.map(yc.key);
-    if (sx === undefined || sy === undefined || px > sx + bw || py > sy + bh) return null;
-    const cell = cellValue.get(`${xc.key}\u0000${yc.key}`);
-    return cell ? { xc, yc, sx, sy, cell } : null;
+function heatmapInteraction(spec: HeatmapSpec, data: HeatmapData, layout: HeatmapLayout, marks: readonly CellMark[], tokens: ThemeTokens): InteractionModel {
+  const { x, y, color } = spec.encoding;
+  const { grid, xScale, yScale } = layout;
+  const columns = data.x.records.length;
+  const at = new Map(data.cells.map((cell, i) => [cell.line * columns + cell.column, i]));
+  const hit = (px: number, py: number): { cell: HeatmapCell; mark: CellMark } | null => {
+    if (px < grid.x || px > grid.x + grid.width || py < grid.y || py > grid.y + grid.height) return null;
+    const column = Math.floor((px - grid.x) / xScale.step);
+    const line = Math.floor((py - grid.y) / yScale.step);
+    const i = column < columns ? at.get(line * columns + column) : undefined;
+    if (i === undefined) return null;
+    const { rect } = marks[i];
+    return px > rect.x + rect.width || py > rect.y + rect.height ? null : { cell: data.cells[i], mark: marks[i] };
   };
 
   return {
     region: grid,
     hitTest: (px, py) => {
-      const hit = hitCell(px, py);
-      if (!hit) return null;
-      const { xc, yc, sx, sy, cell } = hit;
+      const found = hit(px, py);
+      if (!found) return null;
+      const { cell, mark } = found;
       return {
-        key: `${xc.key}\u0000${yc.key}`,
-        anchorX: sx + bw / 2,
-        anchorY: sy + bh / 2,
+        key: mark.key,
+        anchorX: mark.rect.x + mark.rect.width / 2,
+        anchorY: mark.rect.y + mark.rect.height / 2,
         content: {
-          title: `${xc.label} · ${yc.label}`,
-          rows: [
-            {
-              swatch: cell.fill,
-              label: colorLabel,
-              value: formatValue(cell.value, color.format),
-            },
-          ],
+          title: `${data.x.records[cell.column].label} · ${data.y.records[cell.line].label}`,
+          rows: [{ swatch: mark.fill, label: color.title ?? color.field, value: formatMeasure(cell.value, color.format) }],
         },
-        draw: (ictx) => {
-          ictx.save();
-          ictx.beginPath();
-          roundedRect(ictx, sx, sy, bw, bh, cellRadius);
-          ictx.lineWidth = 3;
-          ictx.strokeStyle = tokens.color.background;
-          ictx.stroke();
-          ictx.beginPath();
-          roundedRect(ictx, sx, sy, bw, bh, cellRadius);
-          ictx.lineWidth = 1.5;
-          ictx.strokeStyle = tokens.color.text;
-          ictx.stroke();
-          ictx.restore();
-        },
+        draw: (ctx) => ringCell(ctx, mark.rect, mark.radius, tokens),
       };
     },
     pick: (px, py) => {
-      const hit = hitCell(px, py);
-      if (!hit) return null;
-      return { kind: 'point', fields: [x.field, y.field], tuples: [[hit.cell.xRaw, hit.cell.yRaw]] };
+      const found = hit(px, py);
+      if (!found) return null;
+      const { row } = found.cell;
+      return { kind: 'point', fields: [x.field, y.field], tuples: [[accessor(x.field)(row), accessor(y.field)(row)]] };
     },
   };
 }
@@ -414,111 +482,57 @@ export function drawHeatmap(
   surface.evidence?.begin('rows');
   surface.evidence?.data(0);
   const heatmap = spec as HeatmapSpec;
-  const emphasis = context?.emphasis ?? null;
-  const content = drawTitleBlock(surface, tokens, size, heatmap.title);
-  const rows = heatmap.data ?? [];
-  const { x, y, color } = heatmap.encoding;
-  const xCats = categoryValues(rows, x.field, x.format);
-  const yCats = categoryValues(rows, y.field, y.format);
-  const colorDomain = heatmapColorDomain(rows, color.field);
+  const content = drawTitleBlock(surface, tokens, size, heatmap.title, heatmap.padding);
+  const data = perDraw(context, 'heatmap', () => readHeatmap(heatmap));
+  // No grid to draw: cells on screen fade out, and a later update fades its cells in.
+  const drawLeavingCells = (): void => {
+    const leaving = morphCells(surface, 'heatmap', [], context);
+    if (leaving.length) paintCells(surface, leaving, tokens, null, { x: 0, y: 0, ...size });
+  };
 
-  if (
-    xCats.length === 0 ||
-    yCats.length === 0 ||
-    !colorDomain ||
-    content.width <= 0 ||
-    content.height <= 0
-  ) {
-    drawLeavingCells(surface, tokens, size, context);
+  if (!data.extent || content.width <= 0 || content.height <= 0) {
+    drawLeavingCells();
     drawNoData(surface, tokens, content);
     return;
   }
 
-  const labelSize = tokens.font.size.small;
-  const labelFont = fontString(labelSize, tokens.font.family, tokens.font.weight.normal);
-  const yLabelWidth = measureMax(yCats.map((cat) => cat.label), labelFont);
-  const leftGutter = Math.ceil(
-    clamp(yLabelWidth + tokens.spacing.sm, 28, Math.min(110, content.width * 0.32)),
-  );
-  const xLabelHeight = Math.ceil(labelSize * 1.7);
-  const legendHeight = Math.ceil(labelSize + 24);
-  const gridTop = content.y + Math.min(tokens.spacing.xs, CHROME_PAD.top);
-  const grid: Rect = {
-    x: content.x + leftGutter,
-    y: gridTop,
-    width: Math.max(0, content.width - leftGutter),
-    height: Math.max(
-      0,
-      content.y + content.height - gridTop - xLabelHeight - legendHeight - tokens.spacing.sm,
-    ),
-  };
-
+  const sketch = resolveSketch(spec);
+  const pen = sketch && data.x.records.length * data.y.records.length <= MAX_ROUGH_CELLS ? new RoughPen(surface.marks.ctx, sketch) : null;
+  const layout = layoutHeatmap(heatmap, data, content, tokens, !pen);
+  const { grid } = layout;
   if (grid.width < MIN_GRID_SIZE || grid.height < MIN_GRID_SIZE) {
-    drawLeavingCells(surface, tokens, size, context);
+    drawLeavingCells();
     return;
   }
 
-  const xScale = bandScale({
-    domain: xCats.map((cat) => cat.key),
-    range: [grid.x, grid.x + grid.width],
-    paddingInner: 0.06,
-    paddingOuter: 0.02,
-  });
-  const yScale = bandScale({
-    domain: yCats.map((cat) => cat.key),
-    range: [grid.y, grid.y + grid.height],
-    paddingInner: 0.06,
-    paddingOuter: 0.02,
-  });
-  const interp = sequential(heatmap.scheme ?? 'teal');
-  const cscale = sequentialColorScale({ domain: colorDomain, interpolator: interp });
-  const readX = accessor(x.field);
-  const readY = accessor(y.field);
-  const readColor = accessor(color.field);
-  const ctx = surface.marks.ctx;
-  const cellRadius = Math.min(2, tokens.radius.sm);
-  const sketch = resolveSketch(spec);
-  const pen =
-    sketch && xCats.length * yCats.length <= MAX_ROUGH_CELLS ? new RoughPen(ctx, sketch) : null;
-  const { cells, cellValue } = layoutHeatmapCells({
-    rows, readX, readY, readColor, xScale, yScale, cscale, colorDomain, scheme: heatmap.scheme ?? 'teal', emphasis,
-  });
-  // Update morph: cells recolor (and glide when categories change) from the ones
-  // on screen, new cells fade in, removed ones fade out, and a changed highlight
-  // fades rather than snapping. Axes and the legend are the final frame's.
-  const morph = morphInput<HeatmapMorphCell[]>(context);
-  const moved = morph && morphKeyed(morph.from, cells, morph.t, HEATMAP_MORPH);
-  const frame = moved ? [...moved.exits, ...moved.items] : cells;
-  stashMorphFrame(surface, 'heatmap', frame);
-  paintHeatmapCells(surface, frame, grid, cellRadius, tokens, pen);
-  surface.evidence?.data(cells.length);
+  const { color } = heatmap.encoding;
+  const ramp = colorRamp(themedScheme(heatmap.scheme, tokens), data.extent, color.scale, heatmap.midpoint);
+  const marks = heatmapMarks(data, layout, ramp, tokens, context?.emphasis);
+  const frame = morphCells(surface, 'heatmap', marks, context);
+  paintCells(surface, frame, tokens, pen, grid);
+  surface.evidence?.data(data.cells.length);
 
-  drawHeatmapFrame(surface, tokens, grid, pen, sketch?.roughness ?? null);
-  const labelArgs = { surface, tokens, content, grid, size, xCats, yCats, xScale, yScale, labelSize, labelFont, leftGutter };
-  drawHeatmapYLabels(labelArgs);
-  drawHeatmapXLabels(labelArgs);
-
-  drawColorRampLegend(
-    surface,
-    tokens,
-    {
-      x: grid.x,
-      y: grid.y + grid.height + xLabelHeight + tokens.spacing.xs,
-      width: grid.width,
-      height: legendHeight,
-    },
-    {
-      domain: colorDomain,
-      scheme: heatmap.scheme ?? 'teal',
-      format: heatmap.encoding.color.format,
+  drawHeatmapFrame(surface, tokens, grid, pen, sketch?.roughness ?? null, layout.field);
+  if (heatmap.labels) {
+    drawCellValues(surface, tokens, frame, data, layout, (typeof heatmap.labels === 'object' ? heatmap.labels.format : undefined) ?? color.format);
+  }
+  drawRowLabels(surface, tokens, layout, data.y);
+  drawColumnLabels(surface, tokens, layout, content, data.x);
+  drawAxisTitles(surface, tokens, heatmap, layout);
+  if (layout.legend) {
+    drawColorRampLegend(surface, tokens, layout.legend, {
+      domain: ramp.domain,
+      scheme: ramp.scheme,
+      ramp,
+      title: colorLegendTitle(heatmap, color),
+      format: color.format,
       widthRatio: 0.48,
       minWidth: Math.min(grid.width, 120),
       maxWidth: Math.min(grid.width, 220),
       path: '/encoding/color',
-    },
-  );
-
-  const tt = heatmap.tooltip;
-  if (tt === false || (tt && typeof tt === 'object' && tt.show === false)) return;
-  return buildHeatmapInteraction({ heatmap, tokens, grid, xCats, yCats, xScale, yScale, cellValue, cellRadius });
+    });
+  } else if (rampLegendConfig(heatmap.legend, true)) {
+    surface.labels?.omit({ role: 'legend', reason: 'frame', required: true, count: 1, path: '/legend' });
+  }
+  return heatmapInteraction(heatmap, data, layout, marks, tokens);
 }

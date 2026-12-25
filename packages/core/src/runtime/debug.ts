@@ -8,10 +8,8 @@
  * (`charts → runtime → charts`), the caller injects the `render` function via
  * {@link DebugViewDeps.renderPreview}; nothing here imports the runtime entry.
  *
- * Two surfaces:
- *   - Browser: {@link renderDebugView} builds rich HTML panels in `surface.overlay`.
- *   - Headless (`@graphein/node`): {@link drawDebugCanvas} paints a plain text
- *     fallback (there is no DOM to host the panels).
+ * It builds HTML panels in `surface.overlay`; `debugCanvas.ts` is the plain-text
+ * counterpart for rendering without a DOM.
  */
 
 import type { Surface } from '../render/surface';
@@ -20,8 +18,8 @@ import type { ThemeTokens } from '../theme';
 import type { Datum, Size } from '../types';
 import { createDiv, setStyle } from '../render/dom';
 import { accessor, inferType } from '../util/data';
-import { validateSpec, type ValidationError } from '../spec/validate';
-import { summarize } from '../analyze/summarize';
+import type { ValidationError, ValidationResult } from '../spec/validate';
+import { summarizeRows } from '../analyze/summarize';
 import { fontString } from '../render/text';
 import type { RenderReport } from './report';
 import type { ChartInstance } from './render';
@@ -52,6 +50,15 @@ function resolveConfig(debug: boolean | DebugConfig | undefined): { sections: De
   const sections = cfg.sections && cfg.sections.length ? cfg.sections : DEFAULT_SECTIONS;
   const rowCap = cfg.rows != null && Number.isFinite(cfg.rows) ? Math.max(0, Math.floor(cfg.rows)) : DEFAULT_ROW_CAP;
   return { sections, rowCap };
+}
+
+/**
+ * The chart behind the debug view: debug off (prevents recursion) and animation
+ * off (so it doesn't re-animate on every redraw). Its rows already went through
+ * the transform pipeline, which must not run a second time.
+ */
+function underlyingSpec(spec: ChartSpec): ChartSpec {
+  return { ...spec, transform: undefined, debug: false, animation: false } as ChartSpec;
 }
 
 function specTitle(spec: ChartSpec): string | undefined {
@@ -154,9 +161,7 @@ function buildPreviewPanel(
   let preview: ChartInstance | null = null;
   let report: RenderReport | null = null;
   try {
-    // Render the real chart with debug off (prevents recursion) and animation off
-    // (so it doesn't re-animate on every debug redraw / resize).
-    preview = deps.renderPreview(host, { ...spec, debug: false, animation: false } as ChartSpec);
+    preview = deps.renderPreview(host, underlyingSpec(spec));
     report = preview.report();
   } catch (e) {
     body.replaceChildren();
@@ -185,7 +190,7 @@ function computeUnderlyingReport(
   document.body.appendChild(host);
   let instance: ChartInstance | null = null;
   try {
-    instance = deps.renderPreview(host, { ...spec, debug: false, animation: false } as ChartSpec);
+    instance = deps.renderPreview(host, underlyingSpec(spec));
     return instance.report();
   } catch {
     return null;
@@ -199,7 +204,7 @@ function buildSummaryPanel(spec: ChartSpec, tokens: ThemeTokens): HTMLDivElement
   const { card, body } = makePanel('Summary', tokens);
   let text = '';
   try {
-    text = summarize(spec);
+    text = summarizeRows(spec, spec.data ?? []);
   } catch {
     text = '';
   }
@@ -227,12 +232,22 @@ function diagnosticRow(
 
 function buildValidationPanel(spec: ChartSpec, tokens: ThemeTokens): HTMLDivElement {
   const { card, body } = makePanel('Validation', tokens);
-  const result = validateSpec(spec);
+  body.textContent = 'Checking…';
+  // Loaded on demand: the validator is a tenth of the runtime, and only this panel needs it.
+  import('./validator').then(
+    ({ validateSpec }) => showValidation(body, validateSpec(spec), tokens),
+    (error: unknown) => { body.textContent = `The validator could not be loaded: ${String(error)}`; },
+  );
+  return card;
+}
+
+function showValidation(body: HTMLDivElement, result: ValidationResult, tokens: ThemeTokens): void {
   if (result.valid && result.warnings.length === 0) {
     body.textContent = '✓ Valid — no errors or warnings';
     setStyle(body, { color: tokens.color.positive });
-    return card;
+    return;
   }
+  body.replaceChildren();
   const add = (items: ValidationError[], color: string, prefix: string) => {
     for (const item of items) {
       const tag = item.rule ? `${prefix} ${item.rule}` : prefix;
@@ -241,7 +256,6 @@ function buildValidationPanel(spec: ChartSpec, tokens: ThemeTokens): HTMLDivElem
   };
   add(result.errors, tokens.color.negative, 'error');
   add(result.warnings, tokens.dark ? '#fbbf24' : '#b45309', 'warn');
-  return card;
 }
 
 function buildReportPanel(report: RenderReport | null, tokens: ThemeTokens): HTMLDivElement {
@@ -438,52 +452,4 @@ export function renderDebugView(
     diagnostics: [],
   };
   return { preview, report };
-}
-
-/**
- * Headless fallback: paint a plain-text dump (type, validation summary, and the
- * pretty spec JSON) onto the canvas. There is no DOM to host the rich panels.
- */
-export function drawDebugCanvas(surface: Surface, spec: ChartSpec, tokens: ThemeTokens, size: Size): void {
-  const ctx = surface.marks.ctx;
-  const pad = tokens.spacing.md;
-  const lineH = tokens.font.size.small * 1.5;
-  let y = pad + tokens.font.size.large;
-
-  ctx.save();
-  ctx.textBaseline = 'alphabetic';
-  ctx.fillStyle = tokens.color.text;
-  ctx.font = fontString(tokens.font.size.large, tokens.font.family, tokens.font.weight.bold);
-  ctx.fillText(`DEBUG · ${spec.type}`, pad, y);
-  y += lineH * 1.5;
-
-  const result = validateSpec(spec);
-  const rowCount = Array.isArray(spec.data) ? spec.data.length : 0;
-  const header = [
-    `rows: ${rowCount}`,
-    `errors: ${result.errors.length}`,
-    `warnings: ${result.warnings.length}`,
-  ].join('    ');
-  ctx.fillStyle = result.valid ? tokens.color.textMuted : tokens.color.negative;
-  ctx.font = fontString(tokens.font.size.small, tokens.font.family, tokens.font.weight.normal);
-  ctx.fillText(header, pad, y);
-  y += lineH * 1.5;
-
-  ctx.fillStyle = tokens.color.text;
-  ctx.font = fontString(
-    tokens.font.size.small,
-    'ui-monospace, SFMono-Regular, Menlo, Consolas, monospace',
-    tokens.font.weight.normal,
-  );
-  const json = JSON.stringify(specForDisplay(spec), null, 2);
-  for (const line of json.split('\n')) {
-    if (y > size.height - pad) {
-      ctx.fillStyle = tokens.color.textMuted;
-      ctx.fillText('…', pad, y);
-      break;
-    }
-    ctx.fillText(line, pad, y);
-    y += lineH;
-  }
-  ctx.restore();
 }

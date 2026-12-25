@@ -24,6 +24,16 @@ export function knownBackdrop(surface: Surface, tokens: ThemeTokens): RGBA | nul
   return bg && bg.a >= 1 ? bg : null;
 }
 
+/**
+ * Paint for the ring that separates overlapping marks: the backdrop itself, so
+ * the gap disappears into a `background` override too (the theme's background
+ * when the backdrop is unknown or see-through).
+ */
+export function backdropColor(surface: Surface, tokens: ThemeTokens): string {
+  const backdrop = knownBackdrop(surface, tokens);
+  return backdrop ? rgbaToCss(backdrop) : tokens.color.background;
+}
+
 /** `color` at `alpha` composited over an opaque `backdrop`. */
 export function compositeOver(color: RGBA, alpha: number, backdrop: RGBA): RGBA {
   const a = Math.max(0, Math.min(1, color.a * alpha));

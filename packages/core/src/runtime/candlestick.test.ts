@@ -1,6 +1,6 @@
 // @vitest-environment node
 import { describe, expect, it } from 'vitest';
-import type { CandlestickSpec } from '../spec/types';
+import type { CandlestickSpec, ScaleConfig } from '../spec/types';
 import type { Datum } from '../types';
 import { resolveTheme } from '../theme';
 import { buildCandlestickModel, candleWidths, MAX_BODY_WIDTH, priceTickLabels } from './candlestick';
@@ -151,7 +151,7 @@ describe('buildCandlestickModel — period axis', () => {
     expect(Math.abs((c - b) - (b - a))).toBeLessThanOrEqual(1);
     expect(model.base.xTicks.map((tick) => tick.label)).toEqual(['Jan 4', 'Jan 5', 'Jan 8']);
     expect(Math.abs(model.base.x.pixel('2024-01-05')! - model.candles[1].cx)).toBeLessThanOrEqual(1);
-    expect(model.candles[0].label).toBe('Jan 4');
+    expect(model.labelOf(model.candles[0])).toBe('Jan 4');
   });
 
   it('thins a crowded index axis evenly so its labels never collide', () => {
@@ -169,7 +169,23 @@ describe('buildCandlestickModel — period axis', () => {
     const model = build(spec({ encoding: { ...spec().encoding, x: { field: 'date', type: 'quantitative' } } }, indexed));
     expect(model.axis).toBe('linear');
     expect(model.base.x.continuous!.domain).toEqual([0.5, 4.5]);
-    expect(model.candles[0].label).toBe('1');
+    expect(model.labelOf(model.candles[0])).toBe('1');
+  });
+
+  it('puts time ticks where the spec asks', () => {
+    const at = [2, 5].map((day) => new Date(2024, 0, day).getTime());
+    const model = build(spec({ axes: { x: { tickValues: [at[1], at[0], new Date(2025, 0, 1).getTime()] } } }));
+    expect(model.base.xTicks.map((tick) => [tick.value, tick.label])).toEqual([[at[0], 'Jan 2'], [at[1], 'Jan 5']]);
+  });
+
+  it('runs a reversed axis from right to left, with ticks still in reading order', () => {
+    for (const type of ['temporal', 'ordinal'] as const) {
+      const model = build(spec({ encoding: { ...spec().encoding, x: { field: 'date', type, scale: { reverse: true } } } }));
+      const centers = model.candles.map((candle) => candle.cx);
+      expect(centers).toEqual([...centers].sort((a, b) => b - a));
+      const ticks = model.base.xTicks.map((tick) => tick.pos);
+      expect(ticks).toEqual([...ticks].sort((a, b) => a - b));
+    }
   });
 
   it('honors an explicit temporal domain', () => {
@@ -195,11 +211,31 @@ describe('buildCandlestickModel — price axis', () => {
     expect(ticks.length).toBeGreaterThanOrEqual(2);
   });
 
-  it('formats price ticks with the spec format', () => {
+  const closeScale = (scale: ScaleConfig, data?: Datum[]) =>
+    build(spec({ encoding: { ...spec().encoding, close: { field: 'close', scale } } }, data));
+
+  it('follows encoding.close.scale: a pinned domain is exact and a reversed one is upside down', () => {
+    expect(closeScale({ domain: [90, 120] }).yScale.domain).toEqual([90, 120]);
+    const { candles, yScale } = closeScale({ reverse: true });
+    expect(yScale.map(108)).toBeGreaterThan(yScale.map(95));
+    for (const candle of candles) expect(candle.top).toBeLessThan(candle.bottom);
+  });
+
+  it('gives equal percentage moves equal heights on a log scale, leaving out prices it cannot place', () => {
+    const at = (day: number, price: number) => ({ date: `2024-01-0${day}`, open: price, high: price, low: price, close: price });
+    const model = closeScale({ type: 'log' }, [at(2, 10), at(3, 100), at(4, 1000), at(5, 0)]);
+    const [a, b, c] = model.candles.map((candle) => candle.closeY);
+    expect(Math.abs((a - b) - (b - c))).toBeLessThanOrEqual(1);
+    expect(model.base.yTicks.map((tick) => tick.label)).toEqual(expect.arrayContaining(['10', '100', '1,000']));
+    expect(model.candles).toHaveLength(3);
+    expect(model.unrepresented).toBe(1);
+  });
+
+  it('formats price ticks with the spec format, and leaves out cents that none of them has', () => {
     const labels = build(spec({ format: '$,.2f' })).base.yTicks.map((tick) => tick.label);
-    expect(labels.every((label) => /^\$\d+\.\d\d$/.test(label))).toBe(true);
-    const axisFormat = build(spec({ format: '$,.2f', axes: { y: { format: '$,.0f' } } })).base.yTicks.map((tick) => tick.label);
-    expect(axisFormat.every((label) => /^\$\d+$/.test(label))).toBe(true);
+    expect(labels.every((label) => /^\$\d+$/.test(label))).toBe(true);
+    const axisFormat = build(spec({ format: '$,.0f', axes: { y: { format: '$,.2f' } } })).base.yTicks.map((tick) => tick.label);
+    expect(axisFormat.every((label) => /^\$\d+\.\d\d$/.test(label))).toBe(true);
   });
 
   it('keeps price tick labels distinct at any magnitude', () => {
@@ -224,6 +260,64 @@ describe('buildCandlestickModel — price axis', () => {
     expect(build(spec()).priceFormat).toBe(',.0f');
     expect(build(spec({}, [{ date: '2024-01-02', open: 10.5, high: 11.25, low: 10, close: 11 }])).priceFormat).toBe(',.2f');
     expect(build(spec({ format: '$,.2f' })).priceFormat).toBe('$,.2f');
+  });
+});
+
+describe('buildCandlestickModel — volume', () => {
+  const traded = (volumes: unknown[], over: Partial<CandlestickSpec> = {}) => {
+    const s = spec(over, rows.map((row, i) => ({ ...row, volume: volumes[i] })));
+    return { ...s, encoding: { ...s.encoding, volume: { field: 'volume', ...over.encoding?.volume } } } as CandlestickSpec;
+  };
+
+  it('stands bars in the bottom fifth of the plot, in proportion, under the price pane', () => {
+    const { plot, pricePlot, volume, candles, yScale, base } = build(traded([5e6, 2e7, 1, 1e7]));
+    expect(volume!.plot.y + volume!.plot.height).toBe(plot.y + plot.height);
+    expect(volume!.plot.height / plot.height).toBeCloseTo(0.2, 1);
+    expect(pricePlot.y + pricePlot.height).toBeLessThan(volume!.plot.y);
+    expect(yScale.range[0]).toBe(pricePlot.y + pricePlot.height);
+    expect(candles.map((candle) => candle.volumeHeight)).toEqual([0.25, 1, 0, 0.5].map((share) => Math.max(1, Math.round(share * volume!.plot.height))));
+    expect(volume!.ticks.map((tick) => tick.label)).toEqual(['10M', '20M']);
+    // The period axis stays at the foot of the chart.
+    expect(base.plot).toEqual(plot);
+  });
+
+  it('draws no bar for a missing or negative volume, and no pane without any', () => {
+    const some = build(traded([1000, null, -5, 'n/a']));
+    expect(some.candles.map((candle) => candle.volume)).toEqual([1000, undefined, undefined, undefined]);
+    expect(some.candles.slice(1).every((candle) => candle.volumeHeight === 0)).toBe(true);
+    const none = build(traded([null, null, null, null]));
+    expect(none.volume).toBeUndefined();
+    expect(none.pricePlot).toEqual(none.plot);
+  });
+
+  it('keeps volume labels clear of the price labels above them, however short the chart', () => {
+    for (const height of [120, 160, 220, 400]) {
+      const { volume, base } = build(traded([5e6, 2e7, 1e7, 1e7], { axes: { y: { tickValues: [94, 108] } } }), 380, height);
+      const lowest = Math.max(...base.yTicks.map((tick) => tick.pos));
+      for (const tick of volume!.ticks) expect(tick.pos - lowest).toBeGreaterThanOrEqual(light.font.size.small);
+    }
+  });
+});
+
+describe('buildCandlestickModel — moving averages', () => {
+  it('trails the close over that many periods, in time order', () => {
+    const shuffled = [rows[2], rows[0], rows[3], rows[1]];
+    const model = build(spec({ movingAverages: [2, 3, 2, 9] }, shuffled));
+    expect(model.averages.map((average) => average.label)).toEqual(['MA 2', 'MA 3', 'MA 9']);
+    const byDate = new Map(model.candles.map((candle) => [candle.x, candle.averages]));
+    expect(byDate.get('2024-01-02')).toEqual([NaN, NaN, NaN]);
+    expect(byDate.get('2024-01-03')).toEqual([103, NaN, NaN]);
+    expect(byDate.get('2024-01-05')).toEqual([98, expect.closeTo(298 / 3), NaN]);
+  });
+
+  it('names them in the legend in colors apart from the candles', () => {
+    const model = build(spec({ movingAverages: [2, 3, 4] }));
+    expect(model.frame.legendItems?.map((item) => item.label)).toEqual(['MA 2', 'MA 3', 'MA 4']);
+    const [blue, teal, amber] = light.color.palette;
+    expect(model.averages.map((average) => average.color).slice(0, 2)).toEqual([blue, amber]);
+    expect(build(spec({ movingAverages: [2, 3], palette: [teal, blue] })).averages.map((average) => average.color)).toEqual([teal, blue]);
+    expect(build(spec({ movingAverages: [2], legend: false })).frame.legendItems).toBeUndefined();
+    expect(build(spec({ movingAverages: [2], legend: true })).frame.legendItems?.map((item) => item.label)).toEqual(['Up', 'Down', 'MA 2']);
   });
 });
 

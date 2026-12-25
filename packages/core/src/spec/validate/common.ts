@@ -1,7 +1,8 @@
 import type { ChartType } from '../types';
 import { CHART_TYPES } from '../types';
 import { chartDefinition } from '../chartDefinitions';
-import { closest, suggestions } from '../suggest';
+import { allowedValues } from '../shape';
+import { closestName, suggestions, suggestNames } from '../suggest';
 import { toPointer, type JsonPatchOp } from '../jsonpatch';
 
 export interface ValidationError {
@@ -28,10 +29,16 @@ export interface ValidationError {
    */
   fix?: JsonPatchOp[];
   /**
+   * `data` marks a `fix` that reads intent from the data (such as moving an
+   * ignored `aggregate` into a transform): repairSpec applies it only at level
+   * `data`, never as a safe repair.
+   */
+  fixLevel?: 'data';
+  /**
    * "Did you mean" candidates, nearest first, for an unrecognized value. `kind`
    * names what is being suggested so an agent can react appropriately.
    */
-  suggestion?: { kind: 'chartType' | 'enum' | 'field' | 'channel'; candidates: string[] };
+  suggestion?: { kind: 'chartType' | 'enum' | 'field' | 'channel' | 'property'; candidates: string[] };
   /** A data/meaning choice, rather than a safe automatic correction. */
   requiresDecision?: boolean;
   /** Exact, inspected field counts for data-quality findings. */
@@ -53,10 +60,24 @@ export const REQUIRED_CHANNELS = Object.freeze(Object.fromEntries(
   CHART_TYPES.map((chartType) => [chartType, chartDefinition(chartType).encodingChannels]),
 ) as { readonly [K in ChartType]: readonly string[] });
 
-export const AGG_OPS = ['sum', 'mean', 'avg', 'min', 'max', 'count', 'countDistinct', 'median', 'first', 'last'];
-export const DENSITIES = ['comfortable', 'standard', 'compact'];
-export const NEGATIVE_STYLES = ['sign', 'parens', 'red', 'parens-red'];
-export const SHOW_AS = ['value', 'percentOfRow', 'percentOfColumn', 'percentOfTotal'];
+export const AGG_OPS: readonly string[] = /* @__PURE__ */ allowedValues('AggregateOp', 'op');
+/** What a number has to be, beyond a number. */
+export interface Limits {
+  min?: number;
+  max?: number;
+  /** Greater than this, unlike `min`. */
+  above?: number;
+  whole?: boolean;
+}
+
+/** Report a number outside its limits. A value of another type is `validateShape`'s to report. */
+export function checkNumber(path: string, value: unknown, { min = -Infinity, max = Infinity, above = -Infinity, whole = false }: Limits, err: Reporter): void {
+  if (typeof value !== 'number' || !Number.isFinite(value)) return;
+  if (value >= min && value <= max && value > above && (!whole || Number.isInteger(value))) return;
+  const kind = whole ? 'a whole number' : 'a number';
+  const range = above > -Infinity ? `greater than ${above}` : max < Infinity ? `from ${min} to ${max}` : `of at least ${min}`;
+  err(path, `"${path.split('.').pop()}" must be ${kind} ${range}.`);
+}
 
 /** True for plain records that can safely be inspected as spec fragments. */
 export function isObject(v: unknown): v is Record<string, unknown> {
@@ -71,28 +92,16 @@ export function isObject(v: unknown): v is Record<string, unknown> {
 export function enumRepair(path: string, value: unknown, candidates: readonly string[]): Partial<ValidationError> {
   if (typeof value !== 'string' || value === '') return {};
   const out: Partial<ValidationError> = {};
-  const cands = suggestions(value, candidates);
+  const cands = suggestNames(value, candidates);
   if (cands.length) out.suggestion = { kind: 'enum', candidates: cands };
-  const best = closest(value, candidates);
+  const best = closestName(value, candidates);
   if (best) out.fix = [{ op: 'replace', path: toPointer(path), value: best }];
   return out;
 }
 
 /** Build a field "did you mean" (suggestion only — never auto-fixed). */
-export function fieldRepair(value: unknown, fields: Set<string> | null): Partial<ValidationError> {
+export function fieldRepair(value: unknown, fields: ReadonlySet<string> | null): Partial<ValidationError> {
   if (typeof value !== 'string' || value === '' || !fields || fields.size === 0) return {};
   const cands = suggestions(value, [...fields]);
   return cands.length ? { suggestion: { kind: 'field', candidates: cands } } : {};
-}
-
-/**
- * Unknown nested option names mirror top-level behavior: warn (not error) and
- * offer did-you-mean candidates, because a renderer can ignore extra JSON keys.
- */
-export function warnUnknownKeys(path: string, obj: Record<string, unknown>, allowed: readonly string[], warn: Reporter): void {
-  for (const key of Object.keys(obj)) {
-    if (allowed.includes(key)) continue;
-    const cands = suggestions(key, allowed);
-    warn(`${path}.${key}`, `Unknown property "${key}" on "${path}".`, cands.length ? { suggestion: { kind: 'enum', candidates: cands } } : undefined);
-  }
 }

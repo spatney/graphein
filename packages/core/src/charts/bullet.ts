@@ -1,5 +1,5 @@
 import { parseColor, rgbaToCss, readableTextColor } from '../color';
-import { formatValue } from '../format';
+import { formatFigure, formatMeasure, word } from '../format';
 import { aggregateValues } from '../pivot';
 import type { Surface } from '../render/surface';
 import { fontString, measureText } from '../render/text';
@@ -9,6 +9,7 @@ import type { BulletSpec, ChartSpec, ValueRef } from '../spec/types';
 import type { ThemeTokens } from '../theme';
 import type { Datum, Rect, Size } from '../types';
 import { accessor } from '../util/data';
+import { resolvePalette } from '../runtime/categories';
 import type { InteractionModel, TooltipRow } from '../interaction/types';
 import type { RenderContext } from './index';
 import { addOverlayText, drawTitleBlock } from './chrome';
@@ -64,9 +65,9 @@ function drawLine(
   ctx.stroke();
 }
 
-function niceTicks(min: number, max: number): number[] {
-  const mid = min + (max - min) / 2;
-  return [min, mid, max];
+/** Both ends, and zero (or else the middle) between them. */
+function axisTicks(min: number, max: number): [number, number, number] {
+  return [min, min < 0 && max > 0 ? 0 : min + (max - min) / 2, max];
 }
 
 interface BulletLayout {
@@ -121,10 +122,11 @@ function bulletMarks(layout: BulletLayout): BulletMark[] {
     }
   }
 
-  const barX = Math.min(xOf(min), xOf(value));
-  const barW = Math.max(0, Math.abs(xOf(value) - xOf(min)));
-  const bar = { x: barX, y: barY, width: barW, height: barH };
-  marks.push({ key: 'value', rect: bar, color: accentCss, anchor: xOf(min), value, alpha: 1 });
+  // The bar measures from zero, leftward for a negative value; a scale without
+  // zero measures from its nearest end.
+  const origin = xOf(clamp(0, min, max));
+  const bar = { x: Math.min(origin, xOf(value)), y: barY, width: Math.abs(xOf(value) - origin), height: barH };
+  marks.push({ key: 'value', rect: bar, color: accentCss, anchor: origin, value, alpha: 1 });
 
   if (target != null && Number.isFinite(target)) {
     const tx = xOf(target);
@@ -214,7 +216,7 @@ function addBulletValueAndTicks(
   xOf: (v: number) => number,
 ): void {
   const valueFont = fontString(tokens.font.size.small, tokens.font.family, tokens.font.weight.normal);
-  const valueText = formatValue(label.value, fmt);
+  const valueText = formatFigure(label.value, fmt);
   const valueLabelW = measureText(valueText, valueFont).width + 14;
   const valueLeft = clamp(label.x - valueLabelW / 2, content.x, content.x + content.width - valueLabelW);
   surface.evidence?.mark('value', valueLeft, Math.max(content.y, label.barY - tokens.font.size.small - 6),
@@ -230,17 +232,24 @@ function addBulletValueAndTicks(
     opacity: label.opacity,
   });
 
-  for (const tick of niceTicks(min, max)) {
-    const tickText = formatValue(tick, fmt);
-    const tickW = measureText(tickText, fontString(tokens.font.size.tiny, tokens.font.family)).width;
-    const tx = xOf(tick);
-    drawLine(surface.marks.ctx, tx, track.y + track.height, tx, track.y + track.height + 4, tokens.color.textMuted, 1);
+  const ticks = axisTicks(min, max).map((tick) => {
+    const text = formatMeasure(tick, fmt);
+    const width = measureText(text, fontString(tokens.font.size.tiny, tokens.font.family)).width;
+    const x = xOf(tick);
+    return { x, text, width, left: clamp(x - width / 2, track.x, track.x + track.width - width) };
+  });
+  const [low, middle, high] = ticks;
+  const crowded = middle.left < low.left + low.width + 6 || middle.left + middle.width > high.left - 6;
+  if (crowded) surface.labels?.omit({ role: 'axis-label', reason: 'collision', required: false, count: 1, example: middle.text });
+  for (const tick of crowded ? [low, high] : ticks) {
+    drawLine(surface.marks.ctx, tick.x, track.y + track.height, tick.x, track.y + track.height + 4, tokens.color.textMuted, 1);
     addOverlayText(surface, tokens, {
-      left: clamp(tx - tickW / 2, track.x, track.x + track.width - tickW),
+      left: tick.left,
       top: track.y + track.height + 6,
-      text: tickText,
+      text: tick.text,
       color: tokens.color.textMuted,
       size: tokens.font.size.tiny,
+      role: 'axis-label',
     });
   }
 }
@@ -261,7 +270,7 @@ function buildBulletInteraction(
   const tooltipRows = (): TooltipRow[] => {
     const rows: TooltipRow[] = [{ swatch: accentCss, label: measureLabel, value: valueText }];
     if (target != null && Number.isFinite(target)) {
-      rows.push({ label: 'target', value: formatValue(target, fmt), muted: true });
+      rows.push({ label: word('Target'), value: formatMeasure(target, fmt), muted: true });
     }
     return rows;
   };
@@ -295,16 +304,16 @@ export function drawBullet(
   surface.evidence?.begin(typeof bullet.value === 'number' ? 'literal' : 'aggregate');
   if (typeof bullet.value === 'number') surface.evidence?.data(0, 'literal');
   const ctx = surface.marks.ctx;
-  const content = drawTitleBlock(surface, tokens, size, bullet.title);
+  const content = drawTitleBlock(surface, tokens, size, bullet.title, bullet.padding);
   const data = bullet.data ?? [];
   const value = resolveValue(bullet.value, data);
   const target = resolveValue(bullet.target, data);
-  const caption = bullet.label ?? titleText(bullet.title) ?? valueField(bullet.value) ?? 'Value';
+  const caption = bullet.label ?? titleText(bullet.title) ?? valueField(bullet.value) ?? word('Value');
   const fmt = bullet.format;
   const finiteRanges = (bullet.ranges ?? []).filter((r) => Number.isFinite(r)).sort((a, b) => a - b);
-  const min = bullet.min ?? 0;
-  const derivedMax = Math.max(value ?? Number.NEGATIVE_INFINITY, target ?? Number.NEGATIVE_INFINITY, ...finiteRanges);
-  let max = bullet.max ?? derivedMax;
+  const marked = [value, target, ...finiteRanges].filter((v): v is number => v !== null);
+  const min = bullet.min ?? Math.min(0, ...marked);
+  let max = bullet.max ?? Math.max(min < 0 ? 0 : -Infinity, ...marked);
   if (value != null && Number.isFinite(min) && Number.isFinite(max) && max <= min) {
     const span = Math.max(1, Math.abs(value - min));
     max = min + span;
@@ -317,7 +326,7 @@ export function drawBullet(
     const leaving = morph ? layered(morphKeyed(morph.from, [], morph.t, BULLET_MORPH).exits) : [];
     if (leaving.length) paintBulletMarks(ctx, null, tokens, null, leaving, false);
     stashMorphFrame(surface, 'bullet', leaving);
-    drawNoData(surface, tokens, content, 'No value', typeof bullet.value === 'number' ? 'literal' : 'aggregate');
+    drawNoData(surface, tokens, content, 'No values', typeof bullet.value === 'number' ? 'literal' : 'aggregate');
     return;
   }
   const labelFont = fontString(tokens.font.size.small, tokens.font.family, tokens.font.weight.bold);
@@ -333,7 +342,7 @@ export function drawBullet(
   const track: Rect = { x: trackX, y: trackY, width: trackW, height: trackH };
   const barH = Math.max(6, trackH / 3);
   const barY = track.y + (track.height - barH) / 2;
-  const accent = tokens.color.palette[0] ?? tokens.color.text;
+  const accent = resolvePalette(bullet.palette, tokens)[0] ?? tokens.color.text;
   const accentRgba = parseColor(accent) ?? parseColor(tokens.color.text);
   const accentCss = accentRgba ? rgbaToCss(accentRgba) : accent;
   const valueTextColor = accentRgba ? rgbaToCss(readableTextColor(accentRgba)) : tokens.color.surface;
@@ -368,10 +377,15 @@ export function drawBullet(
 
   const shown = moved?.items.find((mark) => mark.key === 'value');
   const label: BulletValueLabel = shown
-    ? { value: shown.value, x: shown.rect.x + shown.rect.width, barY: shown.rect.y, opacity: shown.alpha }
+    ? {
+        value: shown.value,
+        x: shown.rect.x < shown.anchor - 0.5 ? shown.rect.x : shown.rect.x + shown.rect.width,
+        barY: shown.rect.y,
+        opacity: shown.alpha,
+      }
     : { value, x: xOf(value), barY };
   addBulletValueAndTicks(surface, tokens, content, track, label, min, max, fmt, valueTextColor, accentCss, xOf);
 
   const measureLabel = valueField(bullet.value) ?? caption;
-  return buildBulletInteraction(content, track, caption, measureLabel, accentCss, formatValue(value, fmt), target, fmt);
+  return buildBulletInteraction(content, track, caption, measureLabel, accentCss, formatMeasure(value, fmt), target, fmt);
 }

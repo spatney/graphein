@@ -269,7 +269,8 @@ function sanitizeToken(
     return baseValue;
   }
   if (typeof baseValue === 'number') {
-    if (typeof value === 'number' && Number.isFinite(value)) return value;
+    // Sizes, weights and gaps: text also needs to be larger than nothing.
+    if (typeof value === 'number' && Number.isFinite(value) && (value > 0 || (value === 0 && !path.startsWith('font.')))) return value;
     addInvalidTokenWarning(warnings, path);
     return baseValue;
   }

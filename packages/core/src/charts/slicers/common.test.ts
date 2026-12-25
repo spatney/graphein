@@ -2,23 +2,12 @@ import { describe, it, expect } from 'vitest';
 import { createSelectionStore } from '../../interaction/store';
 import type { RenderContext } from '../index';
 import type { BaseSlicerSpec } from '../../spec/types';
-import {
-  slicerParam,
-  slicerLabel,
-  slicerSource,
-  slicerOptions,
-  currentValue,
-  publish,
-} from './common';
+import { slicerLabel, slicerSource, slicerChoices, currentValue, publish } from './common';
 
 const base = (over: Partial<BaseSlicerSpec> = {}): BaseSlicerSpec =>
   ({ type: 'dropdown', field: 'region', ...over } as BaseSlicerSpec);
 
 describe('slicer common helpers', () => {
-  it('slicerParam defaults to field, prefers explicit param', () => {
-    expect(slicerParam(base())).toBe('region');
-    expect(slicerParam(base({ param: 'r' }))).toBe('r');
-  });
 
   it('slicerLabel resolves label > title > field', () => {
     expect(slicerLabel(base())).toBe('region');
@@ -35,12 +24,27 @@ describe('slicer common helpers', () => {
     expect(slicerSource(base())).toEqual([]);
   });
 
-  it('slicerOptions returns distinct field values from the source', () => {
-    const spec = base();
-    const ctx = {
-      sourceData: [{ region: 'West' }, { region: 'East' }, { region: 'West' }],
-    } as RenderContext;
-    expect(slicerOptions(spec, ctx)).toEqual(['West', 'East']);
+  const choices = (spec: BaseSlicerSpec, sourceData: Record<string, unknown>[], values: unknown[]) => {
+    const store = createSelectionStore({ region: { kind: 'set', field: 'region', values } });
+    const { options, selected } = slicerChoices(spec, { store, sourceData });
+    return { values: options.map((option) => option.value), selected: options.filter((option) => selected.has(option.key)).map((option) => option.value) };
+  };
+
+  it('slicerChoices offers distinct values, and keeps a pick the rows no longer have', () => {
+    const rows = [{ region: 'West' }, { region: 'East' }, { region: 'West' }];
+    expect(choices(base(), rows, ['East'])).toEqual({ values: ['West', 'East'], selected: ['East'] });
+    expect(choices(base(), rows, ['Gone'])).toEqual({ values: ['West', 'East', 'Gone'], selected: ['Gone'] });
+  });
+
+  it('slicerChoices recognizes a Date option picked as an ISO string', () => {
+    const day = new Date(2024, 0, 15);
+    expect(choices(base(), [{ region: new Date(2024, 0, 1) }, { region: day }], ['2024-01-15']).selected).toEqual([day]);
+  });
+
+  it('slicerChoices narrows a cascading slicer to the rows left, plus its own pick', () => {
+    const rows = ['West', 'East', 'North', 'South'].map((region) => ({ region }));
+    const spec = base({ cascade: true, data: [rows[1], rows[3]] });
+    expect(choices(spec, rows, ['North'])).toEqual({ values: ['East', 'North', 'South'], selected: ['North'] });
   });
 
   it('currentValue / publish round-trip through the store', () => {

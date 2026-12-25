@@ -116,6 +116,17 @@ export function layoutColumns(
   return { widths: roundWidths(widths), valueWidths: needs.map((n) => n.valueWidth), visibleCount };
 }
 
+/** The width at which column `col` shows its whole header and sampled content, whatever width it has now. */
+export function autoFitWidth(
+  input: TableViewInput,
+  style: TableStyle,
+  formatters: ReadonlyArray<ColumnFormatter | null>,
+  col: number,
+): number {
+  const columns = input.columns.map((column, i) => (i === col ? { ...column, width: undefined } : column));
+  return Math.ceil(measureColumns({ ...input, columns }, style, formatters, 'scroll')[col].natural);
+}
+
 function measureColumns(
   input: TableViewInput,
   style: TableStyle,

@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import type { DashboardSpec } from '../spec/dashboard';
@@ -196,6 +196,100 @@ describe('renderDashboard', () => {
     d.destroy();
   });
 
+  it('shows an outside change, and its clearing, in the slicer that owns the param', () => {
+    const c = mount();
+    const d = renderDashboard(c, dashboard());
+    const shown = () => c.querySelector('[role="combobox"]')!.textContent;
+    d.setSelection('region', { kind: 'set', field: 'region', values: ['West'] });
+    d.report();
+    expect(shown()).toBe('West▾');
+    d.clearSelection();
+    d.report();
+    expect(shown()).toBe('Any▾');
+    // The next pick starts from what is shown, not from the cleared value.
+    c.querySelector<HTMLElement>('[role="combobox"]')!.click();
+    const [, east] = document.querySelectorAll<HTMLInputElement>('[role="listbox"] input');
+    east.click();
+    expect(d.getSelection('region')).toEqual({ kind: 'set', field: 'region', values: ['East'] });
+    d.destroy();
+    expect(document.querySelector('[role="listbox"]')).toBeNull();
+  });
+
+  it('cross-filters from a clicked table row, which stays marked', () => {
+    const c = mount();
+    const d = renderDashboard(c, dashboard({
+      layout: undefined,
+      views: [
+        { id: 'total', spec: { type: 'kpi', value: { field: 'sales', aggregate: 'sum' } } },
+        { id: 'rows', spec: { type: 'table', columns: [{ field: 'sales' }, { field: 'region' }] } },
+      ],
+    }));
+    const total = () => { d.report(); return c.querySelector('[data-view-id="total"]')!.textContent; };
+    const click = () => c.querySelectorAll('tbody td')[1].dispatchEvent(new MouseEvent('click', { bubbles: true }));
+    expect(total()).toContain('38');
+    click();
+    d.report();
+    expect(total()).toContain('24');
+    expect([...c.querySelectorAll('tbody tr')].map((row) => row.classList.contains('sel'))).toEqual([true, false, true, false]);
+    click();
+    d.report();
+    expect(total()).toContain('38');
+    d.destroy();
+  });
+
+  it('lists active selections as chips that remove them', () => {
+    const c = mount();
+    const d = renderDashboard(c, dashboard({
+      filterBar: true,
+      views: [
+        { id: 'region', spec: { type: 'dropdown', field: 'region', multiple: true } },
+        { id: 'sales', spec: { type: 'range', field: 'sales', label: 'Order value', format: '$,.0f' } },
+        { id: 'trend', spec: { type: 'bar', encoding: { x: { field: 'month' }, y: { field: 'sales' }, series: { field: 'region' } } } },
+      ],
+      layout: undefined,
+    }));
+    const bar = c.querySelector<HTMLElement>('[role="group"][aria-label="Active filters"]')!;
+    const chips = () => [...bar.querySelectorAll('button')].map((chip) => chip.textContent);
+    expect(bar.style.display).toBe('none');
+    d.setSelection({ region: ['West', 'East', 'North', 'South', 'Mid'], sales: [10, 50], __sel__trend: { kind: 'point', fields: ['month', 'region'], tuples: [['Jan', 'West']] } });
+    expect(bar.style.display).toBe('flex');
+    expect(chips()).toEqual(['Region: West, East, North, +2 more×', 'Order value: $10 – $50×', 'Month: Jan · Region: West×', 'Clear all']);
+    expect(bar.querySelector('button')!.getAttribute('aria-label')).toBe('Remove filter Region: West, East, North, South, Mid');
+
+    bar.querySelectorAll('button')[1].focus();
+    bar.querySelectorAll('button')[1].click();
+    expect(chips()).toEqual(['Region: West, East, North, +2 more×', 'Month: Jan · Region: West×', 'Clear all']);
+    expect(document.activeElement).toBe(bar.querySelectorAll('button')[1]);
+    bar.querySelectorAll('button')[2].click();
+    expect(Object.values(d.getSelection()!)).toEqual([null, null, null]);
+    expect(bar.style.display).toBe('none');
+    d.destroy();
+  });
+
+  it('scrolls inside a fixed height, and paints cards and charts alike', () => {
+    const c = mount();
+    const d = renderDashboard(c, dashboard({
+      layout: undefined,
+      views: [
+        { id: 'navy', title: 'Navy', background: '#172554', spec: { type: 'kpi', value: 1 } },
+        { id: 'own', title: 'Own theme', spec: { type: 'kpi', value: 1, theme: 'dark' } },
+        { id: 'tint', background: 'rgba(0, 128, 128, 0.1)', spec: { type: 'kpi', value: 1 } },
+        { id: 'gradient', background: 'linear-gradient(red, blue)', spec: { type: 'kpi', value: 1 } },
+      ],
+    }));
+    const root = c.querySelector<HTMLElement>('.graphein-dashboard')!;
+    expect([root.style.height, root.style.overflow]).toEqual(['520px', 'auto']);
+    const card = (id: string) => c.querySelector<HTMLElement>(`[data-view-id="${id}"]`)!;
+    const chart = (i: number) => d.views[i].surface.root.style.background;
+    expect(chart(0)).toBe(card('navy').style.background);
+    // The light theme's dark text would vanish on navy.
+    expect(d.views[0].spec.theme).toMatchObject({ base: 'dark' });
+    expect(chart(1)).toBe(card('own').style.background);
+    expect(chart(2)).toBe('rgb(230, 242, 242)');
+    expect(chart(3)).toBe('transparent');
+    d.destroy();
+  });
+
   it('toggles the source affordance for the active publishing view', () => {
     const c = mount();
     const d = renderDashboard(
@@ -307,9 +401,68 @@ describe('renderDashboard', () => {
     );
     expect(d.views.map((v) => v.report().type)).toEqual(['dropdown']);
     const button = c.querySelector('.graphein-dashboard-section > button')!;
+    expect(button.getAttribute('aria-expanded')).toBe('false');
     button.dispatchEvent(new MouseEvent('click', { bubbles: true }));
+    expect(button.getAttribute('aria-expanded')).toBe('true');
+    expect(document.getElementById(button.getAttribute('aria-controls')!)?.contains(c.querySelector('[data-view-id="trend"]'))).toBe(true);
     expect(d.views.map((v) => v.report().type)).toEqual(['dropdown', 'bar']);
     d.destroy();
+  });
+
+  it('leaves collapsed views alone, then catches them up with a single draw', () => {
+    const c = mount();
+    const d = renderDashboard(c, dashboard({
+      layout: { sections: [{ title: 'Detail', views: ['trend'] }, { title: 'Late', views: ['total'], collapsed: true }] },
+      views: [
+        { id: 'total', spec: { type: 'kpi', value: { field: 'sales', aggregate: 'sum' } } },
+        { id: 'trend', spec: { type: 'bar', encoding: { x: { field: 'month' }, y: { field: 'sales' } } } },
+        { id: 'region', spec: { type: 'dropdown', field: 'region' } },
+      ],
+    }));
+    const [detail, late] = c.querySelectorAll<HTMLElement>('.graphein-dashboard-section > button');
+    const trend = d.views[0];
+    const draws = vi.spyOn(trend.surface, 'clear');
+    detail.click();
+    d.setSelection('region', { kind: 'set', field: 'region', values: ['West'] });
+    d.report();
+    expect(draws).not.toHaveBeenCalled();
+    detail.click();
+    expect(draws).toHaveBeenCalledTimes(1);
+    expect(trend.report().markCount).toBe(2);
+    // Opening another section doesn't redraw this one, and `views` stays in view order.
+    late.click();
+    expect(draws).toHaveBeenCalledTimes(1);
+    expect(d.views.map((view) => view.spec.type)).toEqual(['kpi', 'bar', 'dropdown']);
+    d.destroy();
+  });
+
+  it('does not take the empty size of a collapsed section for a resize', () => {
+    const resized: Array<() => void> = [];
+    vi.stubGlobal('ResizeObserver', class {
+      constructor(callback: (entries: unknown[]) => void) { resized.push(() => callback([])); }
+      observe() {}
+      disconnect() {}
+    });
+    const width = vi.spyOn(Element.prototype, 'clientWidth', 'get')
+      .mockImplementation(function (this: Element) { return this.closest('[style*="display: none"]') ? 0 : 700; });
+    try {
+      const c = mount();
+      const d = renderDashboard(c, dashboard({ layout: { sections: [{ title: 'Detail', views: ['trend'] }] } }));
+      const trend = d.views.find((view) => view.spec.type === 'bar')!;
+      const { size } = trend.report();
+      const draws = vi.spyOn(trend.surface, 'clear');
+      const toggle = c.querySelector<HTMLElement>('.graphein-dashboard-section > button')!;
+      for (let i = 0; i < 2; i++) {
+        toggle.click();
+        for (const deliver of resized) deliver();
+      }
+      expect(trend.report().size).toEqual(size);
+      expect(draws).not.toHaveBeenCalled();
+      d.destroy();
+    } finally {
+      width.mockRestore();
+      vi.unstubAllGlobals();
+    }
   });
 
   it('applies shared resolved placement at full and responsive widths', () => {
@@ -381,6 +534,64 @@ describe('dashboard updates', () => {
       expect(d.views.map((view) => view.surface.root)).toEqual(roots);
       expect(d.views[1].spec.data?.map((row) => row.sales)).toEqual([4, 5, 6]);
       expect(c.querySelectorAll('.graphein-root')).toHaveLength(2);
+    } finally {
+      d.destroy();
+      c.remove();
+    }
+  });
+
+  it('computes shared columns once for the page, and again when its data or steps change', () => {
+    const c = mount();
+    const priced = (prices: string[], calculate = 'price * 2'): DashboardSpec => ({
+      ...page([]), data: prices.map((price, i) => ({ region: `R${i}`, price })),
+      transform: [{ parse: { price: 'number' } }, { calculate, as: 'sales' }],
+    });
+    const spec = priced(['$1,000', '$20']);
+    expect(validateSpec(spec)).toMatchObject({ valid: true, warnings: [] });
+    const d = renderDashboard(c, spec);
+    const sales = () => d.views.map((view) => view.spec.data?.map((row) => row.sales));
+    try {
+      const [total] = d.views;
+      expect(sales()).toEqual([[2000, 40], [2000, 40]]);
+      // One table for every view, so a click in one filters the other.
+      expect(d.views[1].spec.data).toBe(total.spec.data);
+      d.setSelection('__sel__bars', { kind: 'set', field: 'region', values: ['R1'] });
+      expect(total.report().evidence?.data.inputRows).toBe(1);
+      d.clearSelection();
+      d.update(priced(['$5'], 'price * 3'));
+      expect(sales()).toEqual([[15], [15]]);
+      expect(d.views[0]).toBe(total);
+      expect(d.spec.transform).toHaveLength(2);
+    } finally {
+      d.destroy();
+      c.remove();
+    }
+  });
+
+  it('rewords titles in place, and does not bring back a cleared initial selection', () => {
+    const c = mount();
+    const worded = (word: string, extraView = false): DashboardSpec => {
+      const spec = page([1, 2, 3], extraView);
+      return {
+        ...spec, title: `${word} page`, subtitle: `${word} sub`, params: [{ name: 'region', select: { type: 'point' }, value: { kind: 'set', field: 'region', values: ['West'] } }],
+        layout: { sections: [{ title: `${word} section`, views: ['bars'] }] },
+        views: [{ ...spec.views[0], title: `${word} total`, spec: { ...spec.views[0].spec, filter: [{ param: 'region' }] } }, ...spec.views.slice(1)],
+      };
+    };
+    const d = renderDashboard(c, worded('Old'));
+    try {
+      const before = [...d.views];
+      expect(c.querySelector('[data-view-id="total"]')!.textContent).toContain('1');
+      d.clearSelection('region');
+      d.update(worded('New'));
+      expect(d.views).toEqual(before);
+      for (const text of ['New page', 'New sub', 'New section', 'New total']) expect(c.textContent).toContain(text);
+      expect(c.textContent).not.toContain('Old');
+      expect(d.getSelection('region')).toBeNull();
+      // Not even when the page has to be rebuilt.
+      d.update(worded('New', true));
+      expect(d.views[0]).not.toBe(before[0]);
+      expect(d.getSelection('region')).toBeNull();
     } finally {
       d.destroy();
       c.remove();

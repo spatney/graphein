@@ -76,17 +76,25 @@ Steps run top‑to‑bottom; each step has exactly one operator key:
 
 | Need | Step |
 | --- | --- |
-| One row per bar/point (sum, mean, count…) | `{ "aggregate": [{ "op": "sum", "field": "x", "as": "x" }], "groupby": ["cat"] }` |
+| One mark per group (sum, mean, count…) | No step needed: `y: { "field": "sales", "aggregate": "sum" }` |
+| One row per group, to sort, rank or calculate with | `{ "aggregate": [{ "op": "sum", "field": "x", "as": "x" }], "groupby": ["cat"] }` |
 | Keep a subset of rows | `{ "filter": { "field": "year", "gte": 2020 } }` (compose with `and`/`or`/`not`) |
 | Group a timestamp by period | `{ "timeUnit": "month", "field": "ts", "as": "month" }` |
 | Bucket a number (distribution) | `{ "bin": "price", "as": ["lo", "hi"], "maxbins": 20 }` |
 | Wide → long (so `series` can split it) | `{ "fold": ["West", "East"], "as": ["region", "amount"] }` |
 | Derive a column (ratio, label, bucket) | `{ "calculate": "round(revenue / users, 2)", "as": "arpu" }` |
+| Numbers or dates written as text (`"$1,200"`, `"12%"`, `"31/01/2024"`) | `{ "parse": { "price": "number", "day": "dayFirst" } }`, as the first step |
 
-Rules of thumb: **pre‑aggregate with a `transform` so there's exactly one row per
-mark** (cartesian charts plot rows as‑is); reach for `fold` instead of pre‑pivoting;
-filter in the spec so the same raw `data` can feed several views. Full field‑by‑field
+Rules of thumb: **never plot several rows on one spot** (put an `aggregate` on the measure,
+or split them with `series`); reach for `fold` instead of pre‑pivoting;
+filter in the spec so the same raw `data` can feed several views. A dashboard takes a
+`transform` of its own for columns that several views share. Full field‑by‑field
 reference: [spec-reference → Transforms](./spec-reference.md#transforms).
+
+You rarely have to write a `parse` step yourself: when a column that should hold numbers or
+dates holds readable text, or Unix seconds, `validateSpec` warns with a `fix`, and
+`repairSpec(spec, { level: 'data' })` or `draft(spec, { repairLevel: 'data' })` applies it
+together with a format that keeps the `$` or `%`.
 
 ### Current semantics agents should rely on
 
@@ -115,15 +123,19 @@ reference: [spec-reference → Transforms](./spec-reference.md#transforms).
 | Goal | Use | Key channels |
 | --- | --- | --- |
 | Trend over time | `line` (`area` to emphasize volume) | `x` temporal, `y`, optional `series` |
-| Part‑to‑whole over time | `area` + `stack: true` | `x`, `y`, `series` |
-| Compare categories | `bar` | `x` category, `y`, optional `series` |
-| Composition of a total | `bar` + `stack`, or `pie`/donut | bar: `series`; pie: `theta`, `color` |
+| Part‑to‑whole over time | `area` + `stack: true` (`'normalize'` for shares of 100%) | `x`, `y`, `series` |
+| Compare categories | `bar` (+ `sort: 'descending'` to rank them) | `x` category, `y`, optional `series` |
+| Composition of a total | `bar` + `stack` (`'normalize'` for shares of 100%), or `pie`/donut | bar: `series`; pie: `theta`, `color` |
+| Ranges (low to high, start to end) | `bar` or `area` | `x`, `y`, `y2` |
+| Values with uncertainty | `line`, `bar`, `scatter` | `x`, `y`, `yMin`, `yMax` |
 | Correlation / distribution | `scatter` (+ `size` for a 3rd dim) | `x`, `y`, optional `size`, `series` |
 | Distribution of one measure | `histogram` (auto-bins) | `x` quantitative (+ `bin`, `density?`) |
 | Two measures / different units | `combo` (bar + line, dual-axis) | shared `x`; `layers[]` each with `mark` + `y` (+ `axis:'right'`) |
 | Density across two categories | `heatmap` | `x`, `y`, `color` |
 | Distribution / spread by group | `box` | `x` category, `y` observations, optional `series` |
+| Shape of a distribution by group | `violin` | `x` category, `y` raw observations (20+ per group), optional `series` |
 | Flow between nodes / stages | `sankey` | `source`, `target`, `value` |
+| Connections, cycles included | `network` | `source`, `target` (+ `value?`, `group?`) |
 | Conversion through stages | `funnel` | `stage`, `value` |
 | Values across a geography | `choropleth` | `geo`, `key`, `color` |
 | Hierarchical part‑to‑whole | `treemap` | `category`, `value` (+ `group?`, `color?`) |
@@ -136,7 +148,7 @@ reference: [spec-reference → Transforms](./spec-reference.md#transforms).
 | Profile across several measures | `radar` | `category` (spokes), `value`, optional `series` (+ `max?`) |
 | Schedule / timeline of tasks | `gantt` | `task`, `start`, `end` (+ `group?`, `progress?`) |
 | Nested part‑to‑whole in rings | `sunburst` | `value` (+ top‑level `levels`) |
-| Price action (open/high/low/close) | `candlestick` | `x`, `open`, `high`, `low`, `close` |
+| Price action (open/high/low/close) | `candlestick` | `x`, `open`, `high`, `low`, `close` (+ `volume?`) |
 | Sized points by coordinates | `bubbleMap` | `longitude`, `latitude` (+ `size?`, `color?`, `geo?`) |
 | Progress rings / polar area | `radialBar` | `category`, `value` (+ `max?`, `layout?`) |
 | Single number / headline metric | `kpi` | `value` (+ `label`, `delta`, `sparkline`, `comparisons`) |
@@ -211,25 +223,55 @@ deterministic one-liner — _"Users rose 46% from 4,200 to 6,150 between 2024-01
 `aria-description`. See [spec-reference → Self-explaining charts](./spec-reference.md#self-explaining-charts-summaries--auto-insights).
 
 
-**Add a trendline (line of best fit)** — set `trendline: true` on a `scatter`, `line`, or
-`area` and Graphein fits the linear regression for you — no hand-computed slope/intercept.
-With a `color`/`series` channel it fits one line per group, colored to match:
+**Print the values** — `labels: true` on a `bar`, `line`, `area` or `scatter`. Labels that
+don't fit are left out and reported, so it is safe on any data. Name lines directly instead
+of using a legend, or name points from a column:
+
+```jsonc
+{ "type": "bar", "sort": "descending", "labels": true, /* … */ }
+{ "type": "bar", "stack": true, "labels": { "totals": true }, /* … */ }
+{ "type": "line", "labels": { "points": "last", "content": "series" }, /* … */ }
+{ "type": "scatter", "encoding": { "x": …, "y": …, "label": { "field": "country" } }, /* … */ }
+```
+
+**Show a range or an uncertainty** — `y2` is the other end of a range; `yMin`/`yMax` are
+bounds around `y`, drawn as a band on lines and as error bars on bars and points:
+
+```jsonc
+{ "type": "bar", "encoding": { "x": { "field": "city" }, "y": { "field": "low" }, "y2": { "field": "high" } }, /* … */ }
+{ "type": "line", "encoding": { "x": …, "y": { "field": "forecast" }, "yMin": { "field": "p10" }, "yMax": { "field": "p90" } }, /* … */ }
+```
+
+**Add a trendline or a forecast** — set `trendline: true` on a `scatter`, `line`, or
+`area` and Graphein fits the regression for you — no hand-computed coefficients. With a
+`color`/`series` channel it fits one curve per group, colored to match:
 
 ```jsonc
 {
-  "type": "scatter",
-  "data": [/* { spend, revenue } rows */],
-  "encoding": { "x": { "field": "spend", "type": "quantitative" }, "y": { "field": "revenue" } },
-  "trendline": { "label": true }          // a fitted line + an R²=… readout
+  "type": "line",
+  "data": [/* { month, revenue } rows */],
+  "encoding": { "x": { "field": "month", "type": "temporal" }, "y": { "field": "revenue" } },
+  "trendline": { "forecast": 6, "confidence": true, "label": true }  // 6 months ahead, 95% band, R²
 }
 ```
 
-Needs a continuous/temporal x (it's a no-op warning on a categorical `bar`). See
+Other `method`s: `polynomial`, `exponential`, `logarithmic`, `power`, `loess` and
+`movingAverage` (with `window`). Don't compute these yourself and add rows for them. Needs a
+continuous/temporal x (it's a no-op warning on a categorical `bar`). See
 [spec-reference → Trendlines](./spec-reference.md#trendlines-regression-overlays).
 
+**Let readers explore a long series** — `zoom: true` on a `line`, `area`, `scatter` or `candlestick`. For
+an overview with a detail view, brush in one and follow the selection in the other (both
+bound to the same store or dashboard):
 
-**Facet into small multiples** — set `facet: { field }` on a `line`, `area`, `bar`, or
-`scatter` to split it into a trellis grid of panels, one per distinct value, all sharing
+```jsonc
+{ "type": "area", "params": [{ "name": "window", "select": { "type": "interval" } }], /* overview */ }
+{ "type": "line", "zoom": { "param": "window", "fitY": true }, /* detail */ }
+```
+
+
+**Facet into small multiples** — set `facet: { field }` on a `line`, `area`, `bar`,
+`scatter`, `box` or `violin` to split it into a trellis grid of panels, one per distinct value, all sharing
 identical scales so they compare directly. A single field reference yields the whole grid:
 
 ```jsonc
@@ -242,7 +284,9 @@ identical scales so they compare directly. A single field reference yields the w
 ```
 
 Don't pre-split the data or build one chart per group — let Graphein share the y-domain,
-x categories, colors, and (for multi-series) one legend across panels. See
+x categories, colors, and (for multi-series) one legend across panels. To compare measures
+with different units, `fold` them into rows, facet by the measure's name and set
+`facet.yScale: "independent"`. See
 [spec-reference → Faceting](./spec-reference.md#faceting-small-multiples).
 At compact sizes, captions and marks are retained; default axes/auto legends may
 be omitted with suppression warnings. Explicit columns and axes are not silently
@@ -524,8 +568,9 @@ specs still round‑trip through `JSON.stringify`. Three optional fields on any 
 }
 ```
 
-- `params[].select.type` is `point` (discrete picks; toggles/multi‑selects) or
-  `interval` (a continuous range). `fields` defaults to the chart's key channel.
+- `params[].select.type` is `point` (a click on a mark; clicks add up unless
+  `toggle: false`, and `on: 'hover'` follows the pointer instead) or `interval` (a drag
+  across a chart with an x‑axis; name the y field in `fields` to drag along y).
 - `highlight` references a param by name; pass an array to union several sources.
 - `filter` clauses are a `{ param }` (cross‑filter) or a literal predicate:
   `{ field, equals }`, `{ field, oneOf }`, `{ field, range:[min,max] }`,
@@ -574,10 +619,10 @@ const dash = {
     { id: 'region', title: 'Region filter', spec: { type: 'dropdown', field: 'region', multiple: true }, w: 3, h: 2 },
     { id: 'total', title: 'Total sales', accent: '#14b8a6',
       spec: { type: 'kpi', value: { field: 'sales', aggregate: 'sum' } }, w: 3, h: 2 },
-    { id: 'byRegion', spec: { type: 'bar', data: salesByRegionProduct,
-        encoding: { x: { field: 'region' }, y: { field: 'sales' }, series: { field: 'product' } }, stack: true }, w: 9, h: 3 },
+    { id: 'byRegion', spec: { type: 'bar', stack: true,
+        encoding: { x: { field: 'region' }, y: { field: 'sales', aggregate: 'sum' }, series: { field: 'product' } } }, w: 9, h: 3 },
     { id: 'trend',  spec: { type: 'line',
-        encoding: { x: { field: 'month', type: 'temporal' }, y: { field: 'sales' }, series: { field: 'region' } } }, w: 9, h: 3 },
+        encoding: { x: { field: 'month', type: 'temporal' }, y: { field: 'sales', aggregate: 'sum' }, series: { field: 'region' } } }, w: 9, h: 3 },
   ],
   interactions: 'auto',
 };
@@ -591,17 +636,26 @@ const d = renderDashboard('#app', dash);
 **Auto‑wiring** (`interactions:'auto'`, the default) follows Power BI semantics:
 
 - **Slicers filter the whole page** — every non‑slicer view whose **data contains the
-  field** is subset by the slicer (a KPI total, a table, a chart). A view that inherits
-  the dashboard's `data` carries every column, so it responds. A view with its own
-  pre‑aggregated `data` only responds to the dimensions it actually carries — a filter on
-  a column that view's data lacks is **ignored for that view** (it is *not* blanked). So
-  if you want a pre‑aggregated chart to react to a slicer, include that field in its
-  rows (e.g. aggregate by `region × product`, not `region` alone).
-- **Chart clicks cross‑filter** — clicking a mark subsets rows in every other view
-  (like a slicer), while the clicked chart dims its own unpicked marks instead of
-  hiding them. The source self‑highlights; peers are filtered.
+  field** is subset by the slicer (a KPI total, a table, a chart). Give the dashboard the raw
+  rows and let each view `aggregate` them: selections narrow the rows *first*, so every
+  total follows. A view with its own pre‑aggregated `data` only responds to the columns it
+  carries; a filter on a missing column is **ignored for that view** (it is *not* blanked).
+- **Clicks cross‑filter** — clicking a mark, a table row or a matrix cell subsets rows in
+  every other view, while the clicked view dims its own unpicked marks instead of hiding them.
+  A view is never filtered by a param it publishes. Views with nothing to click (`kpi`,
+  `gauge`, `bullet`) only listen. Set `interact:'target'` on a view that should not drive the
+  page, or `'source'` on one that should not react.
+- **Brushes cross‑filter too** — give a chart `params: [{ name: 'period', select: { type:
+  'interval' } }]` and dragging across it filters the other views to that range. A chart with
+  `zoom: { param: 'period' }` zooms to it instead: an overview + detail pair.
+- **Slicers follow each other only on request**: `cascade: true` on a slicer offers just the
+  values the other slicers leave. `filterBar: true` on the dashboard lists what is selected as
+  removable chips.
 
-Opt out with `interactions:'none'`, or replace auto‑wiring with explicit links:
+What a click selects depends on the chart: its category and series for a bar, the row's key
+column for a table (`selectBy` picks another). `select.fields` overrides it, and may name
+columns the chart doesn't encode. Opt out with `interactions:'none'`, or replace auto‑wiring
+with explicit links:
 
 ```jsonc
 "interactions": [
@@ -628,14 +682,21 @@ unless `layout.navigators:'inline'`. Theme cascades to every view.
 ## Formatting & dates
 
 - Numbers: use a [format hint](./spec-reference.md#format-mini-language) like `$,.0f`,
-  `.1%`, `,d`, `.1s`.
+  `.1%`, `,d`, `.1s`. Without one, quantities get thousands separators; years and columns
+  named like an id do not, and tables leave those out of their totals.
   Defaults retain tiny nonzero values and scientific exponent zeros. Numeric
   strings honor an explicit numeric format, but unformatted strings and
   leading-zero identifiers remain unchanged.
 - Dates: JSON has no `Date`, so pass **ISO strings** (`"2024-01-15"`) or epoch ms.
   Mark the field `"type": "temporal"` for time axes. A `%` format (e.g. `%b %Y`)
-  renders date strings in tables/labels.
-
+  renders date strings in tables/labels. A temporal field also reads `Q1 2024`, `2024-W05`,
+  `Jan 2024`, `Jan-24`, `5 Jan 2024`, `31.01.2024` and US `1/31/2024`; use a
+  `parse` step for `31/01/2024` and Unix seconds.
+- Another language: set `"locale": "de-DE"` on the chart or the whole dashboard and keep
+  the formats as they are: `€,.2f` then reads `1.234,50 €` and `%b %Y` reads `Jan. 2024`.
+  Write titles and labels in that language yourself, and translate the few words charts
+  add with [`locale.words`](./spec-reference.md#languages-locale), e.g.
+  `{ "tag": "de-DE", "words": { "Total": "Gesamt" } }`.
 ## Theming
 
 ```jsonc
@@ -650,6 +711,8 @@ palette is accessible on both light and dark backgrounds.
 or `font.family`); shared compact chrome adjusts spacing rather than shrinking fonts.
 Use top-level `"palette": "colorblind"` for Okabe–Ito categorical colors, or
 `"bright"`, `"muted"`, or a custom string array when a chart needs different series colors.
+When a color means something, name it: `"palette": { "Won": "green", "Lost": "#dc2626" }` holds
+whatever the order of the rows, and values you leave out take theme colors.
 
 ## Hand-drawn ("sketch") mode
 
@@ -699,10 +762,10 @@ export gets a plain-text fallback, and `chart.report()` still reflects the real 
   values).
 - **Don't pre‑pivot** for charts — pass tidy rows and split with `series`. Use `matrix`
   when you actually want an aggregated cross‑tab.
-- **Aggregation:** KPI/gauge/bullet ValueRefs and `matrix.values[].op` aggregate for you.
-  Pie honors `encoding.theta.aggregate` (sum by default); funnel sums each stage. Cartesian
-  charts (`bar`/`line`/…) plot rows **as‑is** — `FieldDef.aggregate` is ignored there,
-  so pre‑aggregate to one row per mark (or split with `series`, or use `matrix`).
+- **Aggregation:** charts draw one mark per row until a channel sets `aggregate`; rows that
+  agree on the other channels then combine. Pie, funnel, treemap, sunburst and radialBar sum
+  repeated keys by default. Histogram, box and violin need the raw rows. KPI/gauge/bullet
+  ValueRefs and `matrix.values[].op` aggregate too.
 - **Tables/matrices:** conditional-format icons are Unicode glyphs (no icon fonts).
   Matrix `showAs` percentages compute denominators from leaf cells even when
   subtotals/grand totals are not shown. Numbers are never truncated: columns size to
@@ -755,7 +818,7 @@ Inspect `report.evidence`: logical marks drawn/visible, source-row representatio
 geometry failures, suppressed identifying labels, and per-area `coverage`.
 Partial/absent coverage and a positive row count cannot establish readability.
 Browser rows kept behind scrolling/windowing appear as `data.deferredRows`, not
-discarded observations. Complete mark counts do not imply exact source-row
+discarded observations, and so do rows that a static table counts in its last line. Complete mark counts do not imply exact source-row
 accounting for derived/composite visuals; literal values need not consume rows.
 Dashboards expose the same aggregate report in the browser and headless, with
 `views` retaining each child report and `viewId` / JSON Pointer paths identifying
@@ -796,6 +859,21 @@ At `repairLevel: 'data'` repair also uses the spec's own `data` to correct a typ
 match is unambiguous. Every inferred change comes back in `repairs` with a rationale
 (`field "regoin" → "region" (nearest column)`), so you can audit what was assumed. If
 errors remain after repair, `draft()` does not render — it returns them instead.
+
+#### Specs from other libraries
+
+Pass a Vega-Lite, Chart.js, Plotly, ECharts or Highcharts spec as it is, and it is
+translated first:
+
+```ts
+const { spec, repairs } = draft(vegaLiteSpec);
+// repairs[0].rationale → 'Translated from Vega-Lite. Not carried over: encoding.tooltip.'
+```
+
+Continue from the returned `spec`, not the original. `translateSpec(input)` does only this
+step and returns `{ from, spec, dropped }`, or `null` when there is nothing to translate.
+Rows behind a URL are not loaded: `data` stays empty for you to fill. `validateSpec` on its
+own reports such a spec as one error at path `''`.
 
 #### Opt-in presentation improvement
 
@@ -854,7 +932,20 @@ yields `'invalid-spec'`. If no final frame can be returned, `rendered` is false 
 listChartTypes();      // chart/slicer types + purpose + requiredChannels + a runnable example
 starterSpec('funnel'); // a minimal *valid* spec for one type, ready to fill in
 recommendChart(rows);  // from data alone: ranked types with rationales
+recommendDashboard(rows); // a whole page: { spec, findings }, or null when nothing can be charted
 ```
+
+Send the table as you have it; `parseTable(text).rows` reads one that came as CSV, TSV, a
+Markdown table or JSON text. When its numbers are text (`"$1,200"`) or its measures are
+spread over columns (`2022`, `2023`, `2024`, or `revenue` and `costs`), the recommended spec
+carries the `transform` that reads and unfolds them, and its `data` is your table unchanged.
+
+`recommendDashboard(rows, { title, theme, table })` composes filters for the categories and
+dates, a figure per measure, the main one over time and by category, how two measures relate,
+and a table of the rows. Its `findings` say which measures it adds up and which it averages.
+Confirm those, then edit the spec like any other: the views have ids such as `trend`,
+`by-region` and `total-revenue`. Revenue, sales or an amount leads the page when there is
+one, and a column that numbers the rows (`order_id`) names it: "Orders overview".
 
 For evidence and unresolved choices, use the additive detailed result:
 
@@ -926,7 +1017,9 @@ Pass `{ quality:true }` to `renderChart` for the **same** bounded controller. It
 once, after selection. Opt-in failures throw `NodeRenderError`, whose `result`
 contains the core errors/history, rather than returning a mismatched PNG. Node does
 not enable structural/data repair. Explicit font-registration failures remain
-non-fatal, but appear in `fontRegistrations` and as `font-fallback` warnings.
+non-fatal, but appear in `fontRegistrations` and as `font-fallback` warnings. Characters
+no installed font has (Japanese on a bare Linux server, say) appear as `missing-glyphs`:
+install Noto Sans CJK or pass a font with `fonts`.
 Opt-in Node results also include validation `warnings` (with data evidence and
 `requiresDecision`) separately from the render report. For example, top-level
 `palette:[]` is rejected without a replacement, while empty `theme.color.palette`
@@ -961,6 +1054,7 @@ Then:
   evidence, or family capabilities and starters, before committing to an encoding.
   `recommend_chart` returns `profile`, `findings`, and `status` alongside its
   existing `recommendations`, and accepts optional `targetSize:{width,height}`.
+- **`recommend_dashboard`** — a whole cross-filtering page from rows, CSV text or a file.
 - **`validate_chart`** / **`repair_chart`** — structural errors with JSON-Patch fixes, or
   the auto-corrected spec.
 - **`summarize_chart`** — the deterministic NL one-liner.
@@ -979,10 +1073,9 @@ Same loop, same diagnostic codes — just delivered over MCP instead of an impor
   Input rows/stage slots stay intact, including repeated labels; no zero is invented.
   Log-unrepresentable coordinates break line runs instead of being bridged across.
   Isolated drawable area observations are represented by point markers.
-- **Repeated encoded keys:** cartesian charts plot rows as supplied. Decide whether
-  to split with `series`, choose a different representation, or explicitly aggregate
-  with a chosen operation. Pie honors its explicit theta aggregation (sum by default),
-  and funnel sums stages; these are existing chart semantics, not quality-loop transformations.
+- **Repeated encoded keys:** charts draw one mark per row unless told otherwise. Decide
+  whether to combine them (`aggregate` on the measure), split them with `series`, or choose
+  a different representation. The quality loop never decides this for you.
 - **Ambiguous dates, numeric identifiers, or measures:** use the profile evidence and
   choose the intended field roles instead of relying on a confident-looking guess.
   Presentation quality never changes field types, formats, scale kinds, or units.

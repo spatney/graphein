@@ -95,6 +95,65 @@ describe('render lifecycle', () => {
     }
   });
 
+  it('applies a param\'s initial value once, so clearing it survives updates', () => {
+    const host = mount();
+    const region = { kind: 'set' as const, field: 'category', values: ['A'] };
+    const params = [{ name: 'pick', select: { type: 'point' as const }, value: region }];
+    const chart = render(host, barSpec({ params, filter: [{ param: 'pick' }] }));
+    try {
+      expect(chart.report().markCount).toBe(1);
+      chart.clearSelection('pick');
+      chart.update(barSpec({ params, filter: [{ param: 'pick' }, { param: 'late' }] }));
+      expect(chart.getSelection('pick')).toBeNull();
+      expect(chart.report().markCount).toBe(3);
+      // A param that arrives later still gets its initial value.
+      chart.update(barSpec({ params: [...params, { name: 'late', select: { type: 'point' }, value: region }], filter: [{ param: 'late' }] }));
+      expect(chart.report().markCount).toBe(1);
+    } finally {
+      chart.destroy();
+      host.remove();
+    }
+  });
+
+  it('sets several params from bare values', () => {
+    const host = mount();
+    const chart = render(host, barSpec({ params: [{ name: 'pick', select: { type: 'point' } }], filter: [{ param: 'value' }] }));
+    try {
+      chart.setSelection({ pick: ['A', 'B'], value: { kind: 'range', field: 'value', min: 3 } });
+      expect(chart.getSelection()).toEqual({
+        pick: { kind: 'set', field: 'category', values: ['A', 'B'] }, value: { kind: 'range', field: 'value', min: 3 },
+      });
+      expect(chart.report().markCount).toBe(2);
+      chart.setSelection({ value: null });
+      expect(chart.report().markCount).toBe(3);
+    } finally {
+      chart.destroy();
+      host.remove();
+    }
+  });
+
+  it('rebuilds a slicer only when its own settings change, restoring the focus', () => {
+    const host = mount();
+    const data = [{ region: 'West' }, { region: 'East' }];
+    const list = { type: 'list' as const, field: 'region', data };
+    const chart = render(host, list);
+    try {
+      const boxes = () => host.querySelectorAll<HTMLInputElement>('input[type="checkbox"]');
+      boxes()[1].focus();
+      chart.update({ ...list, data: [...data, { region: 'North' }] });
+      const kept = document.activeElement;
+      expect(kept).toBe(boxes()[1]);
+      chart.update({ ...list, label: 'Area' });
+      expect(document.activeElement).not.toBe(kept);
+      expect(document.activeElement).toBe(boxes()[1]);
+      chart.update(barSpec());
+      expect(host.querySelector('input')).toBeNull();
+    } finally {
+      chart.destroy();
+      host.remove();
+    }
+  });
+
   it('does not leave a mounted root when a canvas context cannot be created', () => {
     const host = mount();
     const previous = HTMLCanvasElement.prototype.getContext;

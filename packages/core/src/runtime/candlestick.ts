@@ -16,20 +16,29 @@
  * non-finite price are not drawn and are counted as unrepresented; nothing is
  * invented. Inconsistent ranges (a high below the open, say) are drawn to their
  * true extremes rather than silently corrected.
+ *
+ * With a `volume` channel the plot splits into a price pane and, under it, a pane
+ * of volume bars. The base model keeps the whole plot, so gridlines and the period
+ * axis span both, while its price scale covers the upper pane only.
  */
 
 import type { Datum, Rect } from '../types';
 import type { ThemeTokens } from '../theme';
-import type { AxisConfig, CandlestickSpec, LegendConfig } from '../spec/types';
+import type { AxisConfig, CandlestickSpec, LegendConfig, ScaleConfig } from '../spec/types';
 import { accessor, inferType, toDate, toKey, toNumber } from '../util/data';
+import { lazy } from '../util/lazy';
 import { ticks as numericTicks, timeTicks } from '../ticks';
 import { bandScale, linearScale, timeScale, type BandScale, type ContinuousScale } from '../scales';
-import { formatNumber, formatValue, prettyDate, smartDate } from '../format';
+import { formatMeasure, formatNumber, formatValue, prettyDate, smartDate, tickFormat, word } from '../format';
 import { parseColor } from '../color';
 import { computeFrame, NO_PADDING, type Frame, type LegendItem } from '../layout';
 import { fontString, measureText } from '../render/text';
 import { resolveSketch, type ResolvedSketch } from '../spec/sketch';
 import type { BuildOptions, CartesianModel, Tick, XModel } from './cartesian';
+import { paletteFor } from './categories';
+import { resolveContinuousDomain, tickNumbers } from './resolve';
+import { valueScale } from './valueScale';
+import { clampView, zoomOptions, type ZoomAxis } from './viewport';
 
 const DAY = 86_400_000;
 /** Widest a candle body may grow, however few periods share the plot. */
@@ -40,6 +49,12 @@ const WIDE_BODY = 15;
 const DEFAULT_SLOT_GAP = 0.3;
 /** Breathing room above the highest high and below the lowest low (share of the range). */
 const PRICE_PAD = 0.06;
+/** Share of the plot's height given to the volume pane. */
+const VOLUME_SHARE = 0.2;
+/** Shortest volume pane that still gets a caption above it. */
+const MIN_CAPTIONED_PANE = 26;
+/** Averages keep at least this RGB distance from the candle colors they run across. */
+const MIN_AVERAGE_CONTRAST = 100;
 
 /** How the period axis is laid out. */
 export type CandleAxisKind = 'time' | 'linear' | 'band';
@@ -51,8 +66,8 @@ export interface Candle {
   key: string;
   /** The raw period value, published by selections. */
   x: unknown;
-  /** Formatted period (tooltip title). */
-  label: string;
+  /** Its place on the axis: epoch ms (time), the number (linear), or the slot index (band). */
+  pos: number;
   open: number;
   high: number;
   low: number;
@@ -78,23 +93,60 @@ export interface Candle {
   /** Pixel y of the open and close. */
   openY: number;
   closeY: number;
+  /** Traded volume, when the row has one. */
+  volume?: number;
+  /** Height of the volume bar in px (0 without one). */
+  volumeHeight: number;
+  /** Each {@link CandlestickModel.averages} here and its pixel y; NaN before it has enough periods. */
+  averages: readonly number[];
+  averageYs: readonly number[];
+}
+
+/** A trailing mean of the close, drawn as a line across the candles. */
+export interface MovingAverage {
+  periods: number;
+  label: string;
+  color: string;
+}
+
+/** The pane of volume bars under the prices. */
+export interface VolumePane {
+  plot: Rect;
+  title: string;
+  /** Whether there is room above the pane for its title. */
+  captioned: boolean;
+  /** The scale's levels above zero that clear the price labels. */
+  ticks: Tick[];
+  /** Pixel height of a volume's bar. */
+  heightOf(volume: number): number;
 }
 
 export interface CandlestickModel {
   spec: CandlestickSpec;
   tokens: ThemeTokens;
   frame: Frame;
+  /** The whole plot: the price pane plus, when there is one, the volume pane. */
   plot: Rect;
-  /** Drawable candles in data order. */
+  pricePlot: Rect;
+  volume?: VolumePane;
+  averages: MovingAverage[];
+  /** Drawable candles in data order: the ones in view, when zoomed. */
   candles: Candle[];
+  /** The formatted period of a candle, for its tooltip. */
+  labelOf(candle: Candle): string;
+  /** The nearest candle out of view on either side, which lines run on to. */
+  beyond: Candle[];
+  /** Source rows out of view. */
+  hiddenRows: number;
+  zoomAxis: ZoomAxis;
   /** Source rows that could not be drawn (missing period or a non-finite price). */
   unrepresented: number;
   axis: CandleAxisKind;
   style: CandleStyle;
   increaseColor: string;
   decreaseColor: string;
-  /** Price format for tooltips (the spec's `format`, else inferred from the data's decimals). */
-  priceFormat?: string;
+  /** Price format for tooltips (the spec's `format`, else inferred from the data's decimals on first use). */
+  readonly priceFormat?: string;
   /** Snapped body width shared by every candle. */
   bodyWidth: number;
   /** Wick / OHLC stroke width shared by every candle. */
@@ -118,6 +170,8 @@ interface ParsedRow {
   high: number;
   low: number;
   close: number;
+  volume?: number;
+  averages: readonly number[];
 }
 
 interface Slot {
@@ -129,7 +183,9 @@ interface Slot {
 /** A resolved period axis: domain, tick values and labels, before pixels exist. */
 interface PeriodAxis {
   kind: CandleAxisKind;
+  /** What shows: all of `full`, unless the reader zoomed. */
   domain: [number, number];
+  full: [number, number];
   /** Smallest spacing between distinct periods, in axis units. */
   gap: number;
   tickValues: number[];
@@ -155,7 +211,12 @@ function cssColor(value: unknown, fallback: string): string {
 }
 
 function xFormat(spec: CandlestickSpec): string | undefined {
-  return spec.encoding.x.format ?? spec.axes?.x?.format;
+  return spec.axes?.x?.format ?? spec.encoding.x.format;
+}
+
+/** The scale of the price axis: `encoding.close.scale`, or the first price channel that has one. */
+function priceScaleConfig({ encoding: { close, open, high, low } }: CandlestickSpec): ScaleConfig | undefined {
+  return [close, open, high, low].find((def) => def.scale)?.scale;
 }
 
 /** Display label for an index-axis slot (dates through the x format, else smart). */
@@ -176,6 +237,7 @@ function parseRows(
   const readHigh = accessor(enc.high.field);
   const readLow = accessor(enc.low.field);
   const readClose = accessor(enc.close.field);
+  const readVolume = enc.volume ? accessor(enc.volume.field) : undefined;
   const rows: ParsedRow[] = [];
   const rawSlots: { key: string; raw: unknown }[] = [];
   let unrepresented = 0;
@@ -200,7 +262,8 @@ function parseRows(
       unrepresented++;
       return;
     }
-    rows.push({ sourceIndex, row, x, pos, slotKey, open, high, low, close });
+    const volume = readVolume ? toNumber(readVolume(row)) : NaN;
+    rows.push({ sourceIndex, row, x, pos, slotKey, open, high, low, close, volume: volume >= 0 ? volume : undefined, averages: [] });
   });
   const format = xFormat(spec);
   const step = minDateStep(rawSlots.map((slot) => slot.raw));
@@ -277,6 +340,7 @@ function continuousAxis(
   kind: 'time' | 'linear',
   rows: readonly ParsedRow[],
   width: number,
+  view: readonly [number, number] | null,
 ): PeriodAxis {
   const cfg = spec.axes?.x ?? {};
   const format = xFormat(spec);
@@ -287,7 +351,8 @@ function continuousAxis(
   const padded: [number, number] = sorted.length
     ? [sorted[0] - gap / 2, sorted[sorted.length - 1] + gap / 2]
     : [0, kind === 'time' ? DAY : 1];
-  const domain = explicit ?? (padded.every(Number.isFinite) ? padded : [sorted[0] ?? 0, (sorted[0] ?? 0) + 1]);
+  const full = explicit ?? (padded.every(Number.isFinite) ? padded : [sorted[0] ?? 0, (sorted[0] ?? 0) + 1] as [number, number]);
+  const domain = (view && clampView(view, full)) ?? full;
   const lo = Math.min(domain[0], domain[1]);
   const hi = Math.max(domain[0], domain[1]);
   const inside = (value: number): boolean => value >= lo - 1e-9 * Math.abs(lo) && value <= hi + 1e-9 * Math.abs(hi);
@@ -297,33 +362,60 @@ function continuousAxis(
     // One period: label it, rather than subdividing its own slot into hours.
     tickValues = [sorted[0]];
     step = gap;
-  } else if (kind === 'time') {
-    tickValues = timeTickValues(lo, hi, gap, periodTickCount(cfg, width), inside);
-    step = tickValues.length > 1 ? tickValues[1] - tickValues[0] : gap;
   } else {
-    const explicitTicks = cfg.tickValues?.filter((value) => Number.isFinite(value));
-    tickValues = (explicitTicks?.length ? explicitTicks : numericTicks(lo, hi, periodTickCount(cfg, width))).filter(inside);
-    step = tickValues.length > 1 ? tickValues[1] - tickValues[0] : gap;
+    const asked = tickNumbers(cfg.tickValues, kind === 'time')?.filter(inside);
+    const count = periodTickCount(cfg, width);
+    tickValues = asked?.length
+      ? asked.sort((a, b) => a - b)
+      : kind === 'time' ? timeTickValues(lo, hi, gap, count, inside) : numericTicks(lo, hi, count).filter(inside);
+    // Labels must tell the two closest ticks apart.
+    step = gap;
+    if (tickValues.length > 1) step = Math.min(...tickValues.slice(1).map((value, i) => value - tickValues[i]));
   }
   const labels = tickValues.map((value) => {
     if (kind === 'time') {
       if (format) return formatValue(value, format);
       return sorted.length === 1 && !explicit ? prettyDate(value) : smartDate(value, step);
     }
-    return format ? formatValue(value, format) : formatNumber(value, ',');
+    return formatMeasure(value, format);
   });
-  return { kind, domain, gap, tickValues, labels, slots: [] };
+  return { kind, domain, full, gap, tickValues, labels, slots: [] };
 }
 
-function bandAxis(slots: Slot[]): PeriodAxis {
+function bandAxis(slots: Slot[], view: readonly [number, number] | null): PeriodAxis {
+  const full: [number, number] = [0, Math.max(1, slots.length)];
   return {
     kind: 'band',
-    domain: [0, Math.max(1, slots.length)],
+    domain: (view && clampView(view, full)) ?? full,
+    full,
     gap: 1,
     tickValues: slots.map((_, i) => i),
     labels: slots.map((slot) => slot.label),
     slots,
   };
+}
+
+interface Visible {
+  rows: readonly ParsedRow[];
+  /** The nearest row out of view on either side. */
+  beyond: ParsedRow[];
+}
+
+/** The rows whose candles show at least in part. */
+function visibleRows(rows: readonly ParsedRow[], { kind, domain, full, gap }: PeriodAxis): Visible {
+  if (domain === full) return { rows, beyond: [] };
+  const [from, to] = [Math.min(...domain), Math.max(...domain)];
+  const seen: ParsedRow[] = [];
+  let before: ParsedRow | undefined;
+  let after: ParsedRow | undefined;
+  for (const row of rows) {
+    // A slot is one wide and starts at its index; a period has its value in the middle.
+    const middle = kind === 'band' ? row.pos + 0.5 : row.pos;
+    if (middle + gap / 2 <= from) before = before && before.pos > row.pos ? before : row;
+    else if (middle - gap / 2 >= to) after = after && after.pos < row.pos ? after : row;
+    else seen.push(row);
+  }
+  return { rows: seen, beyond: [before, after].filter((row) => row !== undefined) };
 }
 
 /** Fewest decimals that keep adjacent nice ticks distinct (ticks step by 1/2/5×10ⁿ). */
@@ -386,52 +478,140 @@ function inferPriceFormat(rows: readonly ParsedRow[]): string | undefined {
   return `,.${decimals}f`;
 }
 
-function priceAxis(
-  spec: CandlestickSpec,
-  rows: readonly ParsedRow[],
-  height: number,
-): { domain: [number, number]; tickValues: number[]; labels: string[] } {
+interface PriceAxis {
+  domain: [number, number];
+  tickValues: number[];
+  labels: string[];
+}
+
+function priceAxis(spec: CandlestickSpec, rows: readonly ParsedRow[], height: number): PriceAxis {
   const cfg = spec.axes?.y ?? {};
+  const scale = priceScaleConfig(spec);
+  const log = scale?.type === 'log';
   let lo = Infinity;
   let hi = -Infinity;
   for (const row of rows) {
-    lo = Math.min(lo, row.open, row.high, row.low, row.close);
-    hi = Math.max(hi, row.open, row.high, row.low, row.close);
-  }
-  if (lo === Infinity) {
-    lo = 0;
-    hi = 1;
-  }
-  // The scale hugs the price range plus a little air (never forced to zero), so
-  // the candles use the plot's full height; nice gridlines fall inside it.
-  let domain: [number, number];
-  if (lo === hi) {
-    const pad = lo === 0 ? 1 : Math.abs(lo) * 0.05;
-    domain = Number.isFinite(lo - pad) && Number.isFinite(hi + pad) ? [lo - pad, hi + pad] : [lo - 1, lo + 1];
-  } else {
-    const pad = (hi - lo) * PRICE_PAD;
-    domain = Number.isFinite(pad) && Number.isFinite(lo - pad) && Number.isFinite(hi + pad) ? [lo - pad, hi + pad] : [lo, hi];
-  }
-  if (!domain.every(Number.isFinite) || !(domain[1] > domain[0])) domain = [-1, 1];
-  const explicitTicks = cfg.tickValues?.filter((value) => Number.isFinite(value)).sort((a, b) => a - b);
-  let tickValues: number[];
-  if (explicitTicks?.length) {
-    domain = [Math.min(domain[0], explicitTicks[0]), Math.max(domain[1], explicitTicks[explicitTicks.length - 1])];
-    tickValues = explicitTicks;
-  } else {
-    // About one price gridline per 45px of height: a short tile gets a few round
-    // levels rather than a crowded scale that the axis would then have to thin.
-    const count = typeof cfg.ticks === 'number' && Number.isFinite(cfg.ticks) && cfg.ticks > 0
-      ? Math.min(50, Math.ceil(cfg.ticks))
-      : Math.max(2, Math.min(6, Math.round((height - 60) / 45)));
-    const inside = (value: number): boolean => value >= domain[0] && value <= domain[1];
-    tickValues = numericTicks(domain[0], domain[1], count).filter(inside);
-    // A tight range can fall between two coarse round levels; step finer until two land inside.
-    for (let finer = count + 1; tickValues.length < 2 && finer <= count + 8; finer++) {
-      tickValues = numericTicks(domain[0], domain[1], finer).filter(inside);
+    for (const value of [row.open, row.high, row.low, row.close]) {
+      // A log axis can't place prices at or below zero; those candles are not drawn.
+      if (log && value <= 0) continue;
+      lo = Math.min(lo, value);
+      hi = Math.max(hi, value);
     }
   }
-  return { domain, tickValues, labels: priceTickLabels(tickValues, cfg.format ?? spec.format) };
+  // About one price gridline per 45px of height: a short tile gets a few round
+  // levels rather than a crowded scale that the axis would then have to thin.
+  const count = typeof cfg.ticks === 'number' && Number.isFinite(cfg.ticks) && cfg.ticks > 0
+    ? Math.min(50, Math.ceil(cfg.ticks))
+    : Math.max(2, Math.min(6, Math.round((height - 60) / 45)));
+  const explicitTicks = tickNumbers(cfg.tickValues)?.sort((a, b) => a - b);
+  const resolve = (tickCount: number) => resolveContinuousDomain({
+    data: [], field: '', scale, rawDomain: airedRange(lo, hi, log), niceDefault: false, tickCount, explicitTicks,
+  });
+  let axis = resolve(count);
+  // A tight range can fall between two coarse round levels; step finer until two land inside.
+  for (let finer = count + 1; axis.tickValues.length < 2 && !explicitTicks?.length && finer <= count + 8; finer++) axis = resolve(finer);
+  const { domain, tickValues } = axis;
+  return { domain, tickValues, labels: priceTickLabels(tickValues, tickFormat(cfg.format, spec.format, tickValues)) };
+}
+
+/**
+ * The price range plus a little air. The scale hugs the prices (never forced to
+ * zero), so the candles use the plot's full height.
+ */
+function airedRange(lo: number, hi: number, log: boolean): [number, number] {
+  if (!(lo <= hi)) return log ? [1, 10] : [0, 1];
+  let aired: [number, number];
+  if (log) aired = [lo / (hi / lo) ** PRICE_PAD, hi * (hi / lo) ** PRICE_PAD];
+  else if (lo === hi) {
+    const pad = lo === 0 ? 1 : Math.abs(lo) * 0.05;
+    aired = Number.isFinite(lo - pad) && Number.isFinite(hi + pad) ? [lo - pad, hi + pad] : [lo - 1, lo + 1];
+  } else {
+    const pad = (hi - lo) * PRICE_PAD;
+    aired = [lo - pad, hi + pad];
+  }
+  if (!aired.every(Number.isFinite)) aired = [lo, hi];
+  return aired[1] > aired[0] ? aired : [-1, 1];
+}
+
+function rgbDistance(a: string, b: string): number {
+  const [x, y] = [parseColor(a), parseColor(b)];
+  return x && y ? Math.hypot(x.r - y.r, x.g - y.g, x.b - y.b) : Infinity;
+}
+
+const averageName = (periods: number): string => `MA ${periods}`;
+
+function movingAverages(spec: CandlestickSpec, tokens: ThemeTokens, candleColors: readonly string[]): MovingAverage[] {
+  const asked = Array.isArray(spec.movingAverages) ? spec.movingAverages : [];
+  const windows = [...new Set(asked.filter((periods) => Number.isInteger(periods) && periods > 0))];
+  const palette = paletteFor(spec.palette, tokens, windows.map(averageName));
+  const apart = palette.filter((color) => candleColors.every((candle) => rgbDistance(color, candle) >= MIN_AVERAGE_CONTRAST));
+  const colors = spec.palette === undefined && apart.length ? apart : palette;
+  return windows.map((periods, i) => ({ periods, label: averageName(periods), color: colors[i % colors.length] }));
+}
+
+/** Give each row its trailing means, taken over the drawable periods in axis order. */
+function attachAverages(rows: readonly ParsedRow[], averages: readonly MovingAverage[]): void {
+  if (averages.length === 0) return;
+  const ordered = [...rows].sort((a, b) => a.pos - b.pos);
+  const sums = averages.map(() => 0);
+  ordered.forEach((row, i) => {
+    row.averages = averages.map(({ periods }, k) => {
+      sums[k] += row.close - (i >= periods ? ordered[i - periods].close : 0);
+      return i + 1 >= periods ? sums[k] / periods : NaN;
+    });
+  });
+}
+
+/** Split the plot into a price pane and, below it, one for volume. */
+function splitPlot(plot: Rect, hasVolume: boolean, captionHeight: number): { price: Rect; volume?: Rect; captioned: boolean } {
+  if (!hasVolume) return { price: plot, captioned: false };
+  const height = Math.max(1, Math.round(plot.height * VOLUME_SHARE));
+  const captioned = height >= MIN_CAPTIONED_PANE;
+  const volume = { ...plot, y: plot.y + plot.height - height, height };
+  const gap = captioned ? captionHeight + 2 : 4;
+  return { price: { ...plot, height: Math.max(1, plot.height - height - gap) }, volume, captioned };
+}
+
+interface VolumeAxis {
+  domain: [number, number];
+  tickValues: number[];
+  labels: string[];
+}
+
+function volumeAxis(spec: CandlestickSpec, rows: readonly ParsedRow[], data: readonly Datum[]): VolumeAxis | undefined {
+  const def = spec.encoding.volume;
+  let max = -1;
+  for (const row of rows) max = Math.max(max, row.volume ?? -1);
+  if (!def || max < 0) return undefined;
+  const { domain, tickValues } = resolveContinuousDomain({
+    data, field: def.field, scale: def.scale, rawDomain: [0, max], zeroDefault: true, niceDefault: false, tickCount: 2,
+  });
+  const levels = tickValues.filter((value) => value > 0);
+  return {
+    domain,
+    tickValues: levels,
+    labels: levels.map((value) => (def.format ? formatValue(value, def.format) : formatNumber(value, value >= 10_000 ? 's' : ','))),
+  };
+}
+
+/** Place the volume scale, leaving out levels whose labels would run into prices above `clearance`. */
+function placeVolume(spec: CandlestickSpec, axis: VolumeAxis, plot: Rect, captioned: boolean, clearance: number): VolumePane {
+  const def = spec.encoding.volume;
+  const floor = plot.y + plot.height;
+  const scale = valueScale(def?.scale, axis.domain, [floor, plot.y]);
+  return {
+    plot,
+    title: def?.title ?? word('Volume'),
+    captioned,
+    ticks: axis.tickValues
+      .map((value, i) => ({ value, pos: scale.map(value), label: axis.labels[i] }))
+      .filter((tick) => tick.pos >= clearance),
+    heightOf: (volume) => {
+      const height = floor - scale.map(volume);
+      // The smallest trade still leaves a trace.
+      return volume > 0 && Number.isFinite(height) ? Math.max(1, Math.round(height)) : 0;
+    },
+  };
 }
 
 function titleInput(spec: CandlestickSpec): { text?: string; subtitle?: string; align?: 'left' | 'center' | 'right' } | undefined {
@@ -442,23 +622,24 @@ function titleInput(spec: CandlestickSpec): { text?: string; subtitle?: string; 
   return undefined;
 }
 
-/** Candlesticks need no legend by default; `legend: true` or a config object shows Up / Down. */
+/**
+ * The legend names the moving averages. Candle colors explain themselves, so Up /
+ * Down only join them for `legend: true` or a config object.
+ */
 function legendInput(
   spec: CandlestickSpec,
   increaseColor: string,
   decreaseColor: string,
-): { items: LegendItem[]; position: NonNullable<LegendConfig['position']> } | undefined {
+  averages: readonly MovingAverage[],
+): { items: LegendItem[]; position: NonNullable<LegendConfig['position']>; title?: string } | undefined {
   const cfg = spec.legend;
-  const show = cfg === true || (typeof cfg === 'object' && cfg !== null && cfg.show !== false);
-  if (!show) return undefined;
-  const position = (typeof cfg === 'object' && cfg.position) || 'top';
-  return {
-    items: [
-      { label: 'Up', color: increaseColor, symbol: 'square' },
-      { label: 'Down', color: decreaseColor, symbol: 'square' },
-    ],
-    position,
-  };
+  const config = typeof cfg === 'object' && cfg !== null ? cfg : undefined;
+  if (cfg === false || config?.show === false) return undefined;
+  const items: LegendItem[] = averages.map(({ label, color }) => ({ label, color, symbol: 'line' }));
+  if (cfg === true || config) {
+    items.unshift({ label: word('Up'), color: increaseColor, symbol: 'square' }, { label: word('Down'), color: decreaseColor, symbol: 'square' });
+  }
+  return items.length ? { items, position: config?.position ?? 'top', title: config?.title } : undefined;
 }
 
 /** Snap a center so a stroke of `width` px lands on whole pixels. */
@@ -493,11 +674,11 @@ function placeCandles(input: {
   yScale: ContinuousScale;
   width: number;
   stroke: number;
+  volume?: VolumePane;
   increaseColor: string;
   decreaseColor: string;
-  labelOf: (row: ParsedRow) => string;
 }): Candle[] {
-  const { rows, kind, style, centerOf, yScale, width, increaseColor, decreaseColor, labelOf } = input;
+  const { rows, kind, style, centerOf, yScale, width, volume, increaseColor, decreaseColor } = input;
   // OHLC bars read as strokes: thicken them once there is room for it.
   const stroke = style === 'ohlc' ? (width >= 9 ? 2 : 1) : input.stroke;
   const snapLine = (y: number): number => (stroke % 2 === 1 ? Math.floor(y) + 0.5 : Math.round(y));
@@ -506,14 +687,17 @@ function placeCandles(input: {
     const center = centerOf(row);
     const lo = Math.min(row.open, row.high, row.low, row.close);
     const hi = Math.max(row.open, row.high, row.low, row.close);
-    const pixels = [center, yScale.map(hi), yScale.map(lo), yScale.map(row.open), yScale.map(row.close)];
-    if (!pixels.every(Number.isFinite)) continue;
-    const [, hiY, loY, openPx, closePx] = pixels;
+    const hiY = yScale.map(hi);
+    const loY = yScale.map(lo);
+    const openPx = yScale.map(row.open);
+    const closePx = yScale.map(row.close);
+    if (!Number.isFinite(center + hiY + loY + openPx + closePx)) continue;
+    const averageYs = row.averages.length ? row.averages.map((value) => yScale.map(value)) : row.averages;
     const up = row.close >= row.open;
     out.push({
       key: kind === 'band' ? toKey(row.x) : String(row.pos),
       x: row.x,
-      label: labelOf(row),
+      pos: row.pos,
       open: row.open,
       high: row.high,
       low: row.low,
@@ -527,10 +711,15 @@ function placeCandles(input: {
       cx: snapCenter(center, stroke),
       width,
       stroke,
-      top: Math.round(hiY),
-      bottom: Math.round(loY),
+      // A reversed scale puts the high at the bottom.
+      top: Math.round(Math.min(hiY, loY)),
+      bottom: Math.round(Math.max(hiY, loY)),
       openY: style === 'ohlc' ? snapLine(openPx) : Math.round(openPx),
       closeY: style === 'ohlc' ? snapLine(closePx) : Math.round(closePx),
+      volume: row.volume,
+      volumeHeight: volume?.heightOf(row.volume ?? 0) ?? 0,
+      averages: row.averages,
+      averageYs,
     });
   }
   return out;
@@ -551,8 +740,9 @@ function thinIndexTicks(ticks: Tick[], step: number, tokens: ThemeTokens, plotWi
   }
   // Match the shared axis' own density heuristic so it never thins our subset again.
   const heuristic = longest * tokens.font.size.small * 0.58 + 10;
+  const inView = Math.min(ticks.length, Math.round(plotWidth / step));
   let stride = Math.max(1, Math.ceil((widest + 8) / step));
-  while (stride < ticks.length && plotWidth / Math.ceil(ticks.length / stride) < heuristic) stride++;
+  while (stride < inView && plotWidth / Math.ceil(inView / stride) < heuristic) stride++;
   return stride <= 1 ? ticks : ticks.filter((_, i) => i % stride === 0);
 }
 
@@ -568,14 +758,13 @@ function buildBase(input: {
   yTicks: Tick[];
   axisFormat?: string;
   empty: boolean;
-  increaseColor: string;
-  decreaseColor: string;
-  legend: boolean;
+  legend: readonly LegendItem[];
   sketch: ResolvedSketch | null;
 }): CartesianModel {
-  const { spec, tokens, data, frame, plot, x, xTicks, yScale, yTicks, axisFormat, empty, sketch } = input;
+  const { spec, tokens, data, frame, plot, x, xTicks, yScale, yTicks, axisFormat, empty, legend, sketch } = input;
   const axes = spec.axes ?? {};
-  const baseline = Math.min(plot.y + plot.height, Math.max(plot.y, yScale.map(0)));
+  const zero = yScale.map(0);
+  const baseline = Number.isFinite(zero) ? Math.min(plot.y + plot.height, Math.max(plot.y, zero)) : plot.y + plot.height;
   return {
     spec: {
       type: x.kind === 'band' ? 'bar' : 'line',
@@ -588,7 +777,7 @@ function buildBase(input: {
         y: { ...axes.y, show: !empty && axes.y?.show !== false },
       },
       title: spec.title,
-      legend: input.legend ? spec.legend : false,
+      legend: legend.length ? (spec.legend ?? true) : false,
       padding: spec.padding,
       annotations: spec.annotations,
       tooltip: spec.tooltip,
@@ -598,19 +787,14 @@ function buildBase(input: {
     plot,
     x,
     y: { field: spec.encoding.close.field, scale: yScale, baseline, pixel: (value) => yScale.map(toNumber(value)) },
-    series: input.legend
-      ? [
-          { key: 'up', label: 'Up', color: input.increaseColor, value: 'up', rows: [] },
-          { key: 'down', label: 'Down', color: input.decreaseColor, value: 'down', rows: [] },
-        ]
-      : [],
+    series: legend.map(({ label, color }) => ({ key: label, label, color, value: label, rows: [] })),
     seriesField: undefined,
     stacked: false,
     orientation: 'vertical',
     project: (c, v) => ({ x: c, y: v }),
     xTicks: empty ? [] : xTicks,
     yTicks: empty ? [] : yTicks,
-    colorOf: (key) => (key === 'down' ? input.decreaseColor : input.increaseColor),
+    colorOf: (key) => legend.find((item) => item.label === key)?.color ?? tokens.color.text,
     sketch,
   };
 }
@@ -667,6 +851,8 @@ export function buildCandlestickModel(
   tokens: ThemeTokens,
   opts: BuildOptions,
 ): CandlestickModel {
+  const zoom = zoomOptions(spec);
+  const view = zoom && opts.view ? opts.view : null;
   const data = (Array.isArray(spec.data) ? spec.data : []) as Datum[];
   const sketch = resolveSketch(spec);
   const style: CandleStyle = spec.style === 'ohlc' ? 'ohlc' : 'candle';
@@ -675,11 +861,17 @@ export function buildCandlestickModel(
   const kind = axisKind(spec, data);
   const { rows, slots, unrepresented } = parseRows(spec, data, kind);
   const empty = rows.length === 0;
-  const period = kind === 'band' ? bandAxis(slots) : continuousAxis(spec, kind, rows, opts.width);
-  const price = priceAxis(spec, rows, opts.height);
+  const averages = movingAverages(spec, tokens, [increaseColor, decreaseColor]);
+  attachAverages(rows, averages);
+  const period = kind === 'band' ? bandAxis(slots, view) : continuousAxis(spec, kind, rows, opts.width, view);
+  const visible = visibleRows(rows, period);
+  // Prices far from the ones in view would flatten them, so both scales follow the view.
+  const scaled = zoom?.fitY !== false && visible.rows.length ? visible.rows : rows;
+  const volume = volumeAxis(spec, scaled, data);
+  const price = priceAxis(spec, scaled, volume ? opts.height * (1 - VOLUME_SHARE) : opts.height);
   const axisFormat = spec.axes?.y?.format ?? spec.format;
   const xCfg = spec.axes?.x ?? {};
-  const legend = legendInput(spec, increaseColor, decreaseColor);
+  const legend = empty ? undefined : legendInput(spec, increaseColor, decreaseColor, averages);
 
   const frame = computeFrame({
     width: opts.width,
@@ -689,7 +881,7 @@ export function buildCandlestickModel(
     padding: { ...NO_PADDING, ...spec.padding },
     font: tokens.font,
     title: titleInput(spec),
-    legend: empty ? undefined : legend,
+    legend,
     xAxis: {
       show: !empty && xCfg.show !== false,
       labels: xCfg.labels === false ? [] : period.labels,
@@ -698,13 +890,22 @@ export function buildCandlestickModel(
       edgeAnchored: kind !== 'band' || xCfg.labelAngle === undefined,
       labelAngle: xCfg.labelAngle,
     },
-    yAxis: { show: !empty && spec.axes?.y?.show !== false, labels: price.labels, title: spec.axes?.y?.title },
+    yAxis: { show: !empty && spec.axes?.y?.show !== false, labels: [...price.labels, ...(volume?.labels ?? [])], title: spec.axes?.y?.title },
   });
   const plot = frame.plot;
-  const yScale = linearScale({ domain: price.domain, range: [plot.y + plot.height, plot.y] });
+  const labelHeight = Math.round(tokens.font.size.small * 1.35);
+  const panes = splitPlot(plot, volume !== undefined, labelHeight);
+  const yScale = valueScale(priceScaleConfig(spec), price.domain, [panes.price.y + panes.price.height, panes.price.y]);
   const yTicks = price.tickValues.map((value, i) => ({ value, pos: yScale.map(value), label: price.labels[i] }));
 
   const gapShare = slotGapShare(spec);
+  const reversed = spec.encoding.x.scale?.reverse === true;
+  const across: [number, number] = reversed ? [plot.x + plot.width, plot.x] : [plot.x, plot.x + plot.width];
+  const inPlot = (tick: Tick): boolean => tick.pos >= plot.x - 1 && tick.pos <= plot.x + plot.width + 1;
+  /** Places periods, or slots by their index. */
+  const scale = period.kind === 'time'
+    ? timeScale({ domain: period.domain, range: across })
+    : linearScale({ domain: period.domain, range: across });
   let x: XModel;
   let xTicks: Tick[];
   /** Pixels one body may occupy: its slot less the gap to its neighbours. */
@@ -714,21 +915,18 @@ export function buildCandlestickModel(
   if (period.kind === 'band') {
     const band = bandScale({
       domain: period.slots.map((slot) => slot.key),
-      range: [plot.x, plot.x + plot.width],
+      range: [scale.map(period.full[0]), scale.map(period.full[1])],
       paddingInner: gapShare,
       paddingOuter: gapShare / 2,
     });
     x = bandXModel(spec, band, period.slots);
     const all = period.slots.map((slot, i) => ({ value: slot.key, pos: (band.map(slot.key) ?? plot.x) + band.bandwidth / 2, label: period.labels[i] }));
-    xTicks = xCfg.labelAngle === undefined ? thinIndexTicks(all, band.step, tokens, plot.width) : all;
-    thinnedTicks = all.length - xTicks.length;
+    // Thinned before those out of view are dropped, so that labels stay on their slots while panning.
+    xTicks = (xCfg.labelAngle === undefined ? thinIndexTicks(all, band.step, tokens, plot.width) : all).filter(inPlot);
+    thinnedTicks = all.filter(inPlot).length - xTicks.length;
     room = band.bandwidth;
     centerOf = (row) => (band.map(row.slotKey ?? '') ?? plot.x) + band.bandwidth / 2;
   } else {
-    const range: [number, number] = [plot.x, plot.x + plot.width];
-    const scale = period.kind === 'time'
-      ? timeScale({ domain: period.domain, range })
-      : linearScale({ domain: period.domain, range });
     x = continuousXModel(spec, period.kind, scale);
     xTicks = period.tickValues
       .map((value, i) => ({ value, pos: scale.map(value), label: period.labels[i] }))
@@ -736,33 +934,48 @@ export function buildCandlestickModel(
     room = Math.abs(scale.map(period.domain[0] + period.gap) - scale.map(period.domain[0])) * (1 - gapShare);
     centerOf = (row) => scale.map(row.pos);
   }
+  // Label placement reads ticks from left to right.
+  if (reversed) xTicks.reverse();
   const { width: bodyWidth, stroke: strokeWidth } = candleWidths(room);
   const format = xFormat(spec);
-  const labelOf = (row: ParsedRow): string => {
+  const labelOf = (row: Pick<ParsedRow, 'pos' | 'x'>): string => {
     if (period.kind === 'band') return period.slots[row.pos]?.label ?? String(row.x);
     if (period.kind === 'time') return format ? formatValue(row.pos, format) : prettyDate(row.pos);
-    return format ? formatValue(row.pos, format) : formatNumber(row.pos, ',');
+    return formatMeasure(row.pos, format);
   };
-  const candles = placeCandles({
-    rows, kind: period.kind, style, centerOf, yScale, width: bodyWidth, stroke: strokeWidth,
-    increaseColor, decreaseColor, labelOf,
+  const lowestPrice = yTicks.reduce((lowest, tick) => Math.max(lowest, tick.pos), -Infinity);
+  const volumePane = volume && panes.volume && placeVolume(spec, volume, panes.volume, panes.captioned, lowestPrice + labelHeight);
+  const place = (list: readonly ParsedRow[]): Candle[] => placeCandles({
+    rows: list, kind: period.kind, style, centerOf, yScale, width: bodyWidth, stroke: strokeWidth,
+    volume: volumePane, increaseColor, decreaseColor,
   });
-  const base = buildBase({
-    spec, tokens, data, frame, plot, x, xTicks, yScale, yTicks, axisFormat, empty,
-    increaseColor, decreaseColor, legend: !empty && legend !== undefined, sketch,
-  });
+  const candles = place(visible.rows);
+  const base = buildBase({ spec, tokens, data, frame, plot, x, xTicks, yScale, yTicks, axisFormat, empty, legend: legend?.items ?? [], sketch });
+  const priceFormat = lazy(() => spec.format ?? inferPriceFormat(rows));
   return {
     spec,
     tokens,
     frame,
     plot,
+    pricePlot: panes.price,
+    volume: volumePane,
+    averages,
     candles,
-    unrepresented: unrepresented + (rows.length - candles.length),
+    labelOf,
+    beyond: place(visible.beyond),
+    hiddenRows: rows.length - visible.rows.length,
+    zoomAxis: {
+      kind: period.kind, field: spec.encoding.x.field, scale, region: plot,
+      ...(period.domain === period.full ? {} : { full: period.full }),
+      latest: period.kind === 'band' ? slots.length : rows.reduce((latest, row) => Math.max(latest, row.pos), -Infinity),
+      ...(period.kind === 'band' ? { place: (value: unknown) => slots.findIndex((slot) => toKey(slot.raw) === toKey(value)) } : {}),
+    },
+    unrepresented: unrepresented + (visible.rows.length - candles.length),
     axis: period.kind,
     style,
     increaseColor,
     decreaseColor,
-    priceFormat: spec.format ?? inferPriceFormat(rows),
+    get priceFormat() { return priceFormat(); },
     bodyWidth,
     strokeWidth: candles[0]?.stroke ?? strokeWidth,
     yScale,

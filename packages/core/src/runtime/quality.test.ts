@@ -181,6 +181,26 @@ describe('bounded presentation controller', () => {
     expect(selected.spec).toBe(bar);
   });
 
+  it('accepts the little room a fix costs', () => {
+    const paint = vi.fn()
+      .mockReturnValueOnce(report([warning([legend], { code: 'legend-overflow' })]))
+      .mockReturnValueOnce(report([], { plot: { x: 40, y: 20, width: 560, height: 290 } }));
+    expect(runQualityLoop(bar, paint, true, vi.fn()).quality).toMatchObject({ stopReason: 'satisfied', renderPasses: 2 });
+  });
+
+  it('judges the fix for a warning apart from optional tweaks', () => {
+    const optional = warning([legend], { code: 'text-clipped', severity: 'info' });
+    const fixed = vi.fn().mockReturnValueOnce(report([optional, warning()])).mockReturnValueOnce(report([]));
+    const selected = runQualityLoop(bar, fixed, true, vi.fn());
+    expect(selected.spec).toMatchObject({ axes: { x: { labelAngle: 45 } } });
+    expect(selected.spec).not.toHaveProperty('legend');
+
+    const failed = vi.fn().mockReturnValue(report([warning(), optional]));
+    const { quality } = runQualityLoop(bar, failed, true, vi.fn());
+    expect(quality.iterations[1].patches).toEqual([angle]);
+    expect(quality.rejected.map((action) => action.diagnostic)).toEqual(['axis-label-overlap', 'text-clipped']);
+  });
+
   it('recognizes measured improvement without hiding a remaining warning', () => {
     const paint = vi.fn()
       .mockReturnValueOnce(report([warning([angle], { details: { collisions: 10 } })]))

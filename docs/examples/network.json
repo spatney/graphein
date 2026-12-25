@@ -1,0 +1,34 @@
+{
+  "type": "network",
+  "title": "Service dependencies",
+  "data": [
+    { "service": "Web", "calls": "Gateway", "requests": 90, "layer": "Client" },
+    { "service": "Mobile", "calls": "Gateway", "requests": 75, "layer": "Client" },
+    { "service": "Partner API", "calls": "Gateway", "requests": 20, "layer": "Client" },
+    { "service": "Gateway", "calls": "Auth", "requests": 140, "layer": "Service" },
+    { "service": "Gateway", "calls": "Catalog", "requests": 120, "layer": "Service" },
+    { "service": "Gateway", "calls": "Orders", "requests": 80, "layer": "Service" },
+    { "service": "Auth", "calls": "Users DB", "requests": 140, "layer": "Service" },
+    { "service": "Catalog", "calls": "Cache", "requests": 110, "layer": "Service" },
+    { "service": "Catalog", "calls": "Search", "requests": 45, "layer": "Service" },
+    { "service": "Search", "calls": "Catalog", "requests": 15, "layer": "Service" },
+    { "service": "Orders", "calls": "Payments", "requests": 40, "layer": "Service" },
+    { "service": "Payments", "calls": "Orders", "requests": 38, "layer": "Service" },
+    { "service": "Orders", "calls": "Orders DB", "requests": 85, "layer": "Service" },
+    { "service": "Orders", "calls": "Events", "requests": 70, "layer": "Service" },
+    { "service": "Events", "calls": "Email", "requests": 30, "layer": "Service" },
+    { "service": "Events", "calls": "Warehouse", "requests": 70, "layer": "Service" },
+    { "service": "Email", "layer": "Service" },
+    { "service": "Users DB", "layer": "Storage" },
+    { "service": "Orders DB", "layer": "Storage" },
+    { "service": "Cache", "layer": "Storage" },
+    { "service": "Warehouse", "layer": "Storage" }
+  ],
+  "encoding": {
+    "source": { "field": "service" },
+    "target": { "field": "calls" },
+    "value": { "field": "requests", "title": "Requests / s" },
+    "group": { "field": "layer", "title": "Layer" }
+  },
+  "directed": true
+}

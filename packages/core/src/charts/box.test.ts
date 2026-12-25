@@ -89,6 +89,14 @@ describe('box stats and geometry', () => {
     expect(report.evidence?.marks.byKind.box?.drawn).toBe(44);
   });
 
+  it('scales to the whiskers when outliers are hidden', () => {
+    const top = (outliers?: boolean) => Math.max(...build(boxSpec({ outliers })).y.scale.domain);
+    expect(top()).toBeGreaterThanOrEqual(100);
+    expect(top(false)).toBeLessThan(10);
+    // Leaving them out was asked for, so the report doesn't call them clipped.
+    expect(renderReport(boxSpec({ outliers: false }), 640, 400).diagnostics.map((d) => d.code)).not.toContain('marks-clipped');
+  });
+
   it('computes finite quartiles between opposite finite extremes', () => {
     const stats = computeStats([-1e308, 1e308], 'minMax')!;
     expect(stats.q1).toBe(-5e307);
@@ -107,6 +115,24 @@ describe('box interaction', () => {
     expect(hover).not.toBeNull();
     expect(hover?.content.title).toBe('X');
     expect(hover?.content.rows.some((row) => row.label === 'Outliers')).toBe(true);
+  });
+
+  it('titles a Date category in its own format', () => {
+    const model = build(boxSpec({
+      data: [1, 2, 3].map((value) => ({ category: new Date(2024, 0, 1), value })),
+      encoding: { x: { field: 'category', type: 'nominal', format: '%b %Y' }, y: { field: 'value' } },
+    }));
+    const [geom] = computeBoxes(model)!.geoms;
+    expect(buildBoxInteraction(model)?.hitTest(geom.cx, geom.top)?.content.title).toBe('Jan 2024');
+  });
+
+  it('gives a pointer between narrow neighbors to the nearer box', () => {
+    const data = Array.from({ length: 120 }, (_, i) => [1, 2, 3].map((value) => ({ category: i, value }))).flat();
+    const model = build(boxSpec({ data }));
+    const interaction = buildBoxInteraction(model)!;
+    for (const geom of computeBoxes(model)!.geoms.slice(0, 5)) {
+      expect(interaction.pick!(geom.cx, (geom.top + geom.bottom) / 2)).toMatchObject({ tuples: [[geom.xValue]] });
+    }
   });
 
   it('includes the series field in grouped box picks', () => {

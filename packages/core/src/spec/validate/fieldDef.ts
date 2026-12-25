@@ -1,29 +1,25 @@
 import { parseColor } from '../../color/parse';
 import { toPointer } from '../jsonpatch';
-import { AGG_OPS, enumRepair, isObject, warnUnknownKeys, type FieldChecker, type Reporter } from './common';
-
-const FIELD_TYPES = ['quantitative', 'temporal', 'ordinal', 'nominal'];
-const SCALE_TYPES = ['linear', 'log', 'time', 'band', 'point'];
-const FIELD_DEF_KEYS = ['field', 'type', 'aggregate', 'title', 'format', 'scale'];
-const SCALE_KEYS = ['type', 'domain', 'nice', 'zero', 'clamp', 'padding', 'base', 'reverse'];
+import { checkNumber, isObject, type FieldChecker, type Reporter } from './common';
 
 /** Validate an explicit categorical palette without normalizing or repairing it. */
 export function validatePalette(palette: unknown, path: string, err: Reporter): void {
   if (palette === undefined || typeof palette === 'string') return;
-  if (!Array.isArray(palette)) {
-    err(path, '"palette" must be a palette name or a non-empty array of colors.');
+  if (!Array.isArray(palette) && !isObject(palette)) {
+    err(path, '"palette" must be a palette name, a non-empty array of colors, or a color per value.');
     return;
   }
-  if (palette.length === 0) {
+  const entries = Array.isArray(palette) ? palette.map((value, i) => [`[${i}]`, value] as const) : Object.entries(palette).map(([name, value]) => [`.${name}`, value] as const);
+  if (entries.length === 0) {
     err(path, 'A categorical palette must contain at least one color. Choose colors, a named palette, or omit "palette" to use the theme.', { requiresDecision: true });
     return;
   }
-  palette.forEach((value, i) => {
+  for (const [at, value] of entries) {
     const color = typeof value === 'string' ? parseColor(value) : null;
     if (!color || ![color.r, color.g, color.b, color.a].every(Number.isFinite)) {
-      err(`${path}[${i}]`, 'Palette entries must be supported color strings.', { requiresDecision: true });
+      err(`${path}${at}`, 'Palette entries must be supported color strings.', { requiresDecision: true });
     }
-  });
+  }
 }
 
 /** Warn when a theme override opts into an empty palette fallback. */
@@ -37,42 +33,39 @@ export function validateThemePalette(theme: unknown, warn: Reporter): void {
   }
 }
 
-/** Validate a per-channel scale override against the public ScaleConfig shape. */
-export function validateScale(path: string, scale: unknown, err: Reporter, warn: Reporter): void {
-  if (scale === undefined) return;
-  if (!isObject(scale)) {
-    err(path, '"scale" must be an object.');
-    return;
+/** Validate a per-channel scale override. `fieldType` is the channel's declared type, if any. */
+export function validateScale(path: string, scale: unknown, err: Reporter, warn: Reporter, fieldType?: unknown): void {
+  if (!isObject(scale)) return;
+  validateScaleDomain(path, scale, fieldType, err, warn);
+  checkNumber(`${path}.padding`, scale.padding, { min: 0, max: 1 }, err);
+  if (scale.base === 1) err(`${path}.base`, '"base" must be a finite positive number other than 1.');
+  // Each shape parameter belongs to one scale type and does nothing on another.
+  for (const [key, type] of [['base', 'log'], ['exponent', 'pow'], ['constant', 'symlog']] as const) {
+    if (scale[key] === undefined) continue;
+    checkNumber(`${path}.${key}`, scale[key], { above: 0 }, err);
+    if (scale.type !== type) warn(`${path}.${key}`, `"${key}" only applies to a "${type}" scale and is ignored here.`);
   }
-  warnUnknownKeys(path, scale, SCALE_KEYS, warn);
-  if (scale.type !== undefined && !SCALE_TYPES.includes(scale.type as string)) {
-    err(`${path}.type`, `Expected "type" to be one of: ${SCALE_TYPES.join(', ')}.`, enumRepair(`${path}.type`, scale.type, SCALE_TYPES));
-  }
-  validateScaleDomain(path, scale, err, warn);
-  for (const key of ['nice', 'zero', 'clamp', 'reverse'] as const) {
-    if (scale[key] !== undefined && typeof scale[key] !== 'boolean') err(`${path}.${key}`, `"${key}" must be a boolean.`);
-  }
-  if (scale.padding !== undefined && (typeof scale.padding !== 'number' || !Number.isFinite(scale.padding) || scale.padding < 0 || scale.padding > 1)) {
-    err(`${path}.padding`, '"padding" must be a finite number between 0 and 1.');
-  }
-  if (scale.base !== undefined && (typeof scale.base !== 'number' || !Number.isFinite(scale.base) || scale.base <= 0 || scale.base === 1)) {
-    err(`${path}.base`, '"base" must be a finite positive number other than 1.');
+  if (scale.type === 'pow' && scale.exponent === undefined) {
+    warn(`${path}.exponent`, 'A "pow" scale is linear until "exponent" is set (0.5 compresses large values, 2 spreads them).');
   }
 }
 
-function validateScaleDomain(path: string, scale: Record<string, unknown>, err: Reporter, warn: Reporter): void {
+function validateScaleDomain(path: string, scale: Record<string, unknown>, fieldType: unknown, err: Reporter, warn: Reporter): void {
   const domain = scale.domain;
   if (domain === undefined) return;
-  if (!Array.isArray(domain) || domain.length !== 2) {
-    err(`${path}.domain`, '"domain" must be a [min, max] pair or two category values.');
+  if (!Array.isArray(domain) || domain.length === 0) {
+    err(`${path}.domain`, '"domain" must be a [min, max] pair or a list of categories.');
     return;
   }
   const allNumbers = domain.every((v) => typeof v === 'number' && Number.isFinite(v));
-  const allStrings = domain.every((v) => typeof v === 'string');
-  if (!allNumbers && !allStrings) {
-    err(`${path}.domain`, '"domain" must contain either two finite numbers or two strings.');
-  } else if (allNumbers && (domain[0] as number) >= (domain[1] as number)) {
-    err(`${path}.domain`, '"domain" min must be less than max.');
+  const allLabels = domain.every((v) => typeof v === 'string' || v instanceof Date);
+  const categorical = fieldType === 'nominal' || fieldType === 'ordinal' || scale.type === 'band' || scale.type === 'point';
+  if (!allNumbers && !allLabels) {
+    err(`${path}.domain`, '"domain" must contain either finite numbers or strings, not a mix.');
+  } else if (allNumbers && !categorical && domain.length !== 2) {
+    err(`${path}.domain`, 'A continuous "domain" must be exactly [min, max].');
+  } else if (allNumbers && !categorical && domain[0] === domain[1]) {
+    err(`${path}.domain`, '"domain" ends must differ.');
   } else if (scale.type === 'log' && allNumbers && domain.some((v) => (v as number) <= 0)) {
     // A "log" scale needs a strictly positive domain — zero and negatives have
     // no logarithm. Keep this compatibility warning repairable by dropping the
@@ -83,24 +76,29 @@ function validateScaleDomain(path: string, scale: Record<string, unknown>, err: 
   }
 }
 
-/** Validate a FieldDef: field identity, enum-like options, and scale overrides. */
+/**
+ * Other libraries count rows with a bare `{ aggregate: 'count' }`. Counting any
+ * column that is always filled in gives the same number, so point it at one of the
+ * chart's `others`. Returns the definition to validate further.
+ */
+export function nameCounted(path: string, def: unknown, others: readonly unknown[], err: Reporter): unknown {
+  if (!isObject(def) || def.aggregate !== 'count' || def.field !== undefined) return def;
+  const field = others.flatMap((other) => (isObject(other) && typeof other.field === 'string' && !other.aggregate ? [other.field] : []))[0];
+  if (field === undefined) return def;
+  err(`${path}.field`, `"count" needs a "field" too: any column that is always filled in, such as "${field}".`, {
+    fix: [{ op: 'add', path: toPointer(`${path}.field`), value: field }],
+  });
+  return { ...def, field };
+}
+
+/** Validate a FieldDef: that its field exists, and its scale overrides. */
 export function validateFieldDef(path: string, def: unknown, checkField: FieldChecker, err: Reporter, warn: Reporter): void {
   if (!isObject(def)) {
     err(path, 'Encoding channels must be field definition objects.');
     return;
   }
-  warnUnknownKeys(path, def, FIELD_DEF_KEYS, warn);
   checkField(`${path}.field`, def.field);
-  if (def.type !== undefined && !FIELD_TYPES.includes(def.type as string)) {
-    err(`${path}.type`, `Expected "type" to be one of: ${FIELD_TYPES.join(', ')}.`, enumRepair(`${path}.type`, def.type, FIELD_TYPES));
-  }
-  if (def.aggregate !== undefined && !AGG_OPS.includes(def.aggregate as string)) {
-    err(`${path}.aggregate`, `Expected "aggregate" to be one of: ${AGG_OPS.join(', ')}.`, enumRepair(`${path}.aggregate`, def.aggregate, AGG_OPS));
-  }
-  for (const key of ['title', 'format'] as const) {
-    if (def[key] !== undefined && typeof def[key] !== 'string') err(`${path}.${key}`, `"${key}" must be a string.`);
-  }
-  validateScale(`${path}.scale`, def.scale, err, warn);
+  validateScale(`${path}.scale`, def.scale, err, warn, def.type);
 }
 
 /** A ValueRef is a literal number or { field, aggregate? } (kpi/gauge/bullet). */
@@ -109,16 +107,7 @@ export function validateValueRef(path: string, ref: unknown, label: string, requ
     if (required) err(path, `"${label}" requires a "${path}" (a number or { field, aggregate? }).`);
     return;
   }
-  if (isObject(ref)) {
-    checkField(`${path}.field`, ref.field);
-    if (ref.aggregate !== undefined && !AGG_OPS.includes(ref.aggregate as string)) {
-      err(`${path}.aggregate`, `Expected "aggregate" to be one of: ${AGG_OPS.join(', ')}.`, enumRepair(`${path}.aggregate`, ref.aggregate, AGG_OPS));
-    }
-  } else if (typeof ref !== 'number') {
-    err(path, `"${path}" must be a number or an object with a "field".`);
-  } else if (!Number.isFinite(ref)) {
-    err(path, `"${path}" must be a finite number.`);
-  }
+  if (isObject(ref)) checkField(`${path}.field`, ref.field);
 }
 
 /** Shared validation for histogram bins and the declarative bin transform. */

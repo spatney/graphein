@@ -121,6 +121,21 @@ describe('@graphein/react <Chart>', () => {
     act(() => root.unmount());
   });
 
+  it('leaves the chart alone when a re-render says the same thing', () => {
+    const root = createRoot(document.createElement('div'));
+    const data = [{ a: 'x', b: 1 }];
+    const inline = (): ChartSpec => ({ ...specOf('A'), data });
+    act(() => root.render(createElement(Chart, { spec: inline() })));
+    act(() => root.render(createElement(Chart, { spec: inline() })));
+    const instance = lastInstance();
+    expect(instance.update).not.toHaveBeenCalled();
+    // Rows pushed onto the same array are a change, whatever React would make of it.
+    data.push({ a: 'y', b: 2 });
+    act(() => root.render(createElement(Chart, { spec: inline() })));
+    expect(instance.update).toHaveBeenCalledTimes(1);
+    act(() => root.unmount());
+  });
+
   it('destroys the chart on unmount', () => {
     const container = document.createElement('div');
     document.body.appendChild(container);

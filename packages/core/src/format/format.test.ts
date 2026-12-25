@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
-import { formatNumber } from './number';
+import { formatNumber, isNumberFormat } from './number';
 import { formatDate, smartDate } from './date';
-import { formatValue, formatCountUp } from './index';
+import { figurePrinter, formatFigure, formatStep, formatValue, formatCountUp, tickFormat } from './index';
 
 describe('format/number', () => {
   it('groups thousands', () => {
@@ -42,6 +42,33 @@ describe('format/number', () => {
     expect(formatNumber(NaN)).toBe('');
   });
 
+  it('keeps the decimals a value is written with, and five digits of a computed one', () => {
+    expect([1.0845, 1013.2541, 151.23].map((value) => formatNumber(value))).toEqual(['1.0845', '1013.2541', '151.23']);
+    expect([27.345678912, 1 / 3, 1234.56789, 0.00012345678].map((value) => formatNumber(value))).toEqual(['27.346', '0.33333', '1234.57', '0.00012346']);
+  });
+
+  it('rounds figures to the digits that matter', () => {
+    expect([260750.07, 1234.567, 27.3456, 0.27349, 0, -12345.6].map((value) => formatFigure(value))).toEqual(['260,750', '1,234.57', '27.35', '0.273', '0', '-12,346']);
+    expect(formatFigure(260750.07, '$,.2f')).toBe('$260,750.07');
+    // Read side by side, they have the decimals of the largest one, but a small one keeps two digits.
+    const labels = (values: number[], hint?: string): string[] => values.map(figurePrinter(values, hint));
+    expect(labels([41015.25, 6533.5, 42.42, 6.25, 0.04, NaN])).toEqual(['41,015', '6,534', '42', '6.3', '0.04', '']);
+    expect(labels([9294.7, 0.27349, -0.0534])).toEqual(['9,294.7', '0.27', '-0.053']);
+    expect(labels([0.27349, 0.0213])).toEqual(['0.273', '0.021']);
+    expect(labels([1e-300, 2e-301])).toEqual(['1e-300', '2e-301']);
+    expect(labels([41015.25, 6533.5], ',.1f')).toEqual(['41,015.3', '6,533.5']);
+  });
+
+  it('writes ticks without decimals none of them has, unless the axis asks for them', () => {
+    expect(tickFormat(undefined, '$,.2f', [0, 2000, 4000])).toBe('$,.0f');
+    expect(tickFormat(undefined, '$,.2f', [0, 0.5, 1])).toBe('$,.2f');
+    expect(tickFormat(undefined, '.1%', [0, 0.05, 0.1])).toBe('.0%');
+    expect(tickFormat(undefined, '.1%', [0, 0.025, 0.05])).toBe('.1%');
+    expect(tickFormat('$,.2f', '$,.0f', [0, 2000])).toBe('$,.2f');
+    expect(tickFormat(undefined, '%b %Y', [0])).toBe('%b %Y');
+    expect(tickFormat(undefined, undefined, [0])).toBeUndefined();
+  });
+
   it('keeps tiny nonzero values visible without overriding explicit precision', () => {
     expect(formatNumber(1e-7)).toBe('1e-7');
     expect(formatNumber(-1.234567e-10)).toBe('-1.23457e-10');
@@ -60,6 +87,36 @@ describe('format/number', () => {
     expect(formatNumber(-0.0001, '.0%')).toBe('0%');
     expect(formatNumber(-0.0001, '$.2f')).toBe('$0.00');
     expect(formatNumber(-0.01, '.2f')).toBe('-0.01');
+  });
+
+  it.each([
+    [12.5, '+.1f', '+12.5'],
+    [-1234.5, '(,.1f', '(1,234.5)'],
+    [1234.5, '€,.2f', '€1,234.50'],
+    [1234.5, 'US$,.0f', 'US$1,235'],
+    [12.3401, '.3~f', '12.34'],
+    [1500, '~s', '1.5k'],
+    [12.5, '.1f ms', '12.5 ms'],
+    [12.5, '.1f%', '12.5%'],
+    [2.5, '.1fx', '2.5x'],
+    [1145, '$,.0fK', '$1,145K'],
+    [1234.5, '#,##0.00', '1,234.50'],
+    [0.426, '0.0%', '42.6%'],
+    [1234.5, '$0,0', '$1,235'],
+    [1200, '0.0a', '1.2k'],
+    [2.5, '0.0x', '2.5x'],
+    [1145, '#,##0 "kg"', '1,145 kg'],
+  ])('formats %s with "%s"', (value, format, expected) => {
+    expect(formatNumber(value, format)).toBe(expected);
+  });
+
+  it('does not take words or calendar patterns for number formats', () => {
+    expect(['fixed', 'day', 'decimal', 'd MMM yyyy', 'd/M/yy'].map(isNumberFormat)).toEqual([false, false, false, false, false]);
+  });
+
+  it('knows the smallest step a format can tell apart', () => {
+    expect(['d', ',.0f', '.2f', '.0%', '0.0'].map(formatStep)).toEqual([1, 1, 0.01, 0.01, 0.1]);
+    expect(formatStep('.2s')).toBe(0);
   });
 
   describe('formatCountUp', () => {
@@ -114,12 +171,18 @@ describe('format/date', () => {
     expect(formatDate(d, '%b %e, %Y')).toBe('Jan 5, 2024');
     expect(formatDate(d, '%H:%M')).toBe('14:30');
     expect(formatDate(d, '%I:%M %p')).toBe('02:30 PM');
+    expect(formatDate(d, '%-m/%-d, %-I %p')).toBe('1/5, 2 PM');
+    expect(formatDate(d, 'Q%q %Y, week %V')).toBe('Q1 2024, week 01');
   });
 
   it('smartDate picks granularity from the step', () => {
     expect(smartDate(d, 2 * 60 * 1000)).toBe('14:30');
     expect(smartDate(d, 5 * 24 * 60 * 60 * 1000)).toBe('Jan 5');
     expect(smartDate(d, 60 * 24 * 60 * 60 * 1000)).toBe('Jan 2024');
+  });
+
+  it('names the day at midnight on an hourly axis', () => {
+    expect(smartDate(new Date(2024, 0, 6), 6 * 60 * 60 * 1000)).toBe('Jan 6');
   });
 });
 
@@ -153,5 +216,10 @@ describe('format/formatValue', () => {
     expect(formatValue('not a number', '.2f')).toBe('not a number');
     expect(formatValue('00123')).toBe('00123');
     expect(formatValue('2024-05-03', '%Y')).toBe('2024');
+  });
+
+  it('reads a four-digit number as a year when the format asks for one', () => {
+    expect(formatValue(2024, '%Y')).toBe('2024');
+    expect(formatValue(new Date(2024, 4, 1).getTime(), '%Y')).toBe('2024');
   });
 });

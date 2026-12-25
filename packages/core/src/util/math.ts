@@ -33,8 +33,16 @@ export function sum(values: readonly number[]): number {
   return total;
 }
 
+/** Finite values in ascending order. Typed arrays sort numerically without a comparator call per pair. */
+export function sortedFinite(values: ArrayLike<number>): Float64Array {
+  const out = new Float64Array(values.length);
+  let n = 0;
+  for (let i = 0; i < values.length; i++) if (Number.isFinite(values[i])) out[n++] = values[i];
+  return out.subarray(0, n).sort();
+}
+
 /** Type-7 quantile over a pre-sorted ascending numeric array. */
-export function quantileSorted(sorted: readonly number[], p: number): number {
+export function quantileSorted(sorted: ArrayLike<number>, p: number): number {
   if (sorted.length === 0) return NaN;
   if (sorted.length === 1) return sorted[0];
   const clamped = clamp(p, 0, 1);
@@ -47,12 +55,11 @@ export function quantileSorted(sorted: readonly number[], p: number): number {
 
 /** Median of finite numeric values, or NaN when there are none. */
 export function median(values: readonly number[]): number {
-  const sorted = values.filter(Number.isFinite).sort((a, b) => a - b);
-  return quantileSorted(sorted, 0.5);
+  return quantileSorted(sortedFinite(values), 0.5);
 }
 
 /** Median over a pre-sorted ascending numeric array, or NaN when empty. */
-export function medianSorted(sorted: readonly number[]): number {
+export function medianSorted(sorted: ArrayLike<number>): number {
   return quantileSorted(sorted, 0.5);
 }
 
@@ -78,7 +85,7 @@ export function stableSum(values: readonly number[], divisor = 1): number | null
 
 /** Tukey 1.5×IQR outlier fences for finite values, or null when not meaningful. */
 export function tukeyFences(values: readonly number[]): { q1: number; q3: number; iqr: number; lo: number; hi: number } | null {
-  const sorted = values.filter(Number.isFinite).sort((a, b) => a - b);
+  const sorted = sortedFinite(values);
   if (sorted.length < 4) return null;
   const q1 = quantileSorted(sorted, 0.25);
   const q3 = quantileSorted(sorted, 0.75);

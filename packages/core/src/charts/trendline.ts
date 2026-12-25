@@ -1,29 +1,30 @@
 /**
- * Derived trendlines for cartesian charts — a linear line of best fit overlaid
- * on a scatter, line, or area plot via `spec.trendline`.
+ * Derived trendlines for cartesian charts — a curve of best fit overlaid on a
+ * scatter, line, or area plot via `spec.trendline`.
  *
- * The regression is computed from the already-resolved `CartesianModel` series
- * (one fit per group, or a single overall fit), and the fitted line is stroked
- * across each group's x-extent. Marks land on the marks canvas; optional `R²`
- * labels live in the HTML overlay (or are painted to canvas when headless),
- * mirroring how `annotations` render. Pure presentation — no data reshaping.
+ * The model has already fitted the curves (see runtime/trends.ts); this strokes
+ * each one across its x-extent, over its shaded confidence interval if it has
+ * one. Marks land on the marks canvas; optional labels live in the HTML overlay
+ * (or are painted to canvas when headless), mirroring how `annotations` render.
  */
 
 import type { Surface } from '../render/surface';
 import type { CartesianModel } from '../runtime/cartesian';
 import type { TrendlineConfig } from '../spec/types';
-import type { Rect } from '../types';
-import { linearRegression, type RegressionFit } from '../analyze/regression';
+import type { Point, Rect } from '../types';
+import { resolveTrendline, trendsOf, type Trend } from '../runtime/trends';
 import { parseColor, rgbaToCss } from '../color';
+import { lttbRun } from '../decimate';
+import { area, type AreaPoint } from '../shape';
 import { fontString, measureText } from '../render/text';
-import { CHROME_VISIBLE, chromeEntrance, chromeMorph, revealAt, stashChrome, visibleItems } from '../render/chromeMotion';
-import { accessor, toDate, toNumber } from '../util/data';
+import { blendByKey, CHROME_VISIBLE, chromeEntrance, chromeMorph, revealAt, stashChrome, visibleItems } from '../render/chromeMotion';
 import { crisp } from '../util/math';
 import { morphedModel } from '../axes/morph';
 import { addOverlayText } from './chrome';
 import { spreadCenters } from './labelLayout';
 import { contrastTarget, knownBackdrop, toneForContrast } from './legibility';
 import { lerp, mixColor, switchAt } from './morphFrame';
+import { formatNumber, word } from '../format';
 
 /**
  * Defaults that make a fit read as a derived overlay rather than another data
@@ -32,6 +33,8 @@ import { lerp, mixColor, switchAt } from './morphFrame';
 const DEFAULT_STROKE_WIDTH = 1.5;
 const DEFAULT_STROKE_DASH = [6, 4];
 const DEFAULT_OPACITY = 0.85;
+/** Opacity of a shaded confidence interval. */
+const BAND_OPACITY = 0.14;
 
 /** R² badge geometry: a knockout pill in the plot background behind the text. */
 const LABEL_PAD_X = 4;
@@ -41,14 +44,13 @@ const TRENDLINES = 'trendlines';
 /** Stash name of the R² badges (an entrance fades them in place; see chromeMotion's fadeChrome). */
 export const TREND_LABELS = 'trendlines:labels';
 
-/** A fitted line as drawn, keyed by its group so a morph can carry it to the new fit. */
-interface TrendSegment {
+/** A fitted curve as drawn, keyed by its group so a morph can carry it to the new fit. */
+interface TrendPath {
   key: string;
   color: string;
-  x0: number;
-  y0: number;
-  x1: number;
-  y1: number;
+  points: Point[];
+  /** Edges of the confidence interval, aligned to `points`. */
+  band?: AreaPoint[];
   alpha: number;
   /** Stroke style, kept so a line whose trendline was switched off can still fade out. */
   width: number;
@@ -56,119 +58,91 @@ interface TrendSegment {
   opacity: number;
 }
 
-/**
- * Pair two frames' items by key: shared ones interpolate via `mix`, new ones
- * fade in where they land, and gone ones fade out where they were (first, so
- * they paint beneath).
- */
-function blendByKey<T extends { key: string; alpha: number }>(from: readonly T[], to: readonly T[], t: number, mix: (a: T, b: T) => T): T[] {
-  const before = new Map(from.map((item) => [item.key, item]));
-  const now = new Set(to.map((item) => item.key));
-  return [
-    ...from.filter((item) => !now.has(item.key)).map((item) => ({ ...item, alpha: item.alpha * (1 - t) })),
-    ...to.map((item) => {
-      const prev = before.get(item.key);
-      return prev ? { ...mix(prev, item), alpha: lerp(prev.alpha, item.alpha, t) } : { ...item, alpha: item.alpha * t };
-    }),
-  ];
-}
 const TEXT_CONTRAST_MIN = 4.5;
 
-interface ResolvedTrendline {
-  method: 'linear';
-  /** undefined = auto (per-group when the chart splits into series). */
-  groupBy: boolean | undefined;
-  label: boolean;
-  color: string | undefined;
-  strokeWidth: number;
-  strokeDash: number[];
-  /** Stroke opacity: translucent by default, opaque for an explicit color. */
-  opacity: number;
-}
-
-interface TrendGroup {
-  /** The group's identity: its series key, or 'all' for a single overall fit. */
-  key: string;
-  color: string;
-  fit: RegressionFit;
-  xMin: number;
-  xMax: number;
-}
-
-/** Resolve a `trendline` field (boolean | config) to a settled config, or null. */
-function resolveTrendline(value: unknown): ResolvedTrendline | null {
+/** The `trendline` option with its styling defaults, or null when the chart has none. */
+function trendStyle(model: CartesianModel): Required<Pick<TrendlineConfig, 'label' | 'strokeWidth' | 'strokeDash'>> & { opacity: number } | null {
+  const value = (model.spec as { trendline?: boolean | TrendlineConfig }).trendline;
   if (!value) return null;
-  const cfg = (typeof value === 'object' ? value : {}) as TrendlineConfig;
+  const config = typeof value === 'object' ? value : {};
   return {
-    method: 'linear',
-    groupBy: cfg.groupBy,
-    label: cfg.label ?? false,
-    color: cfg.color,
-    strokeWidth: cfg.strokeWidth ?? DEFAULT_STROKE_WIDTH,
-    strokeDash: cfg.strokeDash ?? DEFAULT_STROKE_DASH,
-    opacity: cfg.color === undefined ? DEFAULT_OPACITY : 1,
+    label: config.label ?? false,
+    strokeWidth: config.strokeWidth ?? DEFAULT_STROKE_WIDTH,
+    strokeDash: config.strokeDash ?? DEFAULT_STROKE_DASH,
+    opacity: config.color === undefined ? DEFAULT_OPACITY : 1,
   };
 }
 
-/** Coerce an x value to its numeric domain position (epoch ms for time scales). */
-function xToNum(model: CartesianModel, value: unknown): number {
-  if (model.x.kind === 'time') {
-    const d = toDate(value);
-    return d ? d.getTime() : NaN;
-  }
-  return toNumber(value);
-}
-
-/** Fit one regression per group (or a single overall fit) from the model rows. */
-function trendGroups(model: CartesianModel, cfg: ResolvedTrendline): TrendGroup[] {
-  const readX = accessor(model.x.field);
-  const readY = accessor(model.y.field ?? '');
-  const grouped = cfg.groupBy ?? model.series.length > 1;
-  const muted = cfg.color ?? model.tokens.color.textMuted;
-
-  const buckets = grouped
-    ? model.series.map((s) => ({ key: s.key, color: cfg.color ?? s.color, rows: s.rows }))
-    : [{ key: 'all', color: muted, rows: model.series.flatMap((s) => s.rows) }];
-
-  const out: TrendGroup[] = [];
-  for (const bucket of buckets) {
-    const xs: number[] = [];
-    const ys: number[] = [];
-    for (const row of bucket.rows) {
-      const xn = xToNum(model, readX(row));
-      const yn = toNumber(readY(row));
-      if (!Number.isFinite(xn) || !Number.isFinite(yn)) continue;
-      xs.push(xn);
-      ys.push(yn);
+/** Each curve in pixels, without the points its scales can't place. */
+function trendPaths(model: CartesianModel): TrendPath[] {
+  const style = trendStyle(model);
+  const xScale = model.x.continuous;
+  if (!style || !xScale) return [];
+  const out: TrendPath[] = [];
+  for (const { key, color, curve } of trendsOf(model)) {
+    // A straight fit bends on a log axis, so its two ends don't describe it there.
+    const { x, y } = curve.x.length === 2 && bends(model) ? subdivided(curve) : curve;
+    const points: Point[] = [];
+    const band: AreaPoint[] = [];
+    for (let i = 0; i < x.length; i++) {
+      const at = { x: xScale.map(x[i]), y: model.y.scale.map(y[i]) };
+      if (!Number.isFinite(at.x) || !Number.isFinite(at.y)) continue;
+      points.push(at);
+      if (curve.lo && curve.hi) band.push({ x: at.x, y0: model.y.scale.map(curve.lo[i]), y1: model.y.scale.map(curve.hi[i]) });
     }
-    const fit = linearRegression(xs, ys);
-    if (!fit) continue;
-    out.push({ key: bucket.key, color: bucket.color, fit, xMin: Math.min(...xs), xMax: Math.max(...xs) });
+    if (points.length < 2) continue;
+    out.push({
+      key,
+      color,
+      points: points.length > model.plot.width * 2 ? lttbRun(points, Math.ceil(model.plot.width), (p) => p.x, (p) => p.y) : points,
+      ...(band.length ? { band } : {}),
+      alpha: 1,
+      width: style.strokeWidth,
+      dash: style.strokeDash,
+      opacity: style.opacity,
+    });
   }
   return out;
 }
 
-/** The pixel segment of each group's fit, skipping fits the scales can't place. */
-function trendSegments(model: CartesianModel, cfg: ResolvedTrendline, groups: readonly TrendGroup[]): TrendSegment[] {
-  const out: TrendSegment[] = [];
-  for (const g of groups) {
-    const x0 = model.x.pixel(g.xMin);
-    const x1 = model.x.pixel(g.xMax);
-    const y0 = model.y.pixel(g.fit.predict(g.xMin));
-    const y1 = model.y.pixel(g.fit.predict(g.xMax));
-    if (
-      x0 == null ||
-      x1 == null ||
-      !Number.isFinite(x0) ||
-      !Number.isFinite(x1) ||
-      !Number.isFinite(y0) ||
-      !Number.isFinite(y1)
-    ) {
-      continue;
-    }
-    out.push({ key: g.key, color: g.color, x0, y0, x1, y1, alpha: 1, width: cfg.strokeWidth, dash: cfg.strokeDash, opacity: cfg.opacity });
-  }
-  return out;
+function bends(model: CartesianModel): boolean {
+  const { x, y } = model.spec.encoding;
+  return [x.scale?.type, y.scale?.type].some((type) => type !== undefined && type !== 'linear' && type !== 'time');
+}
+
+function subdivided({ x, y }: { x: Float64Array; y: Float64Array }): { x: number[]; y: number[] } {
+  const steps = Array.from({ length: 65 }, (_, i) => i / 64);
+  return { x: steps.map((t) => lerp(x[0], x[1], t)), y: steps.map((t) => lerp(y[0], y[1], t)) };
+}
+
+/** `points` re-spaced to `count`, so curves of different resolution can be blended. */
+function resampled<T extends object>(points: readonly T[], count: number): T[] {
+  if (points.length === count) return [...points];
+  return Array.from({ length: count }, (_, i) => {
+    const at = (i * (points.length - 1)) / Math.max(1, count - 1);
+    const from = points[Math.floor(at)];
+    const to = points[Math.ceil(at)];
+    return blended(from, to, at - Math.floor(at));
+  });
+}
+
+function blended<T extends object>(from: T, to: T, t: number): T {
+  return Object.fromEntries(
+    Object.entries(to).map(([key, value]) => [key, lerp((from as Record<string, number>)[key], value as number, t)]),
+  ) as T;
+}
+
+function blendPath(a: TrendPath, b: TrendPath, t: number): TrendPath {
+  const mix = <T extends object>(from: readonly T[], to: readonly T[]): T[] => {
+    const start = resampled(from, to.length);
+    return to.map((point, i) => blended(start[i], point, t));
+  };
+  return {
+    ...b,
+    points: mix(a.points, b.points),
+    ...(a.band && b.band ? { band: mix(a.band, b.band) } : {}),
+    color: mixColor(a.color, b.color, t),
+  };
 }
 
 /** Round caps would swallow the gaps of a dash pattern; keep them for solid lines and zero-length "dot" dashes. */
@@ -178,78 +152,53 @@ function capFor(dash: readonly number[]): CanvasLineCap {
 }
 
 /**
- * Stroke the fitted line(s) on the marks canvas, clipped to the plot. Call after
+ * Stroke the fitted curve(s) on the marks canvas, clipped to the plot. Call after
  * the chart's data marks so the trendline sits on top. No-op unless the spec
  * opts in via `trendline` and the x-axis is continuous/temporal. While a morph
- * is drawing, each group's line glides to its new fit (lines that appear or go
- * away fade); during an entrance the lines draw on once the marks are mostly in.
+ * is drawing, each group's curve glides to its new fit (ones that appear or go
+ * away fade); during an entrance they draw on once the marks are mostly in.
  */
 export function drawTrendlines(surface: Surface, model: CartesianModel): void {
-  const cfg = resolveTrendline((model.spec as { trendline?: unknown }).trendline);
-  const usable = !!cfg && model.x.kind !== 'band' && model.x.kind !== 'point';
-  const groups = usable ? trendGroups(model, cfg) : [];
-  const segments = cfg ? trendSegments(model, cfg, groups) : [];
-  const morph = chromeMorph<TrendSegment[]>(surface, TRENDLINES);
+  const paths = trendPaths(model);
+  const morph = chromeMorph<TrendPath[]>(surface, TRENDLINES);
   if (morph) {
-    const drawn = visibleItems(blendByKey(morph.from, segments, morph.t, (a, b) => ({
-      ...b,
-      x0: lerp(a.x0, b.x0, morph.t),
-      y0: lerp(a.y0, b.y0, morph.t),
-      x1: lerp(a.x1, b.x1, morph.t),
-      y1: lerp(a.y1, b.y1, morph.t),
-      color: mixColor(a.color, b.color, morph.t),
-    })));
+    const drawn = visibleItems(blendByKey(morph.from, paths, morph.t, (a, b) => blendPath(a, b, morph.t)));
     stashChrome(surface, TRENDLINES, drawn);
-    paintTrendSegments(surface.marks.ctx, morphedModel(surface, model).plot, drawn);
+    paintTrendPaths(surface.marks.ctx, morphedModel(surface, model).plot, drawn);
     return;
   }
   const entrance = chromeEntrance(surface);
   const reveal = entrance == null ? 1 : revealAt(entrance, 0.45, 1);
   // Mid-entrance, record how far the lines have drawn on, so an interrupting update fades on from there.
-  stashChrome(surface, TRENDLINES, reveal < 1 ? segments.map((s) => ({ ...s, alpha: reveal })) : segments);
-  if (!cfg || !usable || groups.length === 0) return;
-  if (!(reveal > 0)) return;
-  const ctx = surface.marks.ctx;
-  const { plot } = model;
-
-  ctx.save();
-  ctx.beginPath();
+  stashChrome(surface, TRENDLINES, reveal < 1 ? paths.map((path) => ({ ...path, alpha: reveal })) : paths);
   // Entering trendlines draw on from the left.
-  ctx.rect(plot.x, plot.y, reveal < 1 ? plot.width * reveal : plot.width, plot.height);
-  ctx.clip();
-  ctx.lineWidth = cfg.strokeWidth;
-  ctx.setLineDash(cfg.strokeDash);
-  ctx.lineCap = capFor(cfg.strokeDash);
-  ctx.globalAlpha = cfg.opacity;
-
-  for (const s of segments) {
-    ctx.strokeStyle = s.color;
-    ctx.beginPath();
-    ctx.moveTo(s.x0, crisp(s.y0));
-    ctx.lineTo(s.x1, crisp(s.y1));
-    ctx.stroke();
-  }
-
-  ctx.restore();
+  if (reveal > 0) paintTrendPaths(surface.marks.ctx, { ...model.plot, width: model.plot.width * reveal }, paths);
 }
 
-/** Paint morphing trendline segments, each at its own opacity, clipped to the (moving) plot. */
-function paintTrendSegments(ctx: CanvasRenderingContext2D, plot: Rect, segments: readonly TrendSegment[]): void {
-  if (segments.length === 0) return;
+function paintTrendPaths(ctx: CanvasRenderingContext2D, clip: Rect, paths: readonly TrendPath[]): void {
+  if (paths.length === 0) return;
   ctx.save();
   ctx.beginPath();
-  ctx.rect(plot.x, plot.y, plot.width, plot.height);
+  ctx.rect(clip.x, clip.y, clip.width, clip.height);
   ctx.clip();
-  for (const s of segments) {
-    if (!(s.alpha > 0.002)) continue;
-    ctx.lineWidth = s.width;
-    ctx.setLineDash(s.dash);
-    ctx.lineCap = capFor(s.dash);
-    ctx.globalAlpha = s.opacity * Math.min(1, s.alpha);
-    ctx.strokeStyle = s.color;
+  for (const { band, color, alpha } of paths) {
+    if (!band) continue;
+    ctx.globalAlpha = BAND_OPACITY * Math.min(1, alpha);
+    ctx.fillStyle = color;
     ctx.beginPath();
-    ctx.moveTo(s.x0, crisp(s.y0));
-    ctx.lineTo(s.x1, crisp(s.y1));
+    area()(band, ctx);
+    ctx.fill();
+  }
+  for (const { points, color, alpha, width, dash, opacity } of paths) {
+    ctx.lineWidth = width;
+    ctx.setLineDash(dash);
+    ctx.lineCap = capFor(dash);
+    ctx.globalAlpha = opacity * Math.min(1, alpha);
+    ctx.strokeStyle = color;
+    ctx.beginPath();
+    // Snapping keeps a level line sharp; on a curve it would show as steps.
+    const snap = points.length === 2 ? crisp : (y: number) => y;
+    points.forEach((p, i) => (i === 0 ? ctx.moveTo(p.x, snap(p.y)) : ctx.lineTo(p.x, snap(p.y))));
     ctx.stroke();
   }
   ctx.restore();
@@ -269,26 +218,27 @@ interface TrendLabel {
   alpha: number;
 }
 
+/** What a badge says: how well the curve fits, or for a moving average what it averages. */
+function trendText(model: CartesianModel, trend: Trend): string {
+  const { method, window } = resolveTrendline(model.spec)!;
+  return method === 'movingAverage' ? word('{n}-point average', { n: window }) : `R\u00B2=${formatNumber(trend.curve.r2, '.2f')}`;
+}
+
 /**
- * Place one `R²` badge per fit near its line end: past the end when there is
- * room, otherwise just inside it on the side away from the incoming line, so
- * the badge never sits on its own trendline.
+ * Place one badge per fit near its line end: past the end when there is room,
+ * otherwise just inside it on the side away from the incoming line, so the badge
+ * never sits on its own trendline.
  */
 function placeTrendLabel(
   model: CartesianModel,
-  g: TrendGroup,
+  { key, points }: TrendPath,
+  text: string,
   font: string,
   size: number,
   color: string,
-): TrendLabel | null {
+): TrendLabel {
   const { plot } = model;
-  const x0 = model.x.pixel(g.xMin);
-  const x1 = model.x.pixel(g.xMax);
-  const y0 = model.y.pixel(g.fit.predict(g.xMin));
-  const y1 = model.y.pixel(g.fit.predict(g.xMax));
-  if (x1 == null || !Number.isFinite(x1) || !Number.isFinite(y1)) return null;
-
-  const text = `R\u00B2=${g.fit.r2.toFixed(2)}`;
+  const { x: x1, y: y1 } = points[points.length - 1];
   const width = measureText(text, font).width + LABEL_PAD_X * 2;
   const height = Math.max(size + LABEL_PAD_Y * 2, size * 1.2);
   const right = plot.x + plot.width;
@@ -299,13 +249,14 @@ function placeTrendLabel(
     cy = y1;
   } else {
     cx = x1 - LABEL_GAP - width / 2;
-    const falling = x0 != null && Number.isFinite(x0) && Number.isFinite(y0) && y1 - y0 > 0.5;
-    cy = falling ? y1 + 3 + height / 2 : y1 - 3 - height / 2;
+    // Judge the slope over the stretch the badge covers; earlier bends don't matter to it.
+    const before = [...points].reverse().find((p) => p.x <= x1 - width) ?? points[0];
+    cy = y1 - before.y > 0.5 ? y1 + 3 + height / 2 : y1 - 3 - height / 2;
   }
   const clampTo = (v: number, lo: number, hi: number) => (lo > hi ? (lo + hi) / 2 : Math.min(hi, Math.max(lo, v)));
   cx = clampTo(cx, plot.x + width / 2, right - width / 2);
   cy = clampTo(cy, plot.y + height / 2, plot.y + plot.height - height / 2);
-  return { key: g.key, text, color, cx, cy, width, height, alpha: 1 };
+  return { key, text, color, cx, cy, width, height, alpha: 1 };
 }
 
 /**
@@ -342,7 +293,7 @@ function decollide(labels: TrendLabel[], plot: Rect): { kept: TrendLabel[]; drop
 }
 
 /**
- * Add `R²` badges for each fitted line to the HTML overlay (or paint them to
+ * Add a badge for each fitted line to the HTML overlay (or paint them to
  * canvas when headless). Each sits on a knockout pill in the plot background,
  * in its series hue darkened/lightened just enough to read, and badges are
  * de-collided and recorded in the label ledger. Call after
@@ -351,11 +302,9 @@ function decollide(labels: TrendLabel[], plot: Rect): { kept: TrendLabel[]; drop
  * let an entrance hold them back until the lines have drawn on.
  */
 export function drawTrendlineLabels(surface: Surface, model: CartesianModel): HTMLElement[] {
-  const cfg = resolveTrendline((model.spec as { trendline?: unknown }).trendline);
-  const usable = !!cfg && cfg.label && model.x.kind !== 'band' && model.x.kind !== 'point';
-  const groups = usable ? trendGroups(model, cfg) : [];
+  const paths = trendStyle(model)?.label ? trendPaths(model) : [];
   const morph = chromeMorph<TrendLabel[]>(surface, TREND_LABELS);
-  if (groups.length === 0 && !morph) {
+  if (paths.length === 0 && !morph) {
     stashChrome(surface, TREND_LABELS, []);
     return [];
   }
@@ -369,14 +318,12 @@ export function drawTrendlineLabels(surface: Surface, model: CartesianModel): HT
   const pillColor = parseColor(pillBackground);
 
   let kept: TrendLabel[] = [];
-  if (groups.length > 0) {
-    const labels: TrendLabel[] = [];
+  if (paths.length > 0) {
     const toward = contrastTarget(pillColor, tokens);
-    for (const g of groups) {
-      const color = toneForContrast(g.color, toward, pillColor, TEXT_CONTRAST_MIN);
-      const label = placeTrendLabel(model, g, font, size, color);
-      if (label) labels.push(label);
-    }
+    const trends = new Map(trendsOf(model).map((trend) => [trend.key, trend]));
+    const labels = paths.map((path) =>
+      placeTrendLabel(model, path, trendText(model, trends.get(path.key)!), font, size, toneForContrast(path.color, toward, pillColor, TEXT_CONTRAST_MIN)),
+    );
     const placed = decollide(labels, plot);
     kept = placed.kept;
     surface.labels?.omit({ role: 'annotation', reason: 'space', required: false, count: placed.dropped, path: '/trendline/label' });

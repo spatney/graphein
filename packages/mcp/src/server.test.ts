@@ -1,17 +1,24 @@
-import { describe, it, expect } from 'vitest';
+import { mkdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { join } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { afterAll, beforeAll, describe, it, expect } from 'vitest';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { InMemoryTransport } from '@modelcontextprotocol/sdk/inMemory.js';
 import { renderChart } from '@graphein/node';
 import {
   critiqueChartHandler,
+  getChartSchemaHandler,
   listChartTypesHandler,
   renderChartHandler,
   validateChartHandler,
   repairChartHandler,
   recommendChartHandler,
+  recommendDashboardHandler,
   summarizeChartHandler,
+  transformDataHandler,
 } from './handlers.js';
 import { createServer } from './create-server.js';
+import { resolveFileAccess } from './files.js';
 
 const lineSpec = {
   type: 'line',
@@ -258,13 +265,123 @@ describe('handlers', () => {
       expect(line.requiredChannels).toEqual(expect.arrayContaining(['x', 'y']));
       expect(line.example.type).toBe('line');
       expect(Array.isArray(line.example.data)).toBe(true);
+      expect(line.optionalChannels).toEqual(['series', 'label', 'yMin', 'yMax']);
+      const bar = p.chartTypes.find((t: { type: string }) => t.type === 'bar');
+      expect(bar.optionalChannels).toEqual(['series', 'color', 'label', 'yMin', 'yMax', 'y2']);
+      expect(line.aggregation).toBe('rows');
+    });
+
+    it('adds field roles and requirements on request', () => {
+      const p = textPayload(listChartTypesHandler({ details: true }));
+      const line = p.chartTypes.find((t: { type: string }) => t.type === 'line');
       expect(line.capabilities.aggregation.mode).toBe('rows');
       expect(Array.isArray(line.capabilities.fieldRoles)).toBe(true);
       expect(Array.isArray(line.capabilities.requirements)).toBe(true);
     });
   });
 
+  describe('getChartSchemaHandler', () => {
+    const unresolved = (schema: { $defs: Record<string, unknown> }) =>
+      [...JSON.stringify(schema).matchAll(/"#\/\$defs\/(\w+)"/g)].map((match) => match[1]).filter((name) => !(name in schema.$defs));
+
+    it.each(['bar', 'kpi', 'dashboard', 'transform'])('returns a self-contained schema for %s', (type) => {
+      const p = textPayload(getChartSchemaHandler({ type }));
+      expect(p.ok).toBe(true);
+      expect(unresolved(p.schema)).toEqual([]);
+      expect(JSON.stringify(p.schema).length).toBeLessThan(20_000);
+    });
+
+    it('names the long shared parts instead of repeating them', () => {
+      const p = textPayload(getChartSchemaHandler({ type: 'bar' }));
+      expect(p.schema.properties.orientation.enum).toEqual(['vertical', 'horizontal']);
+      expect(p.schema.properties.transform.$comment).toMatch(/get_chart_schema.*"transform"/);
+      expect(p.schema.$defs).not.toHaveProperty('AggregateTransform');
+    });
+
+    it('suggests the chart type another library calls differently', () => {
+      const out = getChartSchemaHandler({ type: 'column' });
+      expect(out.isError).toBe(true);
+      expect(textPayload(out).message).toMatch(/Did you mean "bar"/);
+    });
+  });
+
+  describe('transformDataHandler', () => {
+    it('previews the rows a chart would receive, repairing borrowed option names', () => {
+      const p = textPayload(transformDataHandler({
+        data: 'day,region,sales\n2024-01-05,East,"1,200"\n2024-02-09,East,800\n2024-02-10,West,500',
+        transform: [
+          { timeUnit: 'month', field: 'day', as: 'month' },
+          { groupBy: ['month'], aggregate: [{ op: 'sum', field: 'sales', as: 'total' }] },
+        ],
+        limit: 1,
+      }));
+      expect(p).toMatchObject({ ok: true, inputRows: 3, rowCount: 2, rows: [{ month: '2024-01-01', total: 1200 }] });
+      expect(p.columns.map((c: { field: string; type: string }) => [c.field, c.type])).toEqual([['month', 'temporal'], ['total', 'quantitative']]);
+      expect(p.transform[1].groupby).toEqual(['month']);
+    });
+
+    it('returns the validation error of a broken step', () => {
+      const out = transformDataHandler({ data: [{ a: 1 }], transform: [{ calculate: 'datum.a +', as: 'b' }] });
+      expect(out.isError).toBe(true);
+      expect(textPayload(out).errors[0].path).toBe('transform[0].calculate');
+    });
+  });
+
+  describe('compact replies', () => {
+    const rows = Array.from({ length: 500 }, (_, i) => ({ day: `2024-01-${String(1 + (i % 28)).padStart(2, '0')}`, sales: i }));
+    const spec = { type: 'lines', data: rows, encoding: { x: { field: 'day', type: 'temporal' }, y: { field: 'sales' } } };
+
+    it('leaves large data out of returned specs and says where it goes', () => {
+      const repaired = textPayload(repairChartHandler({ spec }));
+      expect(repaired.spec).toEqual({ type: 'line', encoding: spec.encoding });
+      expect(repaired.dataOmitted).toMatch(/^500 rows at \/data/);
+      const recommended = textPayload(recommendChartHandler({ data: rows }));
+      expect(recommended.recommendations[0].spec).not.toHaveProperty('data');
+      expect(recommended.dataOmitted).toMatch(/500 rows/);
+    });
+  });
+
+  describe('specs for other libraries', () => {
+    const values = [{ region: 'North', sales: 3 }, { region: 'South', sales: 5 }];
+    const spec = { mark: 'bar', data: { values }, encoding: { x: { field: 'region', type: 'nominal' }, y: { field: 'sales', type: 'quantitative' }, tooltip: [{ field: 'sales' }] } };
+    const translated = { type: 'bar', data: values, encoding: { x: { field: 'region' }, y: { field: 'sales' } } };
+    const rationale = 'Translated from Vega-Lite. Not carried over: encoding.tooltip.';
+
+    it('come back translated as the fix of the only validation error', () => {
+      const { valid, errors } = textPayload(validateChartHandler({ spec }));
+      expect(valid).toBe(false);
+      expect(errors).toEqual([{ path: '', message: `Not a Graphein spec; the fix replaces it with one. ${rationale}`, fix: [{ op: 'replace', path: '', value: translated }] }]);
+    });
+
+    it('are repaired and drawn, with the translation in the reply once', () => {
+      const repair = { op: { op: 'replace', path: '' }, rationale };
+      expect(textPayload(repairChartHandler({ spec }))).toMatchObject({ valid: true, spec: translated, applied: [repair.op], appliedDetails: [repair] });
+      const drawn = renderChartHandler({ spec, dpr: 1 });
+      expect(drawn.content.some((c) => c.type === 'image')).toBe(true);
+      expect(textPayload(drawn)).toMatchObject({ ok: true, type: 'bar', effectiveSpec: translated, repairsApplied: [repair.op], repairDetails: [repair] });
+    });
+
+    it('leave out rows the caller has, but not those the translation made', () => {
+      const count = 80;
+      const many = Array.from({ length: count }, (_, i) => ({ region: `R${i}`, sales: i, cost: i }));
+      const known = textPayload(repairChartHandler({ spec: { ...spec, data: { values: many } } }));
+      expect(known.spec).not.toHaveProperty('data');
+      expect(known.dataOmitted).toMatch(/^80 rows at \/data left out/);
+      const labels = many.map((row) => row.region);
+      const made = textPayload(repairChartHandler({ spec: { type: 'line', data: { labels, datasets: ['a', 'b'].map((label) => ({ label, data: labels.map((_, i) => i) })) } } }));
+      expect(made.spec.data).toHaveLength(2 * count);
+      expect(made.dataOmitted).toBeUndefined();
+    });
+  });
+
   describe('summarizeChartHandler', () => {
+    it('describes each view of a dashboard', () => {
+      const spec = { type: 'dashboard', views: [{ id: 'total', title: 'Total', spec: kpiSpec }, { id: 'users', spec: lineSpec }] };
+      const [total, users] = String(summarizeChartHandler({ spec }).content.map((c) => (c.type === 'text' ? c.text : ''))).split('\n');
+      expect(total).toMatch(/^Total: .*42/);
+      expect(users).toMatch(/^users: .*rose/i);
+    });
+
     it('produces deterministic prose for a valid spec', () => {
       const out = summarizeChartHandler({ spec: lineSpec });
       expect(out.isError).toBe(false);
@@ -296,6 +413,11 @@ describe('handlers', () => {
       expect(typeof p.summary).toBe('string');
       expect(Array.isArray(p.diagnostics)).toBe(true);
       expect(p.marks).toBeGreaterThan(0);
+    });
+
+    it('takes the size from spec.dimensions when the call gives none', () => {
+      const p = textPayload(critiqueChartHandler({ spec: { ...lineSpec, dimensions: { width: 420 } }, dpr: 1 }));
+      expect(p.pixelSize).toEqual({ width: 420, height: 500 });
     });
 
     it('returns a tool error for invalid render size options without crashing', () => {
@@ -418,6 +540,104 @@ describe('handlers', () => {
   });
 });
 
+describe('recommendDashboardHandler', () => {
+  const csv = `month,region,sales\n${['2024-01', '2024-02', '2024-03'].flatMap((month, i) => [`${month},North,"$1,${200 + i}"`, `${month},South,$${900 + i}`]).join('\n')}`;
+
+  it('turns pasted CSV into a page that renders as it is', () => {
+    const page = textPayload(recommendDashboardHandler({ data: csv, title: 'Sales' }));
+    expect(page.spec).toMatchObject({ type: 'dashboard', title: 'Sales' });
+    expect(page.findings.map((finding: { code: string }) => finding.code)).toContain('aggregation-choice');
+    const drawn = textPayload(critiqueChartHandler({ spec: page.spec }));
+    expect(drawn).toMatchObject({ rendered: true, report: { size: { width: 1200 } } });
+    expect(drawn.report.diagnostics.map((finding: { code: string }) => finding.code)).not.toContain('view-clipped');
+  });
+
+  it('says when there is no page to make', () => {
+    expect(recommendDashboardHandler({ data: [] }).isError).toBe(true);
+  });
+});
+
+describe('data files', () => {
+  const folder = fileURLToPath(new URL('../node_modules/.file-access-test', import.meta.url));
+  const files = resolveFileAccess(join(folder, 'root'));
+  const bar = { type: 'bar', encoding: { x: { field: 'region' }, y: { field: 'sales' } } };
+
+  beforeAll(() => {
+    mkdirSync(join(folder, 'root'), { recursive: true });
+    mkdirSync(join(folder, 'outside'), { recursive: true });
+    writeFileSync(join(folder, 'root', 'sales.csv'), 'region,sales\nEast,"1,200"\nWest,900\n');
+    writeFileSync(join(folder, 'root', 'names.json'), '[{"region":"East","name":"Eastern"}]');
+    writeFileSync(join(folder, 'outside', 'secret.csv'), 'region,sales\nEast,1\n');
+    // A junction needs no privileges on Windows and is a plain link elsewhere.
+    symlinkSync(join(folder, 'outside'), join(folder, 'root', 'link'), 'junction');
+  });
+  afterAll(() => rmSync(folder, { recursive: true, force: true }));
+
+  it('reads rows by path and returns the reference, not the rows', () => {
+    const p = textPayload(repairChartHandler({ spec: { ...bar, type: 'column' }, path: 'sales.csv' }, files));
+    expect(p.valid).toBe(true);
+    expect(p.spec).toEqual({ ...bar, data: { path: 'sales.csv' } });
+    expect(textPayload(renderChartHandler({ spec: p.spec, dpr: 1 }, files)).marks).toBe(2);
+  });
+
+  it('reads references in dashboard views and lookup tables', () => {
+    const p = textPayload(critiqueChartHandler({
+      spec: {
+        type: 'dashboard',
+        views: [{
+          id: 'named',
+          spec: {
+            ...bar,
+            data: { path: 'sales.csv' },
+            transform: [{ lookup: 'region', from: { data: { path: 'names.json' }, key: 'region', fields: ['name'] } }],
+            encoding: { x: { field: 'name' }, y: { field: 'sales' } },
+          },
+        }],
+      },
+      dpr: 1,
+    }, files));
+    expect(p.report.views[0].report.markCount).toBeGreaterThan(0);
+  });
+
+  it.each([
+    ['a parent folder', join('..', 'outside', 'secret.csv')],
+    ['an absolute path', join(folder, 'outside', 'secret.csv')],
+    ['a link that leaves the root', join('link', 'secret.csv')],
+  ])('refuses to read through %s', (_, path) => {
+    const out = recommendChartHandler({ path }, files);
+    expect(out.isError).toBe(true);
+    expect(textPayload(out).message).toMatch(/outside the allowed directory/);
+  });
+
+  it('refuses other kinds of files and explains a missing one', () => {
+    expect(textPayload(recommendChartHandler({ path: '.env' }, files)).message).toMatch(/not a data file/);
+    expect(textPayload(recommendChartHandler({ path: 'nope.csv' }, files)).message).toMatch(/no file "nope.csv"/);
+  });
+
+  it('does nothing with files when access is off', () => {
+    const out = recommendChartHandler({ path: 'sales.csv' }, resolveFileAccess(false));
+    expect(textPayload(out).message).toMatch(/File access is off/);
+  });
+
+  it('saves the image it returns', () => {
+    const out = renderChartHandler({ spec: bar, path: 'sales.csv', output_path: join('charts', 'sales.png'), dpr: 1 }, files);
+    const p = textPayload(out);
+    const image = out.content.find((c) => c.type === 'image');
+    expect(p.savedTo).toBe(join(folder, 'root', 'charts', 'sales.png'));
+    expect(image?.type === 'image' && image.data).toBe(readFileSync(p.savedTo).toString('base64'));
+  });
+
+  it.each([
+    [{ output_path: join('..', 'outside', 'chart.png') }, /outside the allowed directory/],
+    [{ output_path: 'chart.html' }, /must end in \.png or \.svg/],
+    [{ output_path: 'chart.png', format: 'svg' as const }, /ends in \.png but `format` is "svg"/],
+  ])('refuses to save %o', (options, message) => {
+    const p = textPayload(renderChartHandler({ spec: bar, path: 'sales.csv', ...options }, files));
+    expect(p).toMatchObject({ ok: false, rendered: false, stage: 'options' });
+    expect(p.message).toMatch(message);
+  });
+});
+
 describe('createServer (in-memory round trip)', () => {
   async function connected() {
     const server = createServer();
@@ -433,13 +653,22 @@ describe('createServer (in-memory round trip)', () => {
     const names = tools.map((t) => t.name).sort();
     expect(names).toEqual([
       'critique_chart',
+      'get_chart_schema',
       'list_chart_types',
       'recommend_chart',
+      'recommend_dashboard',
       'render_chart',
       'repair_chart',
       'summarize_chart',
+      'transform_data',
       'validate_chart',
     ]);
+  });
+
+  it('accepts a spec sent as JSON text', async () => {
+    const { client } = await connected();
+    const out = await client.callTool({ name: 'validate_chart', arguments: { spec: JSON.stringify(lineSpec) } });
+    expect(textPayload(out as { content: Array<Record<string, unknown>> }).valid).toBe(true);
   });
 
   it('advertises recommend_chart intent as an enum', async () => {

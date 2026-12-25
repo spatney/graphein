@@ -36,10 +36,16 @@
       "types": "./dist/index.d.ts",
       "import": "./dist/index.js"
     },
+    "./slim": {
+      "types": "./dist/slim.d.ts",
+      "import": "./dist/slim.js"
+    },
     "./internal": {
       "types": "./dist/internal.d.ts",
       "import": "./dist/internal.js"
     },
+    "./schema.json": "./dist/docs/chart-spec.schema.json",
+    "./examples/*": "./dist/docs/examples/*",
     "./package.json": "./package.json"
   },
   "files": [

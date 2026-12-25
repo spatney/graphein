@@ -1,18 +1,20 @@
-import { ordinalColorScale, rgbaToCss } from '../color';
-import { formatValue } from '../format';
+import { figurePrinter, formatMeasure, formatNumber, formatValue, word } from '../format';
 import type { Surface } from '../render/surface';
 import { fontString, measureText } from '../render/text';
 import { RoughPen } from '../rough';
 import { resolveSketch } from '../spec/sketch';
 import type { ChartSpec, FunnelSpec } from '../spec/types';
 import type { ThemeTokens } from '../theme';
-import type { Point, RGBA, Size } from '../types';
+import type { Datum, Point, Size } from '../types';
 import { accessor, toKey, toNumber } from '../util/data';
 import type { InteractionModel } from '../interaction/types';
 import { FOCUS_VEIL, hoverFocusEnabled, paintCutoutVeil } from '../interaction/veil';
 import type { RenderContext } from './index';
 import { addOverlayText, drawTitleBlock } from './chrome';
 import { spreadCenters } from './labelLayout';
+import { categoryColorOf } from '../runtime/categories';
+import { rowsAlpha } from './emphasis';
+import { perDraw } from './memo';
 import { addCenteredEmptyMessage } from './emptyOverlay';
 import { lerp, lerpValue, mixColor, morphInput, morphKeyed, stashMorphFrame, type MorphPlan } from './morphFrame';
 
@@ -22,17 +24,18 @@ export interface Stage {
   value: number;
   category: unknown;
   color: string;
-  rgba: RGBA;
+  /** Highlight opacity: full when any of the stage's rows is selected. */
+  alpha: number;
   sourceRows?: number;
 }
 
 /** Aggregate (sum) value by stage, preserving first-seen order. */
-export function buildStages(spec: FunnelSpec, palette: string[]): Stage[] {
+export function buildStages(spec: FunnelSpec, tokens: ThemeTokens, context?: RenderContext): Stage[] {
   const readStage = accessor(spec.encoding.stage.field);
   const readValue = accessor(spec.encoding.value.field);
-  const colorScale = ordinalColorScale({ palette });
+  const colorOf = categoryColorOf(spec.palette, tokens, spec.encoding.stage.field, spec.data ?? [], context?.sourceData);
   const order: string[] = [];
-  const totals = new Map<string, { category: unknown; value: number; count: number }>();
+  const totals = new Map<string, { category: unknown; value: number; rows: Datum[] }>();
 
   for (const row of spec.data ?? []) {
     const category = readStage(row);
@@ -40,26 +43,27 @@ export function buildStages(spec: FunnelSpec, palette: string[]): Stage[] {
     const value = toNumber(readValue(row));
     if (!Number.isFinite(value)) continue;
     const cur = totals.get(key);
-    if (cur) { cur.value += value; cur.count++; }
-    else {
-      totals.set(key, { category, value, count: 1 });
+    if (cur) {
+      cur.value += value;
+      cur.rows.push(row);
+    } else {
+      totals.set(key, { category, value, rows: [row] });
       order.push(key);
     }
   }
 
   const stages: Stage[] = [];
   for (const key of order) {
-    const { category, value, count } = totals.get(key)!;
+    const { category, value, rows } = totals.get(key)!;
     if (value <= 0) continue;
-    const rgba = colorScale.map(key);
     stages.push({
       key,
-      label: key === '' ? '(blank)' : key,
+      label: formatValue(category, spec.encoding.stage.format) || word('(blank)'),
       value,
       category,
-      color: rgbaToCss(rgba),
-      rgba,
-      sourceRows: count,
+      color: colorOf(key),
+      alpha: rowsAlpha(context?.emphasis, rows),
+      sourceRows: rows.length,
     });
   }
   return stages;
@@ -155,7 +159,7 @@ function drawNoPositiveFunnel(
   tokens: ThemeTokens,
   content: { x: number; y: number; width: number; height: number },
 ): void {
-  addCenteredEmptyMessage(surface, tokens, content, 'No positive values');
+  addCenteredEmptyMessage(surface, tokens, content, word('No positive values'));
 }
 
 function funnelLayout(
@@ -177,7 +181,8 @@ function funnelLayout(
     funnelX,
     funnelW,
     cx: funnelX + funnelW / 2,
-    gap: Math.min(6, Math.max(2, content.height / n / 12)),
+    // Never more than half a band, or many stages in a short chart would turn inside out.
+    gap: Math.min(6, Math.max(2, content.height / n / 12), content.height / n / 2),
     bandH: content.height / n,
   };
 }
@@ -266,6 +271,7 @@ function drawFunnelLabelRows(ctx: FunnelLabelContext, labelOrder: number[], labe
   const valueFont = fontString(ctx.tokens.font.size.tiny, ctx.tokens.font.family, ctx.tokens.font.weight.normal);
   const labelBudget = Math.max(0, ctx.layout.labelW - 8);
   const labelYByIndex = new Map(labelOrder.map((i, k) => [i, labelYs[k]]));
+  const print = figurePrinter(ctx.stages.map(({ value }) => value), ctx.funnel.encoding.value.format);
 
   for (const i of labelOrder) {
     const s = ctx.stages[i];
@@ -274,7 +280,7 @@ function drawFunnelLabelRows(ctx: FunnelLabelContext, labelOrder: number[], labe
     const midY = labelYByIndex.get(i) ?? bandMidY;
     const dim = ctx.alphaOf(s) !== 1;
     const labelTop = clamp(midY - labelBlockH / 2, ctx.content.y, ctx.content.y + ctx.content.height - labelBlockH);
-    const valueText = formatValue(s.value, ctx.funnel.encoding.value.format);
+    const valueText = print(s.value);
     // Stage name + value in the left gutter.
     addOverlayText(ctx.surface, ctx.tokens, {
       left: ctx.content.x,
@@ -397,8 +403,8 @@ function buildFunnelInteraction(
         content: {
           title: s.label,
           rows: [
-            { swatch: s.color, label: measureLabel, value: formatValue(s.value, valueFormat) },
-            { label: mode === 'previous' ? 'vs previous' : 'vs first', value: `${(pctOf(i) * 100).toFixed(1)}%`, muted: true },
+            { swatch: s.color, label: measureLabel, value: formatMeasure(s.value, valueFormat) },
+            { label: word(mode === 'previous' ? 'vs previous' : 'vs first'), value: formatNumber(pctOf(i), '.1%'), muted: true },
           ],
         },
         paint: (ictx, state) => focus(ictx, i, state.focus),
@@ -423,13 +429,11 @@ export function drawFunnel(
   surface.evidence?.begin('aggregate');
   surface.evidence?.data(0, 'aggregate');
   const funnel = spec as FunnelSpec;
-  const stageField = funnel.encoding.stage.field;
   const showLabels = funnel.labels !== false;
   const mode = funnel.percent === 'previous' ? 'previous' : 'first';
-  const emphasis = context?.emphasis ?? null;
 
-  const content = drawTitleBlock(surface, tokens, size, funnel.title);
-  const stages = buildStages(funnel, tokens.color.palette);
+  const content = drawTitleBlock(surface, tokens, size, funnel.title, funnel.padding);
+  const stages = perDraw(context, 'funnel', () => buildStages(funnel, tokens, context));
   const maxValue = stages.reduce((m, s) => Math.max(m, s.value), 0);
 
   if (stages.length === 0 || maxValue <= 0 || content.width <= 0 || content.height <= 0) {
@@ -445,8 +449,6 @@ export function drawFunnel(
   // Left gutter holds the stage name + value (like a category axis).
   const labelFont = fontString(tokens.font.size.small, tokens.font.family, tokens.font.weight.bold);
   const layout = funnelLayout(content, stages, labelFont, showLabels);
-  const alphaOf = (s: Stage): number =>
-    emphasis ? (emphasis.match({ [stageField]: s.category }) ? 1 : emphasis.dim) : 1;
   const percents = funnelPercents(stages, mode);
   const pctOf = (i: number): number => percents[i] ?? 0;
   surface.evidence?.data(stages.reduce((n, s) => n + (s.sourceRows ?? 0), 0), 'aggregate');
@@ -454,7 +456,7 @@ export function drawFunnel(
   // Update morph: bands travel from the ones on screen (new stages grow out of
   // their midline, removed ones collapse onto it) while values and shares count.
   const finals = stages.map((stage, i): FunnelMorphBand =>
-    ({ key: stage.key, stage, band: bands[i], pct: pctOf(i), emph: alphaOf(stage), alpha: 1 }));
+    ({ key: stage.key, stage, band: bands[i], pct: pctOf(i), emph: stage.alpha, alpha: 1 }));
   const morph = morphInput<FunnelMorphBand[]>(context);
   const moved = morph ? morphKeyed(morph.from, finals, morph.t, FUNNEL_MORPH) : null;
   const shown = moved ? [...moved.exits, ...moved.items] : finals;

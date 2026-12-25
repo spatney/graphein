@@ -26,9 +26,11 @@ import { withAlpha } from '../color';
 import { staggerProgress } from '../animation/stagger';
 import { buildRadarModel, formatRadarValue, radarFraction, type RadarModel, type RadarSeries } from '../runtime/radar';
 import type { RenderContext } from './index';
-import { addOverlayText, drawCategoricalLegend, drawTitleBlock, type LegendEntry } from './chrome';
+import { addOverlayText, drawCategoricalLegend, drawTitleBlock, legendTitle, type LegendEntry } from './chrome';
+import { addHaloText } from './haloText';
 import { drawNoData } from './noData';
 import { lerp, mixColor, morphInput, morphKeyed, stashMorphFrame, type MorphPlan } from './morphFrame';
+import { word } from '../format';
 
 const TAU = Math.PI * 2;
 /** How far (as |sin θ|) a label's alignment eases from centered to hugging its spoke. */
@@ -846,11 +848,6 @@ export function planRingLabels(input: RingLabelPlanInput): RingLabelPlan {
   return { placed, omitted };
 }
 
-/** A soft background glow: the DOM twin of the canvas halo below. */
-function haloShadow(color: string): string {
-  return [`0 0 1px ${color}`, `0 0 ${RING_HALO}px ${color}`, `0 0 ${RING_HALO * 2}px ${color}`].join(', ');
-}
-
 /** Small muted ring values beside the 12 o'clock spoke, haloed and kept clear of every marker. */
 function drawRingLabels(surface: Surface, tokens: ThemeTokens, model: RadarModel, layout: RadarLayout, shapes: readonly RadarShape[], halo: string): void {
   const size = tokens.font.size.tiny;
@@ -872,23 +869,9 @@ function drawRingLabels(surface: Surface, tokens: ThemeTokens, model: RadarModel
     markers: markerDiscs(shapes),
   });
   for (const { index, box } of plan.placed) {
-    if (surface.headless) {
-      // Headless text is painted straight onto the marks canvas: lay the halo down first.
-      const ctx = surface.marks.ctx;
-      ctx.save();
-      ctx.font = font;
-      ctx.textAlign = 'left';
-      ctx.textBaseline = 'top';
-      ctx.lineJoin = 'round';
-      ctx.lineWidth = RING_HALO * 2;
-      ctx.strokeStyle = halo;
-      ctx.strokeText(texts[index], box.x, box.y);
-      ctx.restore();
-    }
-    const el = addOverlayText(surface, tokens, {
+    addHaloText(surface, tokens, {
       left: box.x, top: box.y, text: texts[index], color: tokens.color.textMuted, size, role: 'axis-label', path: '/levels',
-    });
-    if (!surface.headless && el) el.style.textShadow = haloShadow(halo);
+    }, halo);
   }
   surface.labels?.omit({ role: 'axis-label', reason: 'collision', required: false, count: plan.omitted, example: texts[0], path: '/levels' });
 }
@@ -913,7 +896,7 @@ function legendPosition(radar: RadarSpec, tokens: ThemeTokens, area: Rect, entri
   const named = (position: LegendPosition): number => {
     const frame = computeFrame({
       width: area.width, height: area.height, originX: area.x, originY: area.y,
-      padding: NO_PADDING, font: tokens.font, legend: { items: entries, position },
+      padding: NO_PADDING, font: tokens.font, legend: { items: entries, position, title: legendTitle(radar.legend) },
     });
     return frame.dropped.includes('legend') ? 0 : frame.legendItems?.length ?? 0;
   };
@@ -922,23 +905,10 @@ function legendPosition(radar: RadarSpec, tokens: ThemeTokens, area: Rect, entri
 }
 
 function contentRect(surface: Surface, tokens: ThemeTokens, size: Size, radar: RadarSpec, model: RadarModel): Rect {
-  let content = drawTitleBlock(surface, tokens, size, radar.title);
-  if (legendShown(radar, model)) {
-    const entries: LegendEntry[] = model.series.map((s) => ({ label: s.label, color: s.color }));
-    content = drawCategoricalLegend(surface, tokens, content, entries, legendPosition(radar, tokens, content, entries));
-  }
-  const pad = radar.padding ?? {};
-  const side = (v: unknown): number => (typeof v === 'number' && Number.isFinite(v) ? Math.max(0, v) : 0);
-  const top = side(pad.top);
-  const right = side(pad.right);
-  const bottom = side(pad.bottom);
-  const left = side(pad.left);
-  return {
-    x: content.x + left,
-    y: content.y + top,
-    width: Math.max(0, content.width - left - right),
-    height: Math.max(0, content.height - top - bottom),
-  };
+  const content = drawTitleBlock(surface, tokens, size, radar.title, radar.padding);
+  if (!legendShown(radar, model)) return content;
+  const entries: LegendEntry[] = model.series.map((s) => ({ label: s.label, color: s.color }));
+  return drawCategoricalLegend(surface, tokens, content, entries, legendPosition(radar, tokens, content, entries), legendTitle(radar.legend));
 }
 
 // --- Interaction --------------------------------------------------------
@@ -976,11 +946,6 @@ function shapeDistance(shape: RadarShape, p: Point): number {
   return best;
 }
 
-function tooltipEnabled(radar: RadarSpec): boolean {
-  const tooltip = radar.tooltip;
-  return !(tooltip === false || (typeof tooltip === 'object' && tooltip?.show === false));
-}
-
 interface InteractionInput {
   radar: RadarSpec;
   model: RadarModel;
@@ -1001,7 +966,6 @@ function buildRadarInteraction(input: InteractionInput): InteractionModel {
   const focusOn = hoverFocusEnabled(radar);
   const categoryField = radar.encoding.category.field;
   const seriesField = radar.encoding.series?.field;
-  const tooltips = tooltipEnabled(radar);
 
   const locate = (px: number, py: number): RadarHoverInfo | null => {
     const dx = px - cx;
@@ -1102,13 +1066,12 @@ function buildRadarInteraction(input: InteractionInput): InteractionModel {
     if (all.length <= MAX_TOOLTIP_ROWS) return all;
     const keep = model.series.map((_, i) => i).slice(0, MAX_TOOLTIP_ROWS - 1);
     if (!keep.includes(info.series)) keep[keep.length - 1] = info.series;
-    return [...keep.sort((a, b) => a - b).map((i) => all[i]), { label: `+${all.length - keep.length} more`, value: '', muted: true }];
+    return [...keep.sort((a, b) => a - b).map((i) => all[i]), { label: word('+{n} more', { n: all.length - keep.length }), value: '', muted: true }];
   };
 
   return {
     region,
     hitTest: (px, py) => {
-      if (!tooltips) return null;
       const info = locate(px, py);
       if (!info) return null;
       const spoke = model.spokes[info.spoke];
@@ -1165,7 +1128,7 @@ export function drawRadar(
   surface.evidence?.begin('rows');
   surface.evidence?.data(0);
   const radar = spec as RadarSpec;
-  const model = buildRadarModel(radar, tokens);
+  const model = buildRadarModel(radar, tokens, context?.sourceData);
   const ctx = surface.marks.ctx;
   const pen = model.sketch ? new RoughPen(ctx, model.sketch) : null;
   const style: PaintStyle = { ring: radar.background ?? tokens.color.background, pen };

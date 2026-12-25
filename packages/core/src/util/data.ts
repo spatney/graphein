@@ -8,7 +8,7 @@
  */
 
 import type { Datum, FieldType } from '../types';
-import { parseDate, looksTemporalString } from './calendar';
+import { parseDate, parseTime, looksTemporalString } from './calendar';
 import { getField as readField } from './field';
 import { inferFieldType } from './infer';
 
@@ -54,6 +54,11 @@ export function toDate(value: unknown): Date | null {
   return parseDate(value);
 }
 
+/** Epoch ms of a temporal value (NaN when it isn't one) — the allocation-free {@link toDate}. */
+export function toTime(value: unknown): number {
+  return parseTime(value);
+}
+
 /**
  * Canonical identity for grouping, domains, legends, slicers, and selections.
  *
@@ -63,6 +68,7 @@ export function toDate(value: unknown): Date | null {
  * - All other values key by JavaScript `String(value)`, so `1` and `"1"` match.
  */
 export function toKey(value: unknown): string {
+  if (typeof value === 'string') return value;
   if (value == null) return '';
   if (value instanceof Date) return String(value.getTime());
   return String(value);

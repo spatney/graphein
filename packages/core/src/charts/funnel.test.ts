@@ -2,6 +2,7 @@
 import { describe, it, expect, beforeAll, afterAll } from 'vitest';
 import { validateSpec } from '../spec/validate';
 import type { FunnelSpec } from '../spec/types';
+import { renderToContext } from '../runtime/headless';
 import { resolveTheme } from '../theme';
 import type { Surface } from '../render/surface';
 import { boxesOverlap, LabelLedger } from '../render/labelLedger';
@@ -44,7 +45,7 @@ describe('buildStages', () => {
           { stage: 'Cancelled', users: -3 },
         ],
       }),
-      resolveTheme('light').color.palette,
+      resolveTheme('light'),
     );
 
     expect(stages.map((stage) => [stage.label, stage.value])).toEqual([['Positive', 10]]);
@@ -104,6 +105,15 @@ describe('drawFunnel — smoke', () => {
     expect(text).not.toContain('Infinity%');
     expect(text).not.toContain('NaN%');
     expect(text).toContain('100%');
+  });
+
+  it('keeps stages right side up when there are more of them than pixels', () => {
+    const { ctx } = fakeContext();
+    const report = renderToContext({ marks: ctx, width: 400, height: 50 }, funnelSpec({
+      data: Array.from({ length: 60 }, (_, i) => ({ stage: `S${i}`, users: 100 - i })),
+    }));
+    expect(report.evidence?.geometry.nonFinite).toBe(0);
+    expect(report.evidence?.marks.visible).toBe(60);
   });
 
   it('hit-tests the remaining positive stage', () => {

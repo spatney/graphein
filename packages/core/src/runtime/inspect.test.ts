@@ -31,7 +31,9 @@ const mount = (width = 640, height = 400): HTMLElement => {
 const flush = (): Promise<void> => new Promise((r) => setTimeout(r, 0));
 
 let prevAnim: boolean | undefined;
-beforeAll(() => {
+beforeAll(async () => {
+  // The runtime loads the validator with the first edit; `flush` can only wait for it once it is cached.
+  await import('./validator');
   installCanvasStub({ measure: (text) => String(text).length * 6 });
   prevAnim = globalThis.__GRAPHEIN_DISABLE_ANIM;
   globalThis.__GRAPHEIN_DISABLE_ANIM = true;

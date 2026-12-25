@@ -22,6 +22,7 @@ export type {
   RepairResult,
   AppliedRepair,
 } from './spec/repair';
+export type { Translation } from './spec/foreign';
 export type { JsonPatchOp } from './spec/jsonpatch';
 export type {
   ChartDefinition,
@@ -57,6 +58,7 @@ export type {
   RecommendationResult,
   RecommendedChart,
 } from './analyze/recommend';
+export type { RecommendDashboardOptions, RecommendedDashboard } from './analyze/recommendDashboard';
 export type {
   ChartInsights,
   CategoryInsights,
@@ -70,6 +72,7 @@ export type {
 } from './analyze/regression';
 export type * from './theme/tokens';
 export type {
+  AppendOptions,
   RenderOptions,
   ChartInstance,
   SelectionChangeListener,
@@ -89,6 +92,7 @@ export type {
 } from './runtime/report';
 export type {
   BackingStoreEvidence,
+  BinningEvidence,
   DataRepresentation,
   EvidenceCoverage,
   LogicalMarkCount,
@@ -106,6 +110,7 @@ export type {
   QualityStopReason,
 } from './runtime/draft';
 export type { HeadlessTarget } from './runtime/headless';
+export type { PngOptions, SvgOptions, SvgResult } from './runtime/export';
 export type {
   DiagnosticCatalog,
   DiagnosticCatalogEntry,
@@ -115,6 +120,7 @@ export type {
   SelectionStore,
   SelectionListener,
 } from './interaction/store';
+export type { SelectionInput } from './interaction/select';
 export type {
   BandScale,
   PointScale,
@@ -122,12 +128,17 @@ export type {
 } from './scales/types';
 export type {
   BandScaleOptions,
+  ContinuousScaleOptions,
+  ContinuousScaleType,
   LinearScaleOptions,
   LogScaleOptions,
   PointScaleOptions,
+  PowScaleOptions,
+  SymlogScaleOptions,
   TimeScaleOptions,
 } from './scales';
 export type { NumberFormatSpec } from './format/number';
+export type { BuiltInWord, LocaleConfig } from './format/locale';
 export type { Interpolator } from './color/interpolate';
 export type { ColorScale } from './color/scales';
 export type { OKLab, OKLCH } from './color/convert';
@@ -151,6 +162,7 @@ export {
 } from './spec/validate';
 export { lintSpec } from './spec/lint';
 export { repairSpec } from './spec/repair';
+export { translateSpec } from './spec/foreign';
 export { applyPatch, toPointer } from './spec/jsonpatch';
 export {
   inferFieldType,
@@ -180,12 +192,15 @@ export {
   profileData,
 } from './util/profile';
 
+export { parseTable, TabularParseError, type ParsedTable } from './util/parseTable';
+
 export {
   summarize,
   analyzeChart,
   computeSeriesInsights,
   linearRegression,
   recommendChart,
+  recommendDashboard,
 } from './analyze';
 
 export {
@@ -203,6 +218,8 @@ export {
   renderDashboard,
   renderToContext,
   renderDashboardToContext,
+  renderToSVG,
+  toCSV,
   draft,
   buildRenderReport,
 } from './runtime';
@@ -218,12 +235,17 @@ export {
   formatDate,
   prettyDate,
   smartDate,
+  withLocale,
+  BUILT_IN_WORDS,
 } from './format';
 export {
   bandScale,
+  continuousScale,
   pointScale,
   linearScale,
   logScale,
+  powScale,
+  symlogScale,
   timeScale,
 } from './scales';
 export {

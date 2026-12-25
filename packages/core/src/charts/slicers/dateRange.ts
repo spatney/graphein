@@ -8,62 +8,41 @@
  */
 
 import type { Surface } from '../../render/surface';
-import type { Size } from '../../types';
+import type { Datum, Size } from '../../types';
 import type { ChartSpec, DateRangeSlicerSpec } from '../../spec/types';
 import type { ThemeTokens } from '../../theme';
-import type { RangeSelection } from '../../spec/selection';
 import type { RenderContext } from '../index';
-import { drawTitleBlock } from '../chrome';
-import { makeChip, makeDualSlider, mountSlicerShell } from '../../render/controls';
-import { accessor, toDate } from '../../util/data';
-import { formatValue } from '../../format';
+import { isShortSlicer, makeChip, PRESETS_HEIGHT, SLIDER_HEIGHT, slicerArea } from '../../render/controls';
+import { accessor, toTime } from '../../util/data';
+import { addLocalDays, formatLocalISODate, startOfLocalDay, temporalRangeBound } from '../../util/calendar';
+import { formatDuration, formatValue, inLocale, word } from '../../format';
 import { ellipsize, fontString, measureText } from '../../render/text';
 import { roundedRect } from '../../shape';
-import { currentValue, emptyNotice, publish, slicerLabel, slicerSource, observeSlicer, paintSlicerText } from './common';
+import { RowsMemo } from '../rowsMemo';
+import { currentValue, drawSlicerLabel, paintSlicerText, slicerSource } from './common';
+import { drawSlicer, type SlicerMount, type SlicerWidget } from './control';
+import { buildSlider, sliderRange, type SliderPresets, type SliderRange } from './slider';
 
 const DAY_MS = 86_400_000;
 
-function dateExtent(rows: readonly Record<string, unknown>[], field: string): [number, number] | null {
+function dateExtent(rows: readonly Datum[], field: string): [number, number] | null {
   const read = accessor(field);
   let min = Infinity;
   let max = -Infinity;
   for (const row of rows) {
-    const d = toDate(read(row));
-    if (!d) continue;
-    const t = d.getTime();
+    const t = toTime(read(row));
     if (t < min) min = t;
     if (t > max) max = t;
   }
   return min === Infinity ? null : [min, max];
 }
 
-/** Epoch ms → local `YYYY-MM-DD` (matches `toDate`'s local parsing of bare ISO). */
-function toISODate(ms: number): string {
-  const d = new Date(ms);
-  const y = d.getFullYear();
-  const m = String(d.getMonth() + 1).padStart(2, '0');
-  const day = String(d.getDate()).padStart(2, '0');
-  return `${y}-${m}-${day}`;
-}
-
-function startOfLocalDay(ms: number): number {
-  const d = new Date(ms);
-  return new Date(d.getFullYear(), d.getMonth(), d.getDate()).getTime();
-}
-
-function addLocalDays(ms: number, days: number): number {
-  const d = new Date(ms);
-  return new Date(d.getFullYear(), d.getMonth(), d.getDate() + days).getTime();
-}
-
-function snapLocalDay(ms: number): number {
-  return startOfLocalDay(ms);
-}
-
-function formatDateBound(ms: number, format?: string): string {
-  const date = new Date(ms);
-  return formatValue(new Date(date.getFullYear(), date.getMonth(), date.getDate()), format);
-}
+/** Epoch ms → local `YYYY-MM-DD` (matches the local parsing of bare ISO dates). */
+const toISODate = (ms: number): string => formatLocalISODate(new Date(ms));
+const toDay = (ms: number): number => startOfLocalDay(new Date(ms)).getTime();
+/** `days` calendar days later, whatever daylight saving does to their length. */
+const shiftDays = (ms: number, days: number): number => addLocalDays(startOfLocalDay(new Date(ms)), days).getTime();
+const formatDay = (ms: number, format?: string): string => formatValue(startOfLocalDay(new Date(ms)), format);
 
 export function drawDateRange(
   surface: Surface,
@@ -74,106 +53,79 @@ export function drawDateRange(
 ): void {
   surface.evidence?.begin('control');
   const s = spec as DateRangeSlicerSpec;
-  if (surface.headless) {
-    drawDateRangeCanvas(surface, s, tokens, size, context);
-    return;
-  }
-  const shell = mountSlicerShell(surface, tokens, size, {
-    title: s.title,
-    label: slicerLabel(s),
-  });
+  if (surface.headless) drawDateRangeCanvas(surface, s, tokens, size, context);
+  else drawSlicer({ surface, spec: s, tokens, size, context }, SLIDER_HEIGHT, buildDateRange);
+}
 
-  const ext = dateExtent(slicerSource(s, context) as Record<string, unknown>[], s.field);
-  if (!ext || !(ext[1] > ext[0])) {
-    emptyNotice(shell.body, `No date range for "${s.field}".`, tokens.color.textMuted);
-    observeSlicer(surface, shell.host, () => [], tokens, size, s.title);
-    return;
-  }
-  const [min, max] = [startOfLocalDay(ext[0]), startOfLocalDay(ext[1])];
+const noticeOf = (spec: DateRangeSlicerSpec): string => `No date range for "${spec.field}".`;
 
-  const current = currentValue(s, context) as RangeSelection | null;
-  const toMs = (v: number | string | undefined, fallback: number): number => {
-    if (v == null) return fallback;
-    const d = toDate(v);
-    return d ? d.getTime() : fallback;
-  };
-  let low = current?.kind === 'range' ? toMs(current.min, min) : min;
-  let high = current?.kind === 'range' ? toMs(current.max, max) : max;
-
-  const fmt = (v: number): string => {
-    // Snap to local midnight before formatting: stepping in epoch-ms can land a
-    // day on 01:00 after the spring DST shift, which would otherwise render a
-    // spurious time component. The emitted value (toISODate) is already local
-    // Y-M-D, so this keeps the label consistent with what gets published.
-    return formatDateBound(v, s.format);
-  };
-
-  const slider = makeDualSlider(tokens, {
-    min,
-    max,
+function buildDateRange(mount: SlicerMount<DateRangeSlicerSpec>): SlicerWidget<DateRangeSlicerSpec> {
+  const { spec, tokens } = mount.frame;
+  const memo = new RowsMemo<[number, number] | null>();
+  return buildSlider(mount, {
     step: DAY_MS,
-    low,
-    high,
-    format: fmt,
-    snap: snapLocalDay,
-    stepValue: addLocalDays,
-    signal: context?.signal,
-    onChange: (lo, hi) => emit(lo, hi),
+    format: inLocale((value) => formatDay(value, spec.format)),
+    snap: toDay,
+    stepValue: shiftDays,
+    toBound: toISODate,
+    notice: noticeOf(spec),
+    read: (frame) => readDateRange(frame.spec, frame.context, (rows) =>
+      memo.get(rows, '', frame.context?.revision, () => dateExtent(rows, spec.field))),
+    presets: spec.presets === false ? undefined : (track, set) => makePresets(tokens, (days) => {
+      const { min, max } = track();
+      set(days === null ? min : Math.max(min, shiftDays(max, 1 - days)), max);
+    }),
   });
-
-  const emit = (lo: number, hi: number): void => {
-    low = lo;
-    high = hi;
-    const constrained = lo > min || hi < max;
-    publish(
-      s,
-      context,
-      constrained ? { kind: 'range', field: s.field, min: toISODate(lo), max: toISODate(hi) } : null,
-    );
-    shell.setClear(constrained ? clear : null);
-  };
-
-  const clear = (): void => {
-    slider.set(min, max);
-    emit(min, max);
-  };
-
-  if (s.presets !== false) mountDateRangePresets(shell.body, tokens, min, max, (lo, hi) => {
-    slider.set(lo, hi);
-    emit(lo, hi);
-  });
-
-  shell.body.appendChild(slider.el);
-
-  const active = current?.kind === 'range' && (low > min || high < max);
-  shell.setClear(active ? clear : null);
-  observeSlicer(surface, shell.host, () => [slider.el], tokens, size, s.title);
 }
 
-function mountDateRangePresets(
-  host: HTMLElement,
-  tokens: ThemeTokens,
-  min: number,
-  max: number,
-  setRange: (lo: number, hi: number) => void,
-): void {
-  const presets = document.createElement('div');
-  Object.assign(presets.style, {
-    display: 'flex',
-    flexWrap: 'wrap',
-    gap: `${tokens.spacing.xs}px`,
-    flex: '0 0 auto',
-  } as Partial<CSSStyleDeclaration>);
-  for (const days of [7, 30, 90]) {
-    const chip = makeChip(tokens, `Last ${days}d`);
-    chip.addEventListener('click', () => setRange(Math.max(min, addLocalDays(max, -days)), max));
-    presets.appendChild(chip);
-  }
-  const all = makeChip(tokens, 'All');
-  all.addEventListener('click', () => setRange(min, max));
-  presets.appendChild(all);
-  host.appendChild(presets);
+function readDateRange(
+  spec: DateRangeSlicerSpec,
+  context?: RenderContext,
+  extentOf = (rows: readonly Datum[]): [number, number] | null => dateExtent(rows, spec.field),
+): SliderRange | null {
+  // With nothing left to cascade from, the full range still says what the field holds.
+  const data = extentOf(slicerSource(spec, context)) ?? (spec.cascade ? dateExtent(context?.sourceData ?? [], spec.field) : null);
+  const current = currentValue(spec, context);
+  // A bound may name a whole period ("2024-03"); the thumb sits on its first or last day.
+  const bound = (value: number | string | undefined, side: 'min' | 'max'): number => {
+    if (value == null) return NaN;
+    const { time, exclusive } = temporalRangeBound(value, side);
+    return Number.isNaN(time) ? NaN : toDay(exclusive ? time - 1 : time);
+  };
+  return sliderRange(spec, data && [toDay(data[0]), toDay(data[1])], current?.kind === 'range'
+    ? { min: bound(current.min, 'min'), max: bound(current.max, 'max') } : { min: NaN, max: NaN });
 }
+
+/** Chips for the trailing N days (counting the latest one), and for everything (`null`), on one line. */
+function makePresets(tokens: ThemeTokens, pick: (days: number | null) => void): SliderPresets<DateRangeSlicerSpec> {
+  const { font, spacing } = tokens;
+  const el = document.createElement('div');
+  Object.assign(el.style, { display: 'flex', gap: `${spacing.xs}px`, flex: '0 0 auto', overflow: 'hidden' } as Partial<CSSStyleDeclaration>);
+  const chips = [7, 30, 90, null].map((days) => {
+    const name = days === null ? word('All') : word('Last {n}d', { n: days });
+    const chip = makeChip(tokens, name);
+    chip.addEventListener('click', () => pick(days));
+    el.appendChild(chip);
+    return { chip, name, brief: days === null ? name : formatDuration(days, 'day').short };
+  });
+  const chipFont = fontString(font.size.small, font.family, font.weight.medium);
+  const needed = chips.reduce((sum, { name }) => sum + Math.ceil(measureText(name, chipFont).width) + spacing.sm * 2 + 2 + spacing.xs, -spacing.xs);
+  return {
+    el,
+    fit({ spec, size }) {
+      // Without room for both, the slider matters more than its shortcuts.
+      if (isShortSlicer(tokens, size, PRESETS_HEIGHT + SLIDER_HEIGHT, spec)) return false;
+      const crowded = needed > slicerArea(size, spec.padding).width;
+      for (const { chip, name, brief } of chips) {
+        chip.textContent = crowded ? brief : name;
+        chip.title = crowded ? name : '';
+        chip.setAttribute('aria-label', name);
+      }
+      return true;
+    },
+  };
+}
+
 
 function drawDateRangeCanvas(
   surface: Surface,
@@ -182,36 +134,22 @@ function drawDateRangeCanvas(
   size: Size,
   context?: RenderContext,
 ): void {
-  const rect = drawTitleBlock(surface, tokens, size, s.title ?? slicerLabel(s));
-  const ext = dateExtent(slicerSource(s, context) as Record<string, unknown>[], s.field);
-  const font = fontString(tokens.font.size.small, tokens.font.family, tokens.font.weight.medium);
-  if (!ext || !(ext[1] > ext[0])) {
+  const rect = drawSlicerLabel(surface, s, tokens, size, SLIDER_HEIGHT);
+  const range = readDateRange(s, context);
+  if (!range) {
     paintSlicerText(surface, {
       x: rect.x,
       y: rect.y,
-      text: `No date range for "${s.field}".`,
-      font,
+      text: noticeOf(s),
+      font: fontString(tokens.font.size.small, tokens.font.family, tokens.font.weight.medium),
       color: tokens.color.textMuted,
       size: tokens.font.size.small,
       baseline: 'top',
     });
     return;
   }
-
-  const [min, max] = ext;
-  const current = currentValue(s, context) as RangeSelection | null;
-  const toMs = (v: number | string | undefined, fallback: number): number => {
-    if (v == null) return fallback;
-    const d = toDate(v);
-    return d ? d.getTime() : fallback;
-  };
-  const low = Math.max(min, Math.min(max, current?.kind === 'range' ? toMs(current.min, min) : min));
-  const high = Math.max(low, Math.min(max, current?.kind === 'range' ? toMs(current.max, max) : max));
-  paintDateFields(surface, tokens, rect,
-    s.format ? formatDateBound(low, s.format) : toISODate(low),
-    s.format ? formatDateBound(high, s.format) : toISODate(high));
+  paintDateFields(surface, tokens, rect, formatDay(range.low, s.format), formatDay(range.high, s.format));
 }
-
 function paintDateFields(
   surface: Surface,
   tokens: ThemeTokens,
@@ -223,8 +161,8 @@ function paintDateFields(
   const labelFont = fontString(tokens.font.size.small, tokens.font.family, tokens.font.weight.medium);
   const valueFont = fontString(tokens.font.size.base, tokens.font.family, tokens.font.weight.normal);
   const gap = tokens.spacing.sm;
-  const fieldH = 36;
   const labelH = tokens.font.size.small + 4;
+  const fieldH = Math.max(24, Math.min(36, rect.height - labelH));
   const arrowW = 18;
   const inlineWidth = Math.max(0, (rect.width - gap * 2 - arrowW) / 2);
   const neededWidth = Math.max(measureText(low, valueFont).width, measureText(high, valueFont).width) + gap * 2;
@@ -274,9 +212,9 @@ function paintDateFields(
     ctx.restore();
   };
 
-  paintField(rect.x, y, 'From', low);
+  paintField(rect.x, y, word('From'), low);
   if (stacked) {
-    paintField(rect.x, y + labelH + fieldH + gap, 'To', high);
+    paintField(rect.x, y + labelH + fieldH + gap, word('To'), high);
     surface.labels?.omit({ role: 'other', reason: 'space', required: false, example: '→', path: '/dimensions' });
     return;
   }
@@ -290,5 +228,5 @@ function paintDateFields(
     align: 'center',
     baseline: 'middle',
   });
-  paintField(rect.x + fieldW + gap * 2 + arrowW, y, 'To', high);
+  paintField(rect.x + fieldW + gap * 2 + arrowW, y, word('To'), high);
 }

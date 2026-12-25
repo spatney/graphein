@@ -1,6 +1,7 @@
 // @vitest-environment jsdom
-import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import { render } from './render';
+import { renderToSVG } from './export';
 import { renderToContext } from './headless';
 import type { BarSpec } from '../spec/types';
 import { createCanvasStub, installCanvasStub, restoreCanvasStub } from '../test/canvasStub';
@@ -112,11 +113,13 @@ describe('debug view (DOM)', () => {
     chart.destroy();
   });
 
-  it('surfaces validation errors in the validation panel', () => {
+  it('fills in the validation panel once the validator has loaded', async () => {
     const el = mount();
     // A bar without a y channel is invalid.
     const chart = render(el, { type: 'bar', data: [{ category: 'A' }], encoding: { x: { field: 'category' } }, dimensions: { width: 420, height: 260, autoResize: false }, debug: true } as BarSpec);
-    expect(panelText(el)).toContain('error');
+    expect(panelText(el)).toContain('Checking…');
+    await vi.waitFor(() => expect(panelText(el)).toMatch(/error @ encoding\.y/));
+    expect(panelText(el)).not.toContain('Checking…');
     chart.destroy();
   });
 
@@ -159,6 +162,14 @@ describe('debug view (headless)', () => {
     const report = renderToContext({ marks: ctx, width: 480, height: 320 }, barSpec({ debug: true }));
     expect(report.type).toBe('bar');
     expect(report.markCount).toBeGreaterThan(0);
+  });
+
+  it('writes the totals and the spec, and leaves a live chart free to export itself', () => {
+    const { svg } = renderToSVG(barSpec({ debug: true }));
+    for (const text of ['DEBUG', 'rows: 3', 'errors: 0', 'encoding']) expect(svg).toContain(text);
+    const chart = render(mount(), barSpec({ debug: true }));
+    expect(chart.toSVG()).not.toContain('DEBUG');
+    chart.destroy();
   });
 
   it('does not throw for a value chart in debug mode', () => {

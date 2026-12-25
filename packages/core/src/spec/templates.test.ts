@@ -43,6 +43,28 @@ describe('listChartTypes', () => {
     }
   });
 
+  it.each([
+    ['kpi', ['value']],
+    ['gauge', ['value', 'max']],
+    ['bullet', ['value']],
+    ['matrix', ['rows', 'values']],
+    ['combo', ['x', 'layers[].mark', 'layers[].encoding.y']],
+  ])('names the parts a %s cannot do without', (type, expected) => {
+    type Node = Record<string, unknown>;
+    for (const { requiredChannels, example } of listChartTypes().filter((info) => info.type === type)) {
+      expect(requiredChannels).toEqual(expected);
+      for (const channel of requiredChannels) {
+        const spec = structuredClone(example) as unknown as Node;
+        const path = (channel in spec || channel.includes('[]') ? channel : `encoding.${channel}`).replace('[]', '.0').split('.');
+        const last = path.pop()!;
+        const owner = path.reduce((node, key) => node[key] as Node, spec);
+        expect(owner[last], channel).toBeDefined();
+        delete owner[last];
+        expect(validateSpec(spec).valid, channel).toBe(false);
+      }
+    }
+  });
+
   it('covers every registered type with machine-readable field roles and honest aggregation', () => {
     for (const { type, capabilities } of listChartTypes()) {
       expect(capabilities.fieldRoles.length, type).toBeGreaterThan(0);

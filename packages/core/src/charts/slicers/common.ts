@@ -11,17 +11,18 @@ import type { Datum, Rect, Size } from '../../types';
 import type { RenderContext } from '../index';
 import type { BaseSlicerSpec } from '../../spec/types';
 import type { SelectionValue } from '../../spec/selection';
-import { accessor, toKey, uniqueValues } from '../../util/data';
+import { slicerParamName } from '../../spec/selectionFields';
+import { accessor, toKey, toTime } from '../../util/data';
+import { isTemporalValue } from '../../util/calendar';
+import { foldText } from '../../util/text';
 import type { Surface } from '../../render/surface';
 import type { ThemeTokens } from '../../theme';
+import { isShortSlicer, SHORT_LABEL_SHARE, slicerArea } from '../../render/controls';
 import { paintCanvasText, type CanvasTextCmd } from '../../render/overlayText';
 import { recordCanvasLabel, recordDomLabels } from '../../render/labelLedger';
+import { ellipsize, fontString, measureText } from '../../render/text';
 import { roundedRect } from '../../shape';
-
-/** The param a slicer publishes to: explicit `param`, else the field name. */
-export function slicerParam(spec: BaseSlicerSpec): string {
-  return spec.param ?? spec.field;
-}
+import { drawTitleBlock, resolveTitle } from '../chrome';
 
 /** The accessible/display label for a slicer's control. */
 export function slicerLabel(spec: BaseSlicerSpec): string {
@@ -32,50 +33,82 @@ export function slicerLabel(spec: BaseSlicerSpec): string {
 }
 
 /**
- * The rows a slicer derives its options/bounds from — always the *unfiltered*
- * source so the slicer doesn't hide its own choices (or collapse its range) by
- * filtering itself. Falls back to the spec's own data when no context is given.
+ * The rows a slicer derives its options/bounds from: the *unfiltered* source, so the
+ * slicer doesn't hide its own choices (or collapse its range), unless it cascades.
+ * Then `spec.data` holds what the other slicers leave. Falls back to the spec's own
+ * data when no context is given.
  */
 export function slicerSource(spec: BaseSlicerSpec, context?: RenderContext): Datum[] {
-  return context?.sourceData ?? spec.data ?? [];
-}
-
-/** Distinct values of the slicer's field, in first-seen order. */
-export function slicerOptions(spec: BaseSlicerSpec, context?: RenderContext): unknown[] {
-  return uniqueValues(slicerSource(spec, context), spec.field);
+  return (spec.cascade ? spec.data : context?.sourceData ?? spec.data) ?? [];
 }
 
 export interface SlicerOption {
+  /** Canonical data identity. */
   key: string;
   value: unknown;
 }
 
-/** Distinct slicer options keyed by the canonical data identity. */
-export function slicerOptionRecords(spec: BaseSlicerSpec, context?: RenderContext): SlicerOption[] {
-  const read = accessor(spec.field);
-  const seen = new Set<string>();
-  const out: SlicerOption[] = [];
-  for (const row of slicerSource(spec, context)) {
+/** Distinct values of `field`, in first-seen order. */
+export function distinctOptions(rows: readonly Datum[], field: string): SlicerOption[] {
+  const read = accessor(field);
+  const seen = new Map<string, SlicerOption>();
+  for (const row of rows) {
     const value = read(row);
     const key = toKey(value);
-    if (seen.has(key)) continue;
-    seen.add(key);
-    out.push({ key, value });
+    if (!seen.has(key)) seen.set(key, { key, value });
   }
-  return out;
+  return [...seen.values()];
 }
 
-export function normalizeMatch(value: string): string {
-  return value.normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase();
+export interface SlicerChoices {
+  options: SlicerOption[];
+  /** Keys of the picked options. */
+  selected: Set<string>;
+}
+
+/**
+ * The options to offer and which of them are picked. A picked value stays in the list
+ * even when the rows no longer contain it, so an active filter can always be seen and
+ * undone. Dates match by instant, as they do when filtering.
+ */
+export function slicerChoices(
+  spec: BaseSlicerSpec,
+  context: RenderContext | undefined,
+  distinct: (rows: readonly Datum[]) => SlicerOption[] = (rows) => distinctOptions(rows, spec.field),
+): SlicerChoices {
+  const all = distinct(context?.sourceData ?? spec.data ?? []);
+  const current = currentValue(spec, context);
+  const picked = current?.kind === 'set' ? current.values : [];
+  const known = new Set(all.map((option) => option.key));
+  let byInstant: Map<number, string> | undefined;
+  const selected = new Set<string>();
+  const missing: SlicerOption[] = [];
+  for (const value of picked) {
+    let key = toKey(value);
+    if (!known.has(key)) {
+      if (isTemporalValue(value)) {
+        byInstant ??= new Map(all.filter((option) => isTemporalValue(option.value)).map((option) => [toTime(option.value), option.key]));
+        key = byInstant.get(toTime(value)) ?? key;
+      }
+      if (!known.has(key) && !selected.has(key)) missing.push({ key, value });
+    }
+    selected.add(key);
+  }
+  let options = all;
+  if (spec.cascade) {
+    const available = new Set(distinct(spec.data ?? []).map((option) => option.key));
+    options = all.filter((option) => available.has(option.key) || selected.has(option.key));
+  }
+  return { options: missing.length ? [...options, ...missing] : options, selected };
 }
 
 export function optionMatches(label: string, query: string): boolean {
-  return normalizeMatch(label).includes(normalizeMatch(query));
+  return foldText(label).includes(foldText(query));
 }
 
 /** The slicer's current published value (from the store), or null. */
 export function currentValue(spec: BaseSlicerSpec, context?: RenderContext): SelectionValue | null {
-  return context?.store?.get(slicerParam(spec)) ?? null;
+  return context?.store?.get(slicerParamName(spec)) ?? null;
 }
 
 /** Publish a new value to the slicer's param (null clears it). */
@@ -84,16 +117,39 @@ export function publish(
   context: RenderContext | undefined,
   value: SelectionValue | null,
 ): void {
-  context?.store?.set(slicerParam(spec), value);
+  context?.store?.set(slicerParamName(spec), value);
 }
 
-/** Render a small notice when a slicer is misconfigured or has no options. */
-export function emptyNotice(host: HTMLElement, message: string, color: string): void {
+/** A small notice shown in place of the control when there is nothing to slice. */
+export function emptyNotice(message: string, color: string): HTMLElement {
   const note = document.createElement('div');
   note.textContent = message;
   note.style.color = color;
   note.style.fontStyle = 'italic';
-  host.appendChild(note);
+  return note;
+}
+
+/**
+ * The label of a static slicer, above its control or, in a short slicer, beside it.
+ * Returns the space left for the control.
+ */
+export function drawSlicerLabel(surface: Surface, spec: BaseSlicerSpec, tokens: ThemeTokens, size: Size, controlHeight: number): Rect {
+  const short = isShortSlicer(tokens, size, controlHeight, spec);
+  const titled = Boolean(resolveTitle(spec.title).text);
+  if (titled && !short) return drawTitleBlock(surface, tokens, size, spec.title, spec.padding);
+  const { font: f, color, spacing } = tokens;
+  const area = slicerArea(size, spec.padding);
+  const fontSize = titled ? f.size.large : f.size.small;
+  const font = fontString(fontSize, f.family, titled ? f.weight.bold : f.weight.medium);
+  const line = Math.round(fontSize * 1.35);
+  const fullText = slicerLabel(spec);
+  const width = Math.min(measureText(fullText, font).width, area.width * (short ? SHORT_LABEL_SHARE : 1));
+  paintSlicerText(surface, {
+    x: area.x, y: area.y + (short ? area.height : line) / 2, text: ellipsize(fullText, width, font), font,
+    color: titled ? color.text : color.textMuted, size: fontSize, baseline: 'middle',
+  }, { fullText, budget: width });
+  const [across, down] = short ? [width + spacing.md, 0] : [0, line + spacing.sm];
+  return { x: area.x + across, y: area.y + down, width: Math.max(0, area.width - across), height: Math.max(0, area.height - down) };
 }
 
 export function paintSlicerText(
@@ -151,7 +207,10 @@ export function paintSlicerFieldSnapshot(
   ctx.restore();
 }
 
-/** Controls count actual mounted widgets/options, never the source row count. */
+/**
+ * Controls count actual mounted widgets/options, never the source row count. They are
+ * measured only when a report asks, since measuring forces the page to lay out.
+ */
 export function observeSlicer(
   surface: Surface, host: HTMLElement, controls: () => ArrayLike<HTMLElement>, tokens: ThemeTokens, size: Size,
   title?: unknown, scrollHost?: HTMLElement,
@@ -184,5 +243,4 @@ export function observeSlicer(
     const subtitle = title && typeof title === 'object' ? (title as { subtitle?: string }).subtitle : undefined;
     if (subtitle) surface.labels?.omit({ role: 'subtitle', reason: 'frame', required: true, example: subtitle, path: '/title/subtitle' });
   };
-  surface.collectEvidence();
 }

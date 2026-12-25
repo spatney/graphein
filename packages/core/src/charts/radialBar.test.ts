@@ -246,6 +246,25 @@ describe('drawRadialBar — polar layout', () => {
     expect(marks[0].over).toBe(1);
     expect(stub.methodCalls('stroke')).toBeGreaterThan(0);
   });
+
+  it('prints an overflowing wedge’s value clear of its chevron', () => {
+    const rose = goals([['A', 920000], ['B', 1080000], ['C', 740000], ['D', 610000], ['E', 470000]], { layout: 'polar', max: 1000000, format: ',' });
+    const { surface, stub } = draw(rose, undefined, { width: 380, height: 260 });
+    const { box } = dataLabels(surface).find((record) => record.text === '1,080,000')!;
+    const chevrons = stub.calls.filter((call) => call.name === 'moveTo' || call.name === 'lineTo').slice(-6).map((call) => call.args as number[]);
+    for (const [x, y] of chevrons) expect(x < box.x || x > box.x + box.width || y < box.y || y > box.y + box.height).toBe(true);
+  });
+
+  it('prints only values that fit inside their wedge', () => {
+    const { surface, marks } = draw(goals([['A', 1000000], ['B', 150000], ['C', 1000000], ['D', 1000000]], { layout: 'polar', max: 1000000, format: ',' }));
+    const values = dataLabels(surface).filter((record) => /^[\d,]+$/.test(record.text));
+    expect(values.map((record) => record.text)).toEqual(['1,000,000', '1,000,000', '1,000,000']);
+    for (const { box } of values) {
+      const x = Math.max(Math.abs(box.x - marks[0].cx), Math.abs(box.x + box.width - marks[0].cx));
+      const y = Math.max(Math.abs(box.y - marks[0].cy), Math.abs(box.y + box.height - marks[0].cy));
+      expect(Math.hypot(x, y)).toBeLessThan(marks[0].arc.outer);
+    }
+  });
 });
 
 describe('drawRadialBar — evidence and empty states', () => {
@@ -282,7 +301,7 @@ describe('drawRadialBar — evidence and empty states', () => {
     expect(empty.marks).toEqual([]);
     expect(empty.model).toBeUndefined();
     const unusable = draw(goals([['A', -1], ['B', 'x']]));
-    expect(unusable.surface.overlay.textContent).toContain('No usable values');
+    expect(unusable.surface.overlay.textContent).toContain('No values');
     expect(unusable.stub.methodCalls('fill')).toBe(0);
   });
 
@@ -350,24 +369,28 @@ describe('drawRadialBar — interaction', () => {
     expect(between).toBeLessThan(marks[0].track.outer + 1e-6);
   });
 
-  it('outlines instead of veiling for hand-drawn charts, and honors tooltip: false', () => {
+  it('outlines instead of veiling for hand-drawn charts', () => {
     const sketch = draw({ ...GOALS, sketch: true });
     const hover = sketch.model!.hitTest(...at(sketch.marks[0], mid(sketch.marks[0]), 1))!;
     const ink = createCanvasStub();
     hover.paint!(ink.ctx, { focus: 1, glide: 1 });
     expect(ink.methodCalls('stroke')).toBe(1);
     expect(ink.calls).not.toContainEqual({ name: 'fill', args: ['evenodd'] });
-
-    const quiet = draw({ ...GOALS, tooltip: false });
-    const point = at(quiet.marks[0], mid(quiet.marks[0]), 1);
-    expect(quiet.model!.hitTest(...point)).toBeNull();
-    expect(quiet.model!.pick!(...point)).toEqual({ kind: 'point', fields: ['goal'], tuples: [['Revenue']] });
   });
 
   it('dims the arcs a highlight does not match', () => {
     const { marks, stub } = draw(GOALS, { emphasis: { match: (row) => row.goal === 'Retention', dim: 0.25 } });
     expect(marks.map((mark) => mark.emph)).toEqual([0.25, 0.25, 1, 0.25]);
     expect(stub.alphas()).toContain(0.25);
+  });
+
+  it('matches a highlight against the summed rows, so any column can light a category', () => {
+    const data = [{ goal: 'A', q: 1, v: 3 }, { goal: 'A', q: 2, v: 2 }, { goal: 'B', q: 1, v: 4 }];
+    const { marks } = draw(
+      { type: 'radialBar', data, encoding: { category: { field: 'goal' }, value: { field: 'v' } } },
+      { emphasis: { match: (row) => row.q === 2, dim: 0.25 } },
+    );
+    expect(marks.map((mark) => [mark.key, mark.emph])).toEqual([['A', 1], ['B', 0.25]]);
   });
 });
 

@@ -311,9 +311,85 @@ describe('render — tableView branches through table specs', () => {
     rowsOf()[1].cells[2].dispatchEvent(new MouseEvent('click', { bubbles: true }));
     expect(inst.getSelection('picked')).toEqual({ kind: 'point', fields: ['name', 'region'], tuples: [['b', 'South']] });
     expect(rowsOf()[1].className).toContain('hl');
-    expect(rowsOf()[0].tabIndex).toBe(0);
+    expect(rowsOf().map((row) => row.getAttribute('aria-selected'))).toEqual(['false', 'true']);
+    // One Tab stop for all rows; arrow keys move it.
+    expect(rowsOf().map((row) => row.tabIndex)).toEqual([-1, 0]);
+    rowsOf()[1].focus();
+    rowsOf()[1].dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowUp', bubbles: true }));
+    expect(document.activeElement).toBe(rowsOf()[0]);
     rowsOf()[0].dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }));
     expect(inst.getSelection('picked')).toMatchObject({ tuples: [['b', 'South'], ['a', 'North']] });
+    // Cleared from elsewhere, the table follows.
+    inst.clearSelection('picked');
+    inst.getSelection();
+    expect(container.querySelector('tbody tr.hl, tbody tr[aria-selected="true"]')).toBeNull();
+  });
+
+  it('publishes the selectBy columns, displayed or not', () => {
+    const { container, inst } = mount(spec({
+      data: [{ id: 1, name: 'a' }, { id: 2, name: 'b' }], columns: [{ field: 'name' }], selectBy: 'id',
+      params: [{ name: 'picked', select: { type: 'point' } }],
+    }));
+    container.querySelectorAll('tbody td')[1].dispatchEvent(new MouseEvent('click', { bubbles: true }));
+    expect(inst.getSelection('picked')).toEqual({ kind: 'point', fields: ['id'], tuples: [[2]] });
+  });
+
+  it('keeps the element, header focus and dragged widths through sorting and updates', () => {
+    const table = spec({ data: [{ name: 'a', sales: 1 }, { name: 'b', sales: 2 }], columns: [{ field: 'name' }, { field: 'sales' }] });
+    const { container, inst } = mount(table);
+    const host = container.querySelector('.graphein-table');
+    const widths = () => [...container.querySelectorAll('col')].map((col) => parseInt(col.style.width, 10));
+    const [name, sales] = widths();
+    const handle = (col: number) => container.querySelector<HTMLElement>(`th[data-col="${col}"] .gtv-rz`)!;
+    handle(1).dispatchEvent(new MouseEvent('pointerdown', { bubbles: true, clientX: 100 }));
+    window.dispatchEvent(new MouseEvent('pointermove', { clientX: 130 }));
+    window.dispatchEvent(new MouseEvent('pointerup', { clientX: 130 }));
+    handle(0).focus();
+    handle(0).dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowLeft', bubbles: true }));
+    expect(widths()).toEqual([name - 10, sales + 30]);
+    container.querySelectorAll<HTMLElement>('button.gtv-sort')[1].focus();
+    container.querySelectorAll<HTMLElement>('button.gtv-sort')[1].click();
+    expect(document.activeElement).toBe(container.querySelectorAll('button.gtv-sort')[1]);
+    inst.update({ ...table, data: [...table.data!, { name: 'c', sales: 3 }] });
+    expect(document.activeElement).toBe(container.querySelectorAll('button.gtv-sort')[1]);
+    expect(container.querySelector('.graphein-table')).toBe(host);
+    expect(widths()).toEqual([name - 10, sales + 30]);
+    // A width the spec newly declares wins over a dragged one.
+    inst.update({ ...table, columns: [{ field: 'name', width: 150 }, { field: 'sales' }] });
+    expect(widths()).toEqual([150, sales + 30]);
+  });
+
+  it('keeps drawing rows when a scrolled table shrinks', () => {
+    const big = Array.from({ length: 3000 }, (_, id) => ({ id }));
+    const { container, inst } = mount(spec({ data: big, columns: [{ field: 'id' }] }));
+    const host = container.querySelector<HTMLElement>('.graphein-table')!;
+    host.scrollTop = 80000;
+    host.dispatchEvent(new Event('scroll'));
+    inst.update(spec({ data: big.slice(0, 300), columns: [{ field: 'id' }] }));
+    const shown = [...container.querySelectorAll('tbody tr.gtv-r')].map((row) => row.textContent);
+    expect(shown.length).toBeGreaterThan(5);
+    expect(shown.at(-1)).toBe('299');
+  });
+
+  it('notices rows edited in place, and does not re-total them for a click', () => {
+    const reads = { count: 0 };
+    const data = Array.from({ length: 50 }, (_, i) => {
+      const row: Record<string, unknown> = { name: `n${i}` };
+      Object.defineProperty(row, 'sales', { enumerable: true, configurable: true, get: () => { reads.count++; return 1; } });
+      return row;
+    });
+    const table = spec({ data, columns: [{ field: 'name' }, { field: 'sales', type: 'quantitative' }], totals: true,
+      params: [{ name: 'picked', select: { type: 'point' } }] });
+    const { container, inst } = mount(table);
+    expect(container.querySelector('tfoot')?.textContent).toBe('Total50');
+    reads.count = 0;
+    container.querySelector('tbody td')!.dispatchEvent(new MouseEvent('click', { bubbles: true }));
+    inst.getSelection();
+    // Only the displayed cells are read again, not every row once more for the total.
+    expect(reads.count).toBeLessThanOrEqual(50);
+    data.push({ name: 'new', sales: 10 });
+    inst.update(table);
+    expect(container.querySelector('tfoot')?.textContent).toBe('Total60');
   });
 
   it('never cuts numbers in static exports: whole values, fewer columns, and a cue', () => {

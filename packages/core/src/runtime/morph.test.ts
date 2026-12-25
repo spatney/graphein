@@ -6,8 +6,9 @@ import { layoutLine, type LineGeometry } from '../charts/line';
 import { layoutArea, type AreaGeometry } from '../charts/area';
 import { layoutScatter, type ScatterGeometry } from '../charts/scatter';
 import { layoutBoxes, type BoxGeometry } from '../charts/box';
+import { layoutViolins, type ViolinGeometry } from '../charts/violin';
 import { resolveTheme } from '../theme';
-import type { AreaSpec, BarSpec, BoxSpec, LineSpec, ScatterSpec } from '../spec/types';
+import type { AreaSpec, BarSpec, BoxSpec, LineSpec, ScatterSpec, ViolinSpec } from '../spec/types';
 import type { Datum } from '../types';
 
 const tokens = resolveTheme('light');
@@ -236,5 +237,28 @@ describe('planGeometryMorph — boxes', () => {
     const calm = boxes([...sample('A', [10, 12, 14, 16, 18]), ...sample('B', [20, 22, 24, 26, 28])]);
     const start = (planGeometryMorph(calm, from)!.at(0) as BoxGeometry).marks.find((mark) => mark.key === 'B')!;
     expect(start.outliers[0]).toBe(start.yHi);
+  });
+});
+
+describe('planGeometryMorph — violins', () => {
+  const violins = (data: Datum[]): ViolinGeometry =>
+    layoutViolins(model({ type: 'violin', data, encoding: { x: { field: 'g' }, y: { field: 'v' } } } as ViolinSpec))!;
+  const spread = (g: string, from: number, to: number): Datum[] =>
+    Array.from({ length: 40 }, (_, i) => ({ g, v: from + ((to - from) * i) / 39 }));
+
+  it('reshapes shared violins though their spans differ, unfolding new ones from the spine', () => {
+    const from = violins([...spread('A', 10, 20), ...spread('B', 30, 40)]);
+    const to = violins([...spread('A', 10, 60), ...spread('C', 5, 15)]);
+    const morph = planGeometryMorph(from, to)!;
+    const mark = (t: number, key: string) => (morph.at(t) as ViolinGeometry).marks.find((m) => m.key === key)!;
+    const [a0] = from.marks;
+    const [a1] = to.marks;
+    expect(a0.profile.length).not.toBe(a1.profile.length);
+    expect(mark(0.5, 'A').top).toBeCloseTo((a0.top + a1.top) / 2, 6);
+    expect(mark(0, 'A').profile[0]).toBeCloseTo(a0.profile[0], 6);
+    expect(mark(0, 'C').alpha).toBe(0);
+    expect(Math.max(...mark(0, 'C').profile)).toBe(0);
+    expect(Math.max(...mark(0.999, 'B').profile)).toBeLessThan(0.5);
+    expect(morph.at(1)).toBe(to);
   });
 });

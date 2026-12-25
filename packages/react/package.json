@@ -32,6 +32,14 @@
       "types": "./dist/index.d.ts",
       "import": "./dist/index.js"
     },
+    "./slim": {
+      "types": "./dist/slim.d.ts",
+      "import": "./dist/slim.js"
+    },
+    "./static": {
+      "types": "./dist/static.d.ts",
+      "import": "./dist/static.js"
+    },
     "./package.json": "./package.json"
   },
   "files": [

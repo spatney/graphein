@@ -90,4 +90,6 @@ export interface ReportInput {
   labels?: LabelRecord[];
   suppressedLabels?: SuppressedLabel[];
   evidence?: RenderEvidence;
+  /** The plain-English summary of `data`, when the caller already derived it (`''` for none). */
+  summary?: string;
 }

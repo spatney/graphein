@@ -17,6 +17,7 @@ import { CHROME_VISIBLE, chromeEntrance, chromeMorph, revealAt, stashChrome, vis
 import { morphedModel } from '../axes/morph';
 import { autoInsightAnnotations } from '../analyze/autoInsights';
 import { crisp } from '../util/math';
+import { inPlot, pointLabelTop } from './pointMarkers';
 
 type Axis = 'x' | 'y';
 type Kind = 'line' | 'band' | 'point';
@@ -109,13 +110,21 @@ function drawsHorizontalRule(model: CartesianModel, axis: Axis): boolean {
   return model.orientation === 'horizontal' ? axis === 'x' : axis === 'y';
 }
 
-/** Anchor pixel for an annotation's label (line value, or band midpoint). */
+/**
+ * Anchor pixel for an annotation's label: the line, or the middle of the part of
+ * a band that shows. Undefined when a narrowed domain leaves it outside the plot.
+ */
 function anchorPixel(model: CartesianModel, ann: Annotation, axis: Axis, kind: Kind): number | undefined {
-  if (kind === 'line') return toPixel(model, axis, ann.value);
+  const { plot } = model;
+  const [start, end] = drawsHorizontalRule(model, axis) ? [plot.y, plot.y + plot.height] : [plot.x, plot.x + plot.width];
+  if (kind === 'line') {
+    const p = toPixel(model, axis, ann.value);
+    return p !== undefined && p >= start - 1 && p <= end + 1 ? p : undefined;
+  }
   const a = toPixel(model, axis, ann.from);
   const b = toPixel(model, axis, ann.to);
-  if (a === undefined || b === undefined) return undefined;
-  return (a + b) / 2;
+  if (a === undefined || b === undefined || Math.max(a, b) < start || Math.min(a, b) > end) return undefined;
+  return (Math.max(start, Math.min(a, b)) + Math.min(end, Math.max(a, b))) / 2;
 }
 
 /** Explicit `spec.annotations` plus any auto-insight callouts (`spec.insights`). */
@@ -316,14 +325,11 @@ export function drawAnnotationLabels(surface: Surface, model: CartesianModel): H
     let box: LabelBox;
     if (kindOf(ann) === 'point') {
       const pt = pointPixels(frame, ann);
-      if (!pt) continue;
+      if (!pt || !inPlot(frame.plot, pt.px, pt.py)) continue;
       const r = ann.markerRadius ?? DEFAULT_MARKER_RADIUS;
       const gap = r + 4;
       const textH = f.size.small;
-      // Sit above the marker; flip below when that would clip the plot top.
-      const aboveTop = pt.py - gap - textH;
-      const top = aboveTop < frame.plot.y ? pt.py + gap : aboveTop;
-      box = { left: pt.px, top, align: 'center', transform: 'translateX(-50%)' };
+      box = { left: pt.px, top: pointLabelTop(frame.plot, pt.py, gap, textH, ann.labelPosition === 'start'), align: 'center', transform: 'translateX(-50%)' };
     } else {
       const axis: Axis = ann.axis === 'x' ? 'x' : 'y';
       const p = anchorPixel(frame, ann, axis, kindOf(ann));

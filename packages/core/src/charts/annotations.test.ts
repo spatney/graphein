@@ -292,6 +292,22 @@ describe('auto-insights (spec.insights)', () => {
     expect(text).toContain('\u25BC 10');
   });
 
+  it('puts the lowest value\'s label below it, and gives up only the room labels need', () => {
+    const topOf = (surface: Surface, text: string): number =>
+      parseFloat([...surface.overlay.querySelectorAll<HTMLElement>('div')].find((el) => el.textContent?.startsWith(text))!.style.top);
+    const dip = buildCartesianModel({
+      type: 'line', insights: true, data: [22, 30, 10, 24, 21].map((v, x) => ({ x, v })), encoding: { x: { field: 'x' }, y: { field: 'v' } },
+    } as LineSpec, resolveTheme('light'), { width: 400, height: 300 });
+    const { surface } = mockSurface();
+    drawAnnotationLabels(surface, dip);
+    expect(topOf(surface, '\u25B2')).toBeLessThan(dip.y.pixel(30));
+    expect(topOf(surface, '\u25BC')).toBeGreaterThan(dip.y.pixel(10));
+    // Both points are well inside, so the line still runs from edge to edge.
+    expect(dip.x.continuous!.range).toEqual([dip.plot.x, dip.plot.x + dip.plot.width]);
+    const { plot, x } = buildCartesianModel({ ...dip.spec, data: [{ x: 0, v: 30 }, { x: 4, v: 10 }] } as LineSpec, resolveTheme('light'), { width: 400, height: 300 });
+    expect(x.continuous!.range[0]).toBeGreaterThan(plot.x + 5);
+  });
+
   it('adds no markers when insights is absent', () => {
     const model = modelFromSpec({});
     const { surface, rec } = mockSurface();

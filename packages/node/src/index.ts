@@ -18,19 +18,24 @@
  * static canvas snapshot, so the whole catalog can be validated server-side.
  */
 
-import { createCanvas, GlobalFonts } from '@napi-rs/canvas';
+import { createCanvas, GlobalFonts, type SKRSContext2D } from '@napi-rs/canvas';
 import {
   draft,
+  renderToSVG as renderSpecToSVG,
   type AnySpec, type ChartSpec, type DashboardSpec, type DraftResult,
-  type AnyRenderReport, type DashboardRenderReport, type QualityOptions, type QualityResult, type RenderReport,
+  type AnyRenderReport, type DashboardRenderReport, type QualityOptions, type QualityResult, type RenderReport, type SvgResult,
   type ValidationError,
 } from 'graphein';
 import {
   computeBackingSize,
+  parseColor,
+  pictureSize,
   renderDashboardToContext,
   renderToContext,
+  rgbaToCss,
   setMeasureContext,
 } from 'graphein/internal';
+import { glyphFonts, type GlyphFonts } from './glyphs';
 
 /** A font file to register before rendering, improving text fidelity. */
 export interface FontFace {
@@ -45,9 +50,9 @@ export interface FontFace {
 
 /** Options for {@link renderChart} / {@link renderToPNG}. */
 export interface RenderImageOptions {
-  /** Logical width in CSS pixels. Default `800`. */
+  /** Logical width in CSS pixels. Defaults to the spec's `dimensions.width`, else `800`, or `1200` for a dashboard. */
   width?: number;
-  /** Logical height in CSS pixels. Default `500`. */
+  /** Logical height in CSS pixels. Defaults to the spec's `dimensions.height`, else `500`, or what a dashboard's views need. */
   height?: number;
   /**
    * Device pixel ratio. The PNG is rasterized at `width * dpr × height * dpr`
@@ -101,8 +106,6 @@ export class NodeRenderError extends Error {
   }
 }
 
-const DEFAULT_WIDTH = 800;
-const DEFAULT_HEIGHT = 500;
 const DEFAULT_DPR = 2;
 
 /** Hard bounds that keep headless renders from creating invalid or enormous canvases. */
@@ -135,12 +138,15 @@ function assertFiniteInRange(name: string, value: number, min: number, max: numb
   }
 }
 
-/** Validate and resolve render sizing options before allocating a canvas. */
-export function validateRenderImageOptions(options: RenderImageOptions = {}): ResolvedRenderImageOptions {
-  const width = options.width ?? DEFAULT_WIDTH;
-  const height = options.height ?? DEFAULT_HEIGHT;
+/** Validate and resolve render sizing options before allocating a canvas; `spec` supplies the size they omit. */
+export function validateRenderImageOptions(options: RenderImageOptions = {}, spec?: AnySpec): ResolvedRenderImageOptions {
+  const size = pictureSize(spec, options);
+  const { width } = size;
   const dpr = options.dpr ?? DEFAULT_DPR;
   assertFiniteInRange('width', width, RENDER_LIMITS.minWidth, RENDER_LIMITS.maxWidth, 'CSS pixels');
+  // A long page is cut off at the largest image rather than refused.
+  const tallest = Math.floor(Math.min(RENDER_LIMITS.maxHeight, RENDER_LIMITS.maxPixels / (width * dpr * dpr)));
+  const height = (options.height ?? spec?.dimensions?.height) === undefined ? Math.min(size.height, tallest) : size.height;
   assertFiniteInRange('height', height, RENDER_LIMITS.minHeight, RENDER_LIMITS.maxHeight, 'CSS pixels');
   assertFiniteInRange('dpr', dpr, RENDER_LIMITS.minDpr, RENDER_LIMITS.maxDpr, '');
   const pixelWidth = Math.round(width * dpr);
@@ -154,6 +160,27 @@ export function validateRenderImageOptions(options: RenderImageOptions = {}): Re
   return { width, height, dpr, pixelWidth, pixelHeight };
 }
 
+/** Colours the native canvas does not (always) parse; it ignores them and keeps the previous paint. */
+const MODERN_COLOR = /^\s*(?:ok(?:lch|lab)|hsla?)\(/i;
+
+/** Make a context accept every colour syntax Graphein validates and browsers draw. */
+function acceptModernColors(ctx: SKRSContext2D): SKRSContext2D {
+  for (const property of ['fillStyle', 'strokeStyle', 'shadowColor'] as const) {
+    const native = Object.getOwnPropertyDescriptor(Object.getPrototypeOf(ctx), property);
+    if (!native?.get || !native.set) continue;
+    const { get, set } = native;
+    Object.defineProperty(ctx, property, {
+      configurable: true,
+      get: () => get.call(ctx),
+      set: (value: unknown) => {
+        const color = typeof value === 'string' && MODERN_COLOR.test(value) ? parseColor(value) : null;
+        set.call(ctx, color ? rgbaToCss(color) : value);
+      },
+    });
+  }
+  return ctx;
+}
+
 function registerFonts(fonts: FontFace[] | undefined): FontRegistration[] {
   return (fonts ?? []).map((f) => {
     try {
@@ -165,9 +192,12 @@ function registerFonts(fonts: FontFace[] | undefined): FontRegistration[] {
   });
 }
 
-function withFontFindings<R extends AnyRenderReport>(report: R, fonts: FontRegistration[]): R {
+const registeredFamilies = (fonts: readonly FontRegistration[]): string[] => fonts.filter((font) => font.registered).map((font) => font.family);
+
+function withFontFindings<R extends AnyRenderReport>(report: R, fonts: FontRegistration[], glyphs: GlyphFonts): R {
   const failed = fonts.filter((f) => !f.registered);
-  if (!failed.length) return report;
+  const missing = glyphs.findings();
+  if (!failed.length && !missing.length) return report;
   return {
     ...report,
     ok: false,
@@ -179,6 +209,7 @@ function withFontFindings<R extends AnyRenderReport>(report: R, fonts: FontRegis
         details: { family: f.family, path: f.path, reason: f.message },
         hint: 'Supply a readable font file and register it under the family used by the theme.',
       })),
+      ...missing,
       ...report.diagnostics.filter((d) => d.severity !== 'error'),
     ],
   };
@@ -195,7 +226,7 @@ export function renderChart(spec: DashboardSpec, options?: RenderImageOptions): 
 export function renderChart(spec: ChartSpec, options?: RenderImageOptions): NodeRenderResult;
 export function renderChart(spec: AnySpec, options?: RenderImageOptions): NodeRenderResult<AnyRenderReport>;
 export function renderChart(spec: AnySpec, options: RenderImageOptions = {}): NodeRenderResult<AnyRenderReport> {
-  const { width, height, dpr } = validateRenderImageOptions(options);
+  const { width, height, dpr } = validateRenderImageOptions(options, spec);
 
   const fontRegistrations = registerFonts(options.fonts);
 
@@ -203,13 +234,14 @@ export function renderChart(spec: AnySpec, options: RenderImageOptions = {}): No
   const pxW = backing.pixelWidth;
   const pxH = backing.pixelHeight;
 
+  const glyphs = glyphFonts(spec, registeredFamilies(fontRegistrations));
   const canvas = createCanvas(pxW, pxH);
-  const ctx = canvas.getContext('2d');
+  const ctx = glyphs.apply(acceptModernColors(canvas.getContext('2d')));
   ctx.scale(backing.dpr, backing.dpr);
 
   // A dedicated 1×1 context for text measurement so layout uses real font
   // metrics (not the SSR heuristic) without mutating the drawing context.
-  const measureCtx = createCanvas(1, 1).getContext('2d');
+  const measureCtx = glyphs.apply(createCanvas(1, 1).getContext('2d'));
 
   // The interaction layer is unused on the static path; give it its own canvas
   // so a stray hover-layer paint can never land on the marks canvas.
@@ -253,12 +285,12 @@ export function renderChart(spec: AnySpec, options: RenderImageOptions = {}): No
 
   if (quality) {
     for (const iteration of quality.iterations) {
-      if (iteration.report) iteration.report = withFontFindings(iteration.report, fontRegistrations);
+      if (iteration.report) iteration.report = withFontFindings(iteration.report, fontRegistrations, glyphs);
     }
     report = quality.iterations.find((i) => i.pass === quality.selectedPass)?.report ?? report;
     if (!report.ok && quality.stopReason === 'satisfied') quality.stopReason = 'no-actions';
   } else {
-    report = withFontFindings(report, fontRegistrations);
+    report = withFontFindings(report, fontRegistrations, glyphs);
   }
   return {
     png: canvas.toBuffer('image/png'), report, spec: effectiveSpec, quality,
@@ -272,6 +304,30 @@ export function renderChart(spec: AnySpec, options: RenderImageOptions = {}): No
  */
 export function renderToPNG(spec: AnySpec, options?: RenderImageOptions): Buffer {
   return renderChart(spec, options).png;
+}
+
+/** Options for {@link renderToSVG}. */
+export interface RenderSvgOptions extends Pick<RenderImageOptions, 'width' | 'height' | 'fonts'> {
+  /** Prefix for ids in the document. Set it when several SVGs are inlined on one page. */
+  idPrefix?: string;
+}
+
+/**
+ * Render `spec` to an SVG document and its report. Core's `renderToSVG` needs no
+ * canvas at all; this one measures text with the real fonts, so layouts match the
+ * PNG exactly.
+ */
+export function renderToSVG(spec: AnySpec, options: RenderSvgOptions = {}): SvgResult<AnyRenderReport> {
+  const { width, height } = validateRenderImageOptions(options, spec);
+  const fontRegistrations = registerFonts(options.fonts);
+  const glyphs = glyphFonts(spec, registeredFamilies(fontRegistrations));
+  const restore = setMeasureContext(glyphs.apply(createCanvas(1, 1).getContext('2d')) as unknown as CanvasRenderingContext2D);
+  try {
+    const { svg, report } = renderSpecToSVG(spec, { width, height, idPrefix: options.idPrefix });
+    return { svg, report: withFontFindings(report, fontRegistrations, glyphs) };
+  } finally {
+    restore();
+  }
 }
 
 /** Re-exported so callers can register fonts globally without a second dep. */

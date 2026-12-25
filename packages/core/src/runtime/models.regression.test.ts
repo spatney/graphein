@@ -1,16 +1,18 @@
 // @vitest-environment node
 import { describe, expect, it } from 'vitest';
 import { resolveTheme } from '../theme';
+import { allCharts } from '../charts';
 import { renderToContext } from './headless';
 import { stressContext } from './stress.context';
 import { buildComboModel } from './combo';
 import { buildSlopeModel } from './slope';
 import { buildDumbbellModel } from './dumbbell';
+import { buildHistogramModel } from './histogram';
 import { buildWaterfallModel } from './waterfall';
 import { buildCartesianModel, type CartesianChartSpec } from './cartesian';
 import { buildRenderReport } from './report';
 import { buildFacetModels, drawFacet, facetReport } from './facet';
-import type { BarSpec, ComboSpec, DumbbellSpec, LineSpec, SlopeSpec, WaterfallSpec } from '../spec/types';
+import type { BarSpec, ComboSpec, DumbbellSpec, HistogramSpec, LineSpec, SlopeSpec, WaterfallSpec } from '../spec/types';
 
 const tokens = resolveTheme();
 const size = { width: 640, height: 360 };
@@ -51,6 +53,15 @@ describe('chart model regressions', () => {
     expect(report.diagnostics.map((d) => d.code)).not.toContain('no-visible-marks');
     const model = buildCartesianModel(spec, tokens, size);
     expect(model.xTicks.map((tick) => tick.label)).toEqual(['Jan 1', 'Jan 2']);
+  });
+
+  it('labels a histogram of tiny densities with distinct values', () => {
+    const spec: HistogramSpec = {
+      type: 'histogram', density: true, encoding: { x: { field: 'v' } }, data: Array.from({ length: 40 }, (_, i) => ({ v: i * 60 })),
+    };
+    const labels = buildHistogramModel(spec, tokens, size).base.yTicks.map((tick) => tick.label);
+    expect(labels.length).toBeGreaterThan(2);
+    expect(new Set(labels).size).toBe(labels.length);
   });
 
   it('honors combo per-axis explicit domains and x domains', () => {
@@ -125,7 +136,7 @@ describe('chart model regressions', () => {
     };
     const layout = buildFacetModels(spec, tokens, size)!;
     const probe = stressContext(size.width, size.height);
-    drawFacet({ marks: { ctx: probe.ctx }, width: size.width, height: size.height, headless: true } as never, spec, layout, tokens);
+    drawFacet({ marks: { ctx: probe.ctx }, width: size.width, height: size.height, headless: true } as never, spec, layout, tokens, allCharts);
     const report = facetReport(spec, layout, tokens, size);
     const clipped = report.diagnostics.find((d) => d.code === 'marks-clipped');
     expect(clipped?.details?.facets).toEqual(['one', 'two']);

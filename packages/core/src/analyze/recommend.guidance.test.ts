@@ -50,8 +50,11 @@ describe('conservative recommendation guidance', () => {
       { month: '2024-01', sales: 10, costs: 6 },
       { month: '2024-02', sales: 20, costs: 8 },
     ], { detailed: true, intent: 'trend' });
-    const line = result.recommendations.find((candidate) => candidate.spec.type === 'line')!;
-    expect(line.status).toBe('needs-decision');
+    const lines = result.recommendations.filter((candidate) => candidate.spec.type === 'line');
+    // Drawing both assumes they share a unit; drawing one, that it is the one that matters.
+    expect(lines.map(({ status }) => status)).toEqual(['needs-decision', 'needs-decision']);
+    expect(lines[0].findings?.map(({ code }) => code)).toContain('shared-unit');
+    const line = lines[1];
     expect(line.findings?.some((finding) => finding.code === 'measure-choice')).toBe(true);
     expect(line.evidence?.intent).toBe('trend');
   });
@@ -104,6 +107,7 @@ describe('conservative recommendation guidance', () => {
     ], { detailed: true, maxResults: 30 });
     expect(flow.recommendations.some((candidate) => candidate.spec.type === 'sankey')).toBe(false);
     expect(flow.findings.some((finding) => finding.code === 'flow-cycle')).toBe(true);
+    expect(flow.recommendations.find((candidate) => candidate.spec.type === 'network')?.spec).toMatchObject({ directed: true });
   });
 
   it('returns valid usable candidates or an explicit decision without mutating inputs', () => {

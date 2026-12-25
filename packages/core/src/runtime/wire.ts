@@ -6,20 +6,27 @@
  *
  * Rules (interactions: 'auto'):
  * - A **slicer** publishes a value on its field/param; compatible non-slicer
- *   views get a `filter` clause for it (page-level cross-filter).
- * - A **chart** click publishes a point selection on its key field(s). The
- *   source emphasizes itself (`highlight` on its own param, so it dims the
- *   unpicked marks rather than hiding them), and compatible peer views get a
- *   `filter` clause for that param (Power BI–style cross-filter of the page).
+ *   views get a `filter` clause for it (page-level cross-filter), or a
+ *   `highlight` when the slicer says `as: 'highlight'`. A slicer with
+ *   `cascade: true` is filtered by the other slicers too.
+ * - A **chart, table or matrix** click publishes a point selection on its key
+ *   field(s). The source emphasizes itself (`highlight` on its own param, so it
+ *   dims the unpicked marks rather than hiding them), and compatible peer views
+ *   get a `filter` clause for that param (Power BI–style cross-filter of the page).
+ * - A **brush** (a declared `interval` param) works the same way, except that a
+ *   view zooming to its range is left whole.
+ * - A view is never filtered by a param it publishes: it would hide the very
+ *   marks (or legend entries) needed to undo the selection.
  */
 
+import type { Datum } from '../types';
 import type {
   BaseSlicerSpec,
   ChartSpec,
   Encoding,
   FieldDef,
+  ZoomConfig,
 } from '../spec/types';
-import { SLICER_TYPES } from '../spec/types';
 import type {
   DashboardView,
   InteractionLink,
@@ -29,25 +36,21 @@ import type {
   HighlightConfig,
   SelectionParam,
 } from '../spec/selection';
+import {
+  brushParam,
+  brushSource,
+  clickParams,
+  clickSource,
+  isSlicerType,
+  legendSource,
+  publishedParams,
+  type PublishedParam,
+} from '../spec/selectionFields';
 
-/** Chart types that support a click → point selection (mirror of `pick()`). */
-const PICKABLE = new Set<ChartSpec['type']>(['bar', 'area', 'line', 'scatter', 'pie', 'heatmap', 'box', 'matrix']);
-
-export function isSlicerType(type: ChartSpec['type']): boolean {
-  return (SLICER_TYPES as readonly string[]).includes(type);
-}
+export { isSlicerType, keyFields, slicerParamName } from '../spec/selectionFields';
 
 function fieldOf(channel: FieldDef | undefined): string | undefined {
   return channel && typeof channel.field === 'string' ? channel.field : undefined;
-}
-
-function legendSource(spec: ChartSpec): { param: string; field: string } | null {
-  const legend = spec.legend;
-  if (!(typeof legend === 'object' && legend.interactive === true)) return null;
-  const enc = (spec as { encoding?: Encoding }).encoding;
-  const field = fieldOf(enc?.series) ?? fieldOf(enc?.color);
-  if (!field) return null;
-  return { param: legend.param ?? field, field };
 }
 
 /** Every data field a visual references (used to test "uses field"). */
@@ -70,7 +73,7 @@ export function specFields(spec: ChartSpec): Set<string> {
     for (const [key, child] of Object.entries(value as Record<string, unknown>)) {
       if (key === 'data' || key === 'filter' || key === 'highlight' || key === 'params' || key === 'theme') continue;
       if (key === 'field' && typeof child === 'string') out.add(child);
-      else if ((parentKey === 'rows' || parentKey === 'columns') && typeof child === 'string') out.add(child);
+      else if ((parentKey === 'rows' || parentKey === 'columns' || parentKey === 'levels') && typeof child === 'string') out.add(child);
       else visit(child, key);
     }
   };
@@ -78,53 +81,13 @@ export function specFields(spec: ChartSpec): Set<string> {
   return out;
 }
 
-/** The field(s) a click on this chart selects (mirror of each model's `pick`). */
-export function keyFields(spec: ChartSpec): string[] {
-  const enc = (spec as { encoding?: Encoding }).encoding ?? {};
-  const split = fieldOf(enc.series) ?? fieldOf(enc.color);
-  switch (spec.type) {
-    case 'bar':
-    case 'area':
-    case 'line':
-    case 'box': {
-      const x = fieldOf(enc.x);
-      return x ? (split ? [x, split] : [x]) : [];
-    }
-    case 'scatter': {
-      const series = fieldOf(enc.series) ?? fieldOf(enc.color);
-      if (series) return [series];
-      const x = fieldOf(enc.x);
-      const y = fieldOf(enc.y);
-      return x && y ? [x, y] : [];
-    }
-    case 'pie': {
-      const c = fieldOf(enc.color);
-      return c ? [c] : [];
-    }
-    case 'heatmap': {
-      const x = fieldOf(enc.x);
-      const y = fieldOf(enc.y);
-      return x && y ? [x, y] : [];
-    }
-    case 'matrix':
-      // A row click selects its group path (an outer group selects fewer fields).
-      return Array.isArray(spec.rows) ? spec.rows.filter((field) => typeof field === 'string') : [];
-    default:
-      return [];
-  }
-}
-
-/** The param a slicer publishes to (explicit `param`, else its field). */
-export function slicerParamName(spec: BaseSlicerSpec): string {
-  return spec.param ?? spec.field;
-}
-
 // ---- spec mutation helpers (return new objects; never mutate inputs) --------
 
-function addParam(spec: ChartSpec, param: SelectionParam): ChartSpec {
+/** Declare the param a click source publishes to, unless the spec already does. */
+function addParam(spec: ChartSpec, { name, fields }: PublishedParam): ChartSpec {
   const params = spec.params ? [...spec.params] : [];
-  if (params.some((p) => p.name === param.name)) return spec;
-  return { ...spec, params: [...params, param] } as ChartSpec;
+  if (params.some((p) => p.name === name)) return spec;
+  return { ...spec, params: [...params, { name, select: { type: 'point', on: 'click', fields } }] } as ChartSpec;
 }
 
 function addHighlight(spec: ChartSpec, paramName: string): ChartSpec {
@@ -146,23 +109,10 @@ function addFilterParam(spec: ChartSpec, paramName: string): ChartSpec {
   return { ...spec, filter } as ChartSpec;
 }
 
-interface WiredSource {
-  /** The view index this source belongs to. */
+/** One param driving the page, and how other views react to it by default. */
+interface WiredSource extends PublishedParam {
   view: number;
-  /** The published param name. */
-  param: string;
-  /** Identity fields of the selection. */
-  fields: string[];
-  /** 'filter' (slicers) or 'highlight' (charts) by default. */
   as: 'filter' | 'highlight';
-  /** True for slicer sources (already publish on their own). */
-  slicer: boolean;
-}
-
-/** Source param name auto-assigned to a pickable chart that has no param yet. */
-function autoParamName(view: DashboardView): string {
-  const existing = view.spec.params?.[0]?.name;
-  return existing ?? `__sel__${view.id}`;
 }
 
 /** A view's cross-interaction role (default 'auto' = full participation). */
@@ -170,90 +120,120 @@ function roleOf(view: DashboardView): 'auto' | 'none' | 'source' | 'target' {
   return view.interact ?? 'auto';
 }
 
-function sharesDataset(source: DashboardView, target: DashboardView): boolean {
-  return source.spec.data === target.spec.data;
+interface Wiring {
+  /** The views being rewritten. */
+  out: DashboardView[];
+  /** The dashboard dataset views inherit. */
+  data: readonly Datum[] | undefined;
 }
 
-function canAutoTarget(source: DashboardView, target: DashboardView, fields: readonly string[]): boolean {
-  if (sharesDataset(source, target)) return true;
+function zoomParam(spec: ChartSpec): string | undefined {
+  const { zoom } = spec as { zoom?: boolean | ZoomConfig };
+  return typeof zoom === 'object' ? zoom.param : undefined;
+}
+
+function isCascading(spec: ChartSpec): boolean {
+  return isSlicerType(spec.type) && (spec as BaseSlicerSpec).cascade === true;
+}
+
+/** Make view `target` react to `source`, when it can. */
+function connect({ out, data }: Wiring, source: WiredSource, target: number, as: 'filter' | 'highlight'): void {
+  const view = out[target];
+  // A chart that zooms to a range keeps the rows around it, so its reader can pan on.
+  if (zoomParam(view.spec) === source.name) return;
+  if (isSlicerType(view.spec.type) && !(as === 'filter' && isCascading(view.spec))) return;
+  if (as === 'highlight') view.spec = addHighlight(view.spec, source.name);
+  else if (!publishedParams(view.spec, data).some(({ name }) => name === source.name)) view.spec = addFilterParam(view.spec, source.name);
+}
+
+function canAutoTarget({ out, data }: Wiring, source: WiredSource, target: DashboardView): boolean {
+  if ((out[source.view].spec.data ?? data) === (target.spec.data ?? data)) return true;
   const used = specFields(target.spec);
-  return fields.every((field) => used.has(field));
+  return source.partial ? source.fields.some((field) => used.has(field)) : source.fields.every((field) => used.has(field));
 }
 
-function collectSources(out: DashboardView[]): WiredSource[] {
-  // 1) Resolve the source param for every view that can drive an interaction.
-  const sources: WiredSource[] = [];
-  out.forEach((v, i) => {
-    const type = v.spec.type;
-    // 'none'/'target' views never drive interactions, so they aren't sources.
-    const role = roleOf(v);
-    if (role === 'none' || role === 'target') return;
-    if (isSlicerType(type)) {
-      const s = v.spec as BaseSlicerSpec;
-      sources.push({ view: i, param: slicerParamName(s), fields: [s.field], as: s.as ?? 'filter', slicer: true });
-    } else if (PICKABLE.has(type)) {
-      const fields = keyFields(v.spec);
-      if (fields.length > 0) sources.push({ view: i, param: autoParamName(v), fields, as: 'highlight', slicer: false });
-      const legend = legendSource(v.spec);
-      if (legend) sources.push({ view: i, param: legend.param, fields: [legend.field], as: 'filter', slicer: true });
-    }
-  });
-  return sources;
+/** What a view drives the page with: its slicer value, or its clicks, brush and interactive legend. */
+function sourcesOf({ out, data }: Wiring, view: number, click: PublishedParam | null): WiredSource[] {
+  const { spec } = out[view];
+  if (isSlicerType(spec.type)) {
+    return publishedParams(spec).map((param) => ({ ...param, view, as: (spec as BaseSlicerSpec).as ?? 'filter' }));
+  }
+  const legend = legendSource(spec, data);
+  const brush = brushSource(spec, data);
+  return [
+    ...(click ? [{ ...click, view, as: 'highlight' as const }] : []),
+    ...(brush ? [{ ...brush, view, as: 'filter' as const }] : []),
+    ...(legend ? [{ ...legend, view, as: 'filter' as const }] : []),
+  ];
 }
 
-function applyAutoWiring(out: DashboardView[], sources: WiredSource[]): void {
-  // 2a) AUTO (Power BI–style): every compatible source cross-filters the page
-  // (filtering just subsets rows, so it's meaningful for every view, e.g. a
-  // KPI or table). A chart source additionally self-highlights so it dims its
-  // unpicked marks instead of hiding them; a source never filters itself.
-  for (const src of sources) {
-    if (!src.slicer) {
-      // Pickable chart sources need a param injected so clicks publish, plus a
-      // highlight on themselves so the unpicked marks dim (e.g. pie slices).
-      out[src.view].spec = addParam(out[src.view].spec, {
-        name: src.param,
-        select: { type: 'point', on: 'click', fields: src.fields },
-      });
+/** The param a view's clicks publish by default: the first one it declares, else an injected one. */
+function defaultClick({ out, data }: Wiring, view: number, declared: SelectionParam | undefined): PublishedParam | null {
+  const { id, spec } = out[view];
+  // Where a drag selects, a click clears.
+  if (!declared && brushParam(spec)) return null;
+  return clickSource(spec, declared?.name ?? `__sel__${id}`, declared?.select.fields, data);
+}
+
+/**
+ * AUTO (Power BI–style): every compatible source cross-filters the page
+ * (filtering just subsets rows, so it's meaningful for every view, e.g. a KPI
+ * or table). Only a slicer can ask for highlighting instead.
+ */
+function applyAutoWiring(wiring: Wiring): void {
+  const { out } = wiring;
+  const drives = (view: DashboardView): boolean => roleOf(view) === 'auto' || roleOf(view) === 'source';
+  const reacts = (view: DashboardView): boolean => roleOf(view) === 'auto' || roleOf(view) === 'target';
+  const sources = out.flatMap((view, i) =>
+    drives(view) ? sourcesOf(wiring, i, defaultClick(wiring, i, clickParams(view.spec)[0])) : []);
+  for (const source of sources) {
+    const from = out[source.view];
+    if (source.via === 'click' || source.via === 'brush') {
+      from.spec = addParam(from.spec, source);
       // A 'source'-role view drives filters but is never dimmed itself.
-      if (roleOf(out[src.view]) !== 'source') out[src.view].spec = addHighlight(out[src.view].spec, src.param);
+      if (roleOf(from) !== 'source') from.spec = addHighlight(from.spec, source.name);
     }
-    out.forEach((v, j) => {
-      if (isSlicerType(v.spec.type) || j === src.view) return;
-      const trole = roleOf(v);
-      if (trole === 'none' || trole === 'source') return;
-      if (!canAutoTarget(out[src.view], v, src.fields)) return;
-      out[j].spec = addFilterParam(out[j].spec, src.param);
+    out.forEach((view, target) => {
+      if (target === source.view || !reacts(view) || !canAutoTarget(wiring, source, view)) return;
+      // A chart click narrowing a slicer's options would hide choices behind a pick made elsewhere.
+      if (isSlicerType(view.spec.type) && source.via !== 'slicer') return;
+      connect(wiring, source, target, source.via === 'slicer' ? source.as : 'filter');
     });
   }
 }
 
-function ensureSourceParam(out: DashboardView[], si: number, src: WiredSource | undefined, fields: string[]): string {
-  if (src) return src.param;
-  const name = autoParamName(out[si]);
-  out[si].spec = addParam(out[si].spec, { name, select: { type: 'point', on: 'click', fields } });
-  return name;
+function sameFields(a: readonly string[], b: readonly string[]): boolean {
+  return a.length === b.length && a.every((field) => b.includes(field));
 }
 
-function applyExplicitWiring(out: DashboardView[], sources: WiredSource[], interactions: InteractionLink[]): void {
-  // 2b) EXPLICIT links replace auto-wiring.
+/**
+ * The click param an explicit link listens to. Links keyed by different fields
+ * need a param each; one click then updates all of them.
+ */
+function linkedClick(wiring: Wiring, view: number, declared: SelectionParam | undefined, fields: string[] | undefined): PublishedParam | null {
+  const { spec } = wiring.out[view];
+  const base = defaultClick(wiring, view, declared);
+  if (declared && !fields?.length) return base;
+  const wanted = base && clickSource(spec, base.name, fields ?? base.fields, wiring.data);
+  if (!wanted) return null;
+  const params = spec.params ?? [];
+  const keyed = params.find(({ name, select }) => select.type === 'point'
+    && sameFields(clickSource(spec, name, select.fields, wiring.data)?.fields ?? [], wanted.fields));
+  const taken = params.some(({ name }) => name === wanted.name);
+  return { ...wanted, name: keyed?.name ?? (taken ? `${wanted.name}:${wanted.fields.join(',')}` : wanted.name) };
+}
+
+/** EXPLICIT links replace auto-wiring (and ignore the views' `interact` roles). */
+function applyExplicitWiring(wiring: Wiring, views: readonly DashboardView[], interactions: readonly InteractionLink[]): void {
+  const { out } = wiring;
   const byId = new Map(out.map((v, i) => [v.id, i]));
-  const sourceByView = new Map(sources.map((s) => [s.view, s]));
   for (const link of interactions) {
-    const si = byId.get(link.source);
-    if (si == null) continue;
-    const src = sourceByView.get(si);
-    const fields = link.fields ?? src?.fields ?? keyFields(out[si].spec);
-    const as = link.as ?? src?.as ?? 'highlight';
-    if (as === 'none' || fields.length === 0) continue;
-    const param = ensureSourceParam(out, si, src, fields);
-    // A chart source still needs its publishing param injected.
-    if (src && !src.slicer) out[si].spec = addParam(out[si].spec, {
-      name: param,
-      select: { type: 'point', on: 'click', fields },
-    });
-    for (const t of resolveTargets(out, byId, link, si)) {
-      if (isSlicerType(out[t].spec.type)) continue;
-      out[t].spec = as === 'filter' ? addFilterParam(out[t].spec, param) : addHighlight(out[t].spec, param);
+    const from = byId.get(link.source);
+    if (from == null || link.as === 'none') continue;
+    const click = linkedClick(wiring, from, clickParams(views[from].spec)[0], link.fields);
+    for (const source of sourcesOf(wiring, from, click)) {
+      if (source.via === 'click') out[from].spec = addParam(out[from].spec, source);
+      for (const target of resolveTargets(out, byId, link, from)) connect(wiring, source, target, link.as ?? source.as);
     }
   }
 }
@@ -268,20 +248,17 @@ function resolveTargets(out: DashboardView[], byId: Map<string, number>, link: I
 
 /**
  * Rewrite a dashboard's views, injecting the params/highlight/filter that
- * implement the requested cross-interaction. Returns new view objects with new
- * specs; inputs are not mutated.
+ * implement the requested cross-interaction. `data` is the dataset views inherit,
+ * which tells a table's category columns from its measures. Returns new view
+ * objects with new specs; inputs are not mutated.
  */
 export function wireViews(
   views: DashboardView[],
   interactions: 'auto' | 'none' | InteractionLink[] | undefined,
+  data?: readonly Datum[],
 ): DashboardView[] {
-  const out = views.map((v) => ({ ...v, spec: v.spec }));
-  if (interactions === 'none') return out;
-  const sources = collectSources(out);
-  if (!Array.isArray(interactions)) {
-    applyAutoWiring(out, sources);
-    return out;
-  }
-  applyExplicitWiring(out, sources, interactions);
-  return out;
+  const wiring: Wiring = { out: views.map((v) => ({ ...v, spec: v.spec })), data };
+  if (Array.isArray(interactions)) applyExplicitWiring(wiring, views, interactions);
+  else if (interactions !== 'none') applyAutoWiring(wiring);
+  return wiring.out;
 }

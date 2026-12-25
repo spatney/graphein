@@ -25,7 +25,7 @@ describe('buildSunburstHierarchy', () => {
     expect(h.nodes.map((node) => node.label)).toEqual(['Americas', 'Europe', 'Asia', 'United States', 'Brazil', 'Germany', 'France', 'Japan']);
     expect(h.nodes.map((node) => node.depth)).toEqual([0, 0, 0, 1, 1, 1, 1, 1]);
     const us = byKey(h.nodes).get('Americas\u0000United States')!;
-    expect(us).toMatchObject({ labels: ['Americas', 'United States'], path: ['Americas', 'United States'], depth: 1, ownRows: 2 });
+    expect(us).toMatchObject({ labels: ['Americas', 'United States'], path: ['Americas', 'United States'], depth: 1, rows: 2 });
     expect(us.parent?.key).toBe('Americas');
   });
 
@@ -61,7 +61,8 @@ describe('buildSunburstHierarchy', () => {
     expect(h.representedRows).toBe(2);
     expect(h.total).toBe(100);
     const europe = h.roots[0];
-    expect(europe).toMatchObject({ value: 100, rows: 2, ownRows: 1 });
+    expect(europe).toMatchObject({ value: 100, rows: 2 });
+    expect(europe.ownRows).toHaveLength(1);
     expect(europe.children.map((child) => child.label)).toEqual(['Germany']);
     // Germany fills only its 60% of Europe's span; the rest stays an honest gap.
     expect(europe.children[0].end).toBeCloseTo(SUNBURST_TAU * 0.6, 12);
@@ -120,5 +121,16 @@ describe('buildSunburstHierarchy', () => {
     const h = buildSunburstHierarchy([{ g: 0, v: 1 }, { g: false, v: 1 }, { g: 'x', h: 'y', v: 2 }], ['g', 'h'], 'v');
     expect(h.roots.map((root) => root.label).sort()).toEqual(['0', 'false', 'x']);
     expect(h.depth).toBe(2);
+  });
+
+  it('names Date levels as dates rather than epoch keys', () => {
+    const month = (m: number) => new Date(2024, m, 1);
+    const h = buildSunburstHierarchy([{ g: month(0), v: 2 }, { g: month(1), v: 1 }], ['g'], 'v');
+    expect(h.roots.map((root) => root.label)).toEqual(['Jan 2024', 'Feb 2024']);
+  });
+
+  it('lays out hierarchies wider than the engine can spread into one call', () => {
+    const leaves = Array.from({ length: 150_000 }, (_, i) => ({ g: 'all', h: i, v: 1 }));
+    expect(buildSunburstHierarchy(leaves, ['g', 'h'], 'v').nodes).toHaveLength(150_001);
   });
 });

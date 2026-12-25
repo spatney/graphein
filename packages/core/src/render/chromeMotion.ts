@@ -30,6 +30,30 @@ export function visibleItems<T extends { alpha: number }>(items: readonly T[]): 
 }
 
 /**
+ * Pair two frames' items by key: shared ones interpolate via `mix`, new ones
+ * fade in where they land, and gone ones fade out where they were (first, so
+ * they paint beneath).
+ */
+export function blendByKey<T extends { key: string; alpha: number }>(
+  from: readonly T[],
+  to: readonly T[],
+  t: number,
+  mix: (a: T, b: T) => T,
+): T[] {
+  const before = new Map(from.map((item) => [item.key, item]));
+  const now = new Set(to.map((item) => item.key));
+  return [
+    ...from.filter((item) => !now.has(item.key)).map((item) => ({ ...item, alpha: item.alpha * (1 - t) })),
+    ...to.map((item) => {
+      const prev = before.get(item.key);
+      return prev
+        ? { ...mix(prev, item), alpha: prev.alpha + (item.alpha - prev.alpha) * t }
+        : { ...item, alpha: item.alpha * t };
+    }),
+  ];
+}
+
+/**
  * Morph progress a chrome frame may report while the animation is still in
  * flight. Overshooting easings (`backOut`, `elasticOut`) pass 1 mid-flight; chrome
  * stays in its animating state until the animation completes, when it is set to 1.

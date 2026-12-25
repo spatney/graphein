@@ -1,17 +1,22 @@
 /**
  * Self-repairing validation. {@link repairSpec} applies the safe, unambiguous
  * JSON Patch fixes that {@link validateSpec} attaches to its findings, then
- * re-validates — turning common agent mistakes (a misspelled chart type or enum,
- * a temporal field typed as a category) into a one-step correction instead of a
- * full regenerate. Only fixes the validator deems unambiguous are applied; when
- * the right correction is unclear, the error is left for the agent to resolve.
+ * re-validates — turning common agent mistakes (a misspelled chart type or
+ * option, a name borrowed from another library, a temporal field typed as a
+ * category) into a one-step correction instead of a full regenerate. Specs written
+ * for another chart library are translated first. Only fixes the validator deems
+ * unambiguous are applied; when the right correction is unclear, the error is left
+ * for the agent to resolve.
  */
 
 import type { ValidationError } from './validate';
 import { validateSpec } from './validate';
 import { recommendChart } from '../analyze/recommend';
+import { applyTransforms, type Transform } from './transform';
 import { applyPatch, toPointer, type JsonPatchOp } from './jsonpatch';
 import { closest } from './suggest';
+import { translateSpec, type Translation } from './foreign';
+import { foreignLibrary } from './foreign/detect';
 
 /** How aggressively {@link repairSpec} may infer missing or misspelled parts. */
 export interface RepairOptions {
@@ -78,29 +83,38 @@ function rationaleForValidationFix(op: JsonPatchOp): string {
   return `validator-provided safe fix at "${op.path}"`;
 }
 
-function uniqueRecommendedSpec(spec: unknown): unknown | undefined {
+/** The rows the spec's own transform makes of its data. */
+function drawnRows(spec: unknown): Record<string, unknown>[] | undefined {
   const rows = dataRows(spec);
-  if (!rows) return undefined;
-  const recommendations = recommendChart(rows, { maxResults: 20 });
-  if (recommendations.length === 0) return undefined;
-  const [top, runnerUp] = recommendations;
-  if (top.status === 'needs-decision') return undefined;
-  if (runnerUp && top.score - runnerUp.score < 0.1) return undefined;
-  return top.spec;
+  if (!rows || !isObject(spec) || !Array.isArray(spec.transform)) return rows;
+  try {
+    return applyTransforms(spec.transform as Transform[], rows);
+  } catch {
+    return undefined;
+  }
 }
 
-function uniqueRecommendationForType(spec: unknown, type: string): unknown | undefined {
-  const rows = dataRows(spec);
+/** The chart the data plainly calls for, or the one way it fits `type`; undefined when that is debatable. */
+function uniqueRecommendation(spec: unknown, type?: string): unknown | undefined {
+  const rows = drawnRows(spec);
   if (!rows) return undefined;
-  const matches = recommendChart(rows, { maxResults: 20 }).filter((rec) => {
-    return isObject(rec.spec) && rec.spec.type === type && rec.status !== 'needs-decision';
-  });
-  return matches.length === 1 ? matches[0].spec : undefined;
+  const settled = (recommendation: { status?: string }): boolean => recommendation.status !== 'needs-decision';
+  if (type !== undefined) {
+    const matches = recommendChart(rows, { maxResults: 20 }).filter((rec) => isObject(rec.spec) && rec.spec.type === type && settled(rec));
+    return matches.length === 1 ? matches[0].spec : undefined;
+  }
+  const [top, runnerUp] = recommendChart(rows, { maxResults: 2 });
+  if (!top || !settled(top) || (runnerUp && top.score - runnerUp.score < 0.1)) return undefined;
+  return top.spec;
 }
 
 function collectDataFixes(spec: unknown, findings: ValidationError[]): AppliedRepair[] {
   if (!isObject(spec)) return [];
   const repairs: AppliedRepair[] = [];
+  for (const finding of findings) {
+    if (finding.fixLevel !== 'data' || !finding.fix) continue;
+    repairs.push(...finding.fix.map((op) => ({ op, rationale: finding.message })));
+  }
   for (const finding of findings) {
     if (finding.suggestion?.kind !== 'field') continue;
     const value = pathValue(spec, finding.path);
@@ -114,7 +128,7 @@ function collectDataFixes(spec: unknown, findings: ValidationError[]): AppliedRe
   }
 
   if (pathValue(spec, 'type') === undefined) {
-    const recommended = uniqueRecommendedSpec(spec);
+    const recommended = uniqueRecommendation(spec);
     if (isObject(recommended) && typeof recommended.type === 'string') {
       repairs.push({
         op: { op: 'add', path: '/type', value: recommended.type },
@@ -125,10 +139,18 @@ function collectDataFixes(spec: unknown, findings: ValidationError[]): AppliedRe
 
   const type = pathValue(spec, 'type');
   const encoding = pathValue(spec, 'encoding');
-  if (typeof type === 'string') {
-    const recommended = uniqueRecommendationForType(spec, type);
+  // Ranking every chart costs a full look at the data, so only do it for an incomplete encoding.
+  const incomplete = findings.some((finding) => /^encoding(?:\.[^.]+)?$/.test(finding.path));
+  if (typeof type === 'string' && incomplete) {
+    const recommended = uniqueRecommendation(spec, type);
     const recommendedEncoding = isObject(recommended) ? recommended.encoding : undefined;
-    if (isObject(recommendedEncoding)) {
+    // Channels the spec has set refer to the columns as they are, so only a whole new encoding may reshape them.
+    const steps = isObject(recommended) && Array.isArray(recommended.transform) ? recommended.transform : [];
+    if (isObject(recommendedEncoding) && (steps.length === 0 || !isObject(encoding))) {
+      repairs.push(...steps.map((step, i): AppliedRepair => ({
+        op: i === 0 && !Array.isArray(spec.transform) ? { op: 'add', path: '/transform', value: [step] } : { op: 'add', path: '/transform/-', value: step },
+        rationale: `step that brings the data into the shape "${type}" reads`,
+      })));
       if (!isObject(encoding) && findings.some((finding) => finding.path === 'encoding')) {
         repairs.push({
           op: { op: 'add', path: '/encoding', value: recommendedEncoding },
@@ -152,42 +174,65 @@ function collectDataFixes(spec: unknown, findings: ValidationError[]): AppliedRe
   return repairs;
 }
 
+/** Settings a rationale names before it only counts the rest. */
+const MAX_LISTED = 12;
+
+function translationRepair(path: string, { from, spec, dropped }: Translation): AppliedRepair {
+  const listed = dropped.slice(0, MAX_LISTED).join(', ');
+  const more = dropped.length > MAX_LISTED ? ` and ${dropped.length - MAX_LISTED} more` : '';
+  return { op: { op: 'replace', path, value: spec }, rationale: `Translated from ${from}.${listed && ` Not carried over: ${listed}${more}.`}` };
+}
+
+/** A spec for another chart library as one of ours, or the views of a dashboard that are written for one. */
+function translate(spec: unknown): AppliedRepair[] {
+  const whole = translateSpec(spec);
+  if (whole) return [translationRepair('', whole)];
+  if (!isObject(spec) || spec.type !== 'dashboard' || !Array.isArray(spec.views)) return [];
+  return spec.views.flatMap((view, i) => {
+    const child = isObject(view) ? view.spec : undefined;
+    if (!isObject(child) || !foreignLibrary(child)) return [];
+    // Views without rows of their own show those of the dashboard.
+    const translation = translateSpec(child.data === undefined ? { ...child, data: { values: spec.data } } : child);
+    if (!translation) return [];
+    const { data, ...rest } = translation.spec;
+    return [translationRepair(`/views/${i}/spec`, data === spec.data ? { ...translation, spec: rest as Translation['spec'] } : translation)];
+  });
+}
+
 /**
  * Apply every safe auto-fix `validateSpec` proposes, iterating until the spec is
  * valid or no further progress can be made (a fix may unlock another — e.g.
- * correcting the chart `type` changes which channels are required). Pure: the
- * input spec is deep-cloned before any patch is applied.
+ * correcting the chart `type` changes which channels are required). A spec
+ * written for another chart library is translated first (see `translateSpec`),
+ * which is recorded as one `replace` of the whole document. Pure: the input is
+ * never mutated, and parts no fix touches (the data) are shared with it.
  */
 export function repairSpec(spec: unknown, options: RepairOptions = {}): RepairResult {
-  let current: unknown = spec;
-  const applied: JsonPatchOp[] = [];
-  const appliedDetails: AppliedRepair[] = [];
-  let prevSignature = '';
-  const level = options.level ?? 'safe';
+  const appliedDetails = translate(spec);
+  let current: unknown = appliedDetails.length > 0 ? applyPatch(spec, appliedDetails.map((detail) => detail.op)) : spec;
+  let result = validateSpec(current);
+  const seen = new Set<string>();
 
   for (let pass = 0; pass < MAX_PASSES; pass++) {
-    const { errors, warnings } = validateSpec(current);
-    const fixes: AppliedRepair[] = [];
-    for (const finding of [...errors, ...warnings]) {
-      if (finding.fix && finding.fix.length > 0) {
-        fixes.push(...finding.fix.map((op) => ({ op, rationale: rationaleForValidationFix(op) })));
-      }
-    }
-    if (level === 'data' && fixes.length === 0) {
-      fixes.push(...collectDataFixes(current, [...errors, ...warnings]));
-    }
+    const findings = [...result.errors, ...result.warnings];
+    let fixes = findings.flatMap((finding): AppliedRepair[] =>
+      finding.fixLevel === 'data' ? [] : (finding.fix ?? []).map((op) => ({ op, rationale: rationaleForValidationFix(op) })));
+    if (options.level === 'data' && fixes.length === 0) fixes = collectDataFixes(current, findings);
     if (fixes.length === 0) break;
+    // Findings with one cause carry the same operation; inserting it twice would repeat a step.
+    fixes = [...new Map(fixes.map((fix) => [JSON.stringify(fix.op), fix])).values()];
 
-    // Guard against a non-converging fix set repeating forever.
-    const ops = fixes.map((fix) => fix.op);
-    const signature = JSON.stringify(ops);
-    if (signature === prevSignature) break;
-    prevSignature = signature;
+    // Guard against a set of fixes that keeps undoing itself.
+    const signature = JSON.stringify(fixes.map((fix) => fix.op));
+    if (seen.has(signature)) break;
+    seen.add(signature);
 
-    current = applyPatch(current, ops);
-    applied.push(...ops);
+    current = applyPatch(current, fixes.map((fix) => fix.op));
     appliedDetails.push(...fixes);
+    result = validateSpec(current);
   }
 
-  return { spec: current, applied, appliedDetails, remaining: validateSpec(current).errors };
+  const library = foreignLibrary(current);
+  const remaining = library ? [{ path: '', message: `This is a ${library} spec that has no equivalent here. Choose a chart type and write its Graphein spec: "type", rows in "data", and "encoding".` }] : result.errors;
+  return { spec: current, applied: appliedDetails.map((detail) => detail.op), appliedDetails, remaining };
 }

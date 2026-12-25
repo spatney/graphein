@@ -63,7 +63,9 @@ export const STRESS_TYPE_COVERAGE = {
   table: { numeric: ['sales'], nominal: ['region'], temporal: [], kind: 'table', sparse: 'Missing cells remain distinct from zero.', dense: [1000], variants: sketch },
   matrix: { numeric: ['sales'], nominal: ['region', 'segment'], temporal: [], kind: 'table', sparse: 'Absent row/column intersections are not invented.', dense: [1000], variants: sketch },
   box: { numeric: ['latency'], nominal: ['tier'], temporal: [], kind: 'cartesian', variants: sketch },
+  violin: { numeric: ['wait'], nominal: ['plan'], temporal: [], kind: 'cartesian', variants: sketch },
   sankey: { numeric: ['value'], nominal: ['source', 'target'], temporal: [], kind: 'flow', variants: sketch },
+  network: { numeric: ['projects'], nominal: ['person', 'colleague', 'team'], temporal: [], kind: 'flow', dense: [1000, 10000], variants: sketch },
   choropleth: { numeric: ['value'], nominal: ['region'], temporal: [], kind: 'map', sparse: 'A geometry has no joined observation.', variants: sketch },
   radar: { numeric: ['score'], nominal: ['attribute', 'product'], temporal: [], kind: 'pair', sparse: 'One series lacks a spoke value.', variants: sketch },
   gantt: { numeric: [], nominal: ['task', 'team'], temporal: ['start', 'end'], kind: 'cartesian', sparse: 'Tasks are missing from the plan; their lanes are not invented.', variants: sketch },
@@ -263,7 +265,7 @@ export function stressExpectation(type: ChartType, mutation: StressMutationId, v
   };
   const crowdedAxes = many || denseRows > 0 || (long && profile.nominal.length > 0) ||
     (type === 'bar' && sizeId === 'tile' && ['legend-left', 'legend-right'].includes(variant));
-  if (crowdedAxes && ['bar', 'heatmap', 'waterfall', 'slope', 'dumbbell', 'box'].includes(type)) {
+  if (crowdedAxes && ['bar', 'heatmap', 'waterfall', 'slope', 'dumbbell', 'box', 'violin'].includes(type)) {
     const count = denseRows ? 65 : many ? 44 : 8;
     const reason = 'The named high-cardinality/long-label fixture exceeds the finite categorical label band. Bounded identifying-label suppression must stay visible as a warning.';
     suppress('axis-label', 'collision', count, reason);
@@ -326,6 +328,10 @@ export function stressExpectation(type: ChartType, mutation: StressMutationId, v
   if (type === 'dumbbell' && long && sizeId === 'tile') {
     suppress('legend', 'space', 2,
       'The two deliberately long comparison-group names exceed the tile legend capacity; their counted omission and overflow cue must remain visible.', 1);
+  }
+  if (type === 'network' && sizeId === 'tile' && (long || many || mutation === 'ordinary')) {
+    suppress('legend', 'space', long ? 3 : 2,
+      'The tile has one legend row. Three deliberately long group names, or three ordinary ones plus “Ungrouped” for a node no row describes, cannot all sit in it; the counted “+N more” must remain visible.', 1);
   }
   if (type === 'sankey' && long) {
     if (mutation === 'long-labels' || sizeId !== 'banner') {

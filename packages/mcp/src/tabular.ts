@@ -1,167 +1,47 @@
-/** A tidy row parsed from CSV/TSV text. */
-export type TabularRow = Record<string, number | string>;
+import { parseTable, type Datum } from 'graphein';
 
-/** Error thrown when CSV/TSV text is malformed. */
-export class TabularParseError extends Error {
-  /** Create a parse error with a human-readable message. */
-  constructor(message: string) {
-    super(message);
-    this.name = 'TabularParseError';
-  }
-}
+export { parseTable, TabularParseError, type ParsedTable } from 'graphein';
 
-interface Cell {
-  value: string;
-}
+/** A tidy row parsed from CSV, TSV or JSON text. Blank and "NA" cells are null. */
+export type TabularRow = Datum;
 
-function detectDelimiter(text: string): ',' | '\t' {
-  let comma = 0;
-  let tab = 0;
-  let quoted = false;
+export const isRecord = (value: unknown): value is Record<string, unknown> =>
+  typeof value === 'object' && value !== null && !Array.isArray(value) && !(value instanceof Date);
 
-  for (let i = 0; i < text.length; i++) {
-    const ch = text[i];
-    if (ch === '"') {
-      if (quoted && text[i + 1] === '"') {
-        i++;
-      } else {
-        quoted = !quoted;
-      }
-    } else if (!quoted && (ch === '\n' || ch === '\r')) {
-      break;
-    } else if (!quoted && ch === ',') {
-      comma++;
-    } else if (!quoted && ch === '\t') {
-      tab++;
-    }
-  }
-
-  return tab > comma ? '\t' : ',';
-}
-
-function coerceLosslessNumber(value: string): number | string {
-  const trimmed = value.trim();
-  if (/^-?(?:0|[1-9]\d*)(?:\.\d+)?$/.test(trimmed)) {
-    const n = Number(trimmed);
-    if (Number.isFinite(n)) return n;
-  }
-  return value;
-}
-
-function coerceColumns(records: Cell[][], headers: string[]): TabularRow[] {
-  const columnsAsNumbers = headers.map((_, i) =>
-    records.every((record) => typeof coerceLosslessNumber(record[i].value) === 'number'),
-  );
-  return records.map((record) => {
-    const row: TabularRow = {};
-    for (let i = 0; i < headers.length; i++) {
-      row[headers[i]] = columnsAsNumbers[i] ? coerceLosslessNumber(record[i].value) : record[i].value;
-    }
-    return row;
-  });
-}
-
-function parseRecords(text: string, delimiter: ',' | '\t'): Cell[][] {
-  const records: Cell[][] = [];
-  let record: Cell[] = [];
-  let value = '';
-  let quoted = false;
-  let afterQuote = false;
-
-  const pushCell = () => {
-    record.push({ value });
-    value = '';
-    afterQuote = false;
-  };
-  const pushRecord = () => {
-    pushCell();
-    records.push(record);
-    record = [];
-  };
-
-  for (let i = 0; i < text.length; i++) {
-    const ch = text[i];
-
-    if (quoted) {
-      if (ch === '"') {
-        if (text[i + 1] === '"') {
-          value += '"';
-          i++;
-        } else {
-          quoted = false;
-          afterQuote = true;
-        }
-      } else {
-        value += ch;
-      }
-      continue;
-    }
-
-    if (afterQuote && ch !== delimiter && ch !== '\n' && ch !== '\r') {
-      if (/\s/.test(ch)) continue;
-      throw new TabularParseError(`Unexpected character '${ch}' after closing quote.`);
-    }
-
-    if (ch === '"') {
-      if (value.length > 0) throw new TabularParseError('Unexpected quote in an unquoted field.');
-      quoted = true;
-    } else if (ch === delimiter) {
-      pushCell();
-    } else if (ch === '\n') {
-      pushRecord();
-    } else if (ch === '\r') {
-      pushRecord();
-      if (text[i + 1] === '\n') i++;
-    } else {
-      value += ch;
-    }
-  }
-
-  if (quoted) throw new TabularParseError('Unclosed quoted field.');
-  if (value.length > 0 || record.length > 0 || text.endsWith(String(delimiter))) pushRecord();
-  return records.filter((r) => r.some((cell) => cell.value.length > 0));
-}
-
-/**
- * Parse CSV or TSV text with a header row into tidy data rows. Handles quoted
- * fields, escaped quotes, embedded delimiters, and embedded newlines.
- */
+/** {@link parseTable} without its notes. */
 export function parseTabularText(text: string): TabularRow[] {
-  const trimmed = text.replace(/^\uFEFF/, '');
-  const delimiter = detectDelimiter(trimmed);
-  const records = parseRecords(trimmed, delimiter);
-  if (records.length === 0) return [];
-
-  const headers = records[0].map((cell) => cell.value.trim());
-  if (headers.some((h) => h.length === 0)) {
-    throw new TabularParseError('CSV/TSV header row must not contain empty column names.');
-  }
-  if (new Set(headers).size !== headers.length) {
-    throw new TabularParseError('CSV/TSV header row must not contain duplicate column names.');
-  }
-
-  const dataRecords = records.slice(1);
-  for (const [rowIndex, record] of dataRecords.entries()) {
-    if (record.length !== headers.length) {
-      throw new TabularParseError(
-        `Row ${rowIndex + 2} has ${record.length} cells, expected ${headers.length}.`,
-      );
-    }
-  }
-  return coerceColumns(dataRecords, headers);
+  return parseTable(text).rows;
 }
 
-/**
- * Return a copy of a spec-like value with any `data: "csv/tsv..."` properties
- * parsed into tidy rows. Non-spec values are returned unchanged.
- */
-export function parseInlineData(value: unknown): unknown {
-  if (Array.isArray(value)) return value.map(parseInlineData);
-  if (typeof value !== 'object' || value === null) return value;
+/** Rewrite one `data` value; `pointer` is its JSON Pointer in the spec. Returning undefined drops it. */
+export type DataMapper = (data: unknown, pointer: string) => unknown;
 
-  const out: Record<string, unknown> = {};
-  for (const [key, child] of Object.entries(value)) {
-    out[key] = key === 'data' && typeof child === 'string' ? parseTabularText(child) : parseInlineData(child);
+/**
+ * Copy a spec with `map` applied wherever a spec may hold data: its root,
+ * dashboard views, and `lookup` tables. Rows are never searched, so a column
+ * called "data" is safe.
+ */
+export function mapSpecData(spec: unknown, map: DataMapper, pointer = ''): unknown {
+  if (!isRecord(spec)) return spec;
+  const mapped = (owner: Record<string, unknown>, path: string): Record<string, unknown> => {
+    if (owner.data === undefined) return owner;
+    const { data, ...rest } = owner;
+    const next = map(data, `${path}/data`);
+    return next === undefined ? rest : next === data ? owner : { ...owner, data: next };
+  };
+  const out = { ...mapped(spec, pointer) };
+  if (Array.isArray(out.transform)) {
+    out.transform = out.transform.map((step: unknown, i) =>
+      (isRecord(step) && isRecord(step.from) ? { ...step, from: mapped(step.from, `${pointer}/transform/${i}/from`) } : step));
+  }
+  if (Array.isArray(out.views)) {
+    out.views = out.views.map((view: unknown, i) =>
+      (isRecord(view) && isRecord(view.spec) ? { ...view, spec: mapSpecData(view.spec, map, `${pointer}/views/${i}/spec`) } : view));
   }
   return out;
+}
+
+/** Return a copy of a spec whose `data` texts (CSV, TSV, JSON, …) are parsed into rows. */
+export function parseInlineData(spec: unknown): unknown {
+  return mapSpecData(spec, (data) => (typeof data === 'string' ? parseTabularText(data) : data));
 }

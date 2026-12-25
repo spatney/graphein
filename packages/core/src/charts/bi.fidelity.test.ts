@@ -93,7 +93,7 @@ describe('BI and calendar compact fidelity', () => {
     try {
       const shot = snapshot();
       drawKpi(shot.surface, { type: 'kpi', value: 333333330300 }, resolveTheme('light'), size);
-      const value = shot.text.find((label) => label.text === '333333330300')!;
+      const value = shot.text.find((label) => label.text === '333,333,330,300')!;
       expect(value).toBeDefined();
       expect(value.size).toBeGreaterThanOrEqual(18);
       expectInside(shot.text);

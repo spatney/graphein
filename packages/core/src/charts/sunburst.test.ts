@@ -186,6 +186,9 @@ describe('drawSunburst', () => {
     expect(run.fills.map((f) => f.alpha)).toEqual([0.2, 1, 0.2, 0.2, 0.2, 1, 0.2, 0.2]);
     const regionPick = draw(spec(), { emphasis: { match: (row: Datum) => row.region === 'Asia', dim: 0.25 } });
     expect(regionPick.frame!.arcs.filter((a) => a.emph === 1).map((a) => a.key)).toEqual(['Asia', 'Asia\u0000Japan']);
+    // A highlight on a column outside the hierarchy reaches the arcs through their rows.
+    const byMeasure = draw(spec(), { emphasis: { match: (row: Datum) => row.revenue === 50, dim: 0.25 } });
+    expect(byMeasure.frame!.arcs.filter((a) => a.emph === 1).map((a) => a.key)).toEqual(['Europe', 'Europe\u0000France']);
   });
 
   it('hit-tests arcs with path tooltips and picks the path as a point selection', () => {
@@ -226,13 +229,6 @@ describe('drawSunburst', () => {
     noFocus.model!.hitTest(x, y)!.draw!(plain.ctx);
     expect(plain.methodCalls('fill')).toBe(0);
     expect(plain.methodCalls('stroke')).toBe(2);
-  });
-
-  it('turns hover off with tooltip: false while clicks still select', () => {
-    const run = draw(spec({ tooltip: false }));
-    const [x, y] = inside(run.frame!, 'Europe');
-    expect(run.model!.hitTest(x, y)).toBeNull();
-    expect(run.model!.pick!(x, y)).toEqual({ kind: 'point', fields: ['region'], tuples: [['Europe']] });
   });
 
   it('sweeps in clockwise from 12 o’clock with inner rings leading, labels and total last', () => {

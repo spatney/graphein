@@ -11,9 +11,11 @@
  */
 
 import type { ChartSpec } from '../spec/types';
-import { formatValue } from '../format';
+import { formatFigure, formatNumber, formatValue, withLocale } from '../format';
+import type { Datum } from '../types';
 import {
-  analyzeChart,
+  analyzeRows,
+  drawnRows,
   type ChartInsights,
   type SeriesInsights,
 } from './insights';
@@ -25,13 +27,13 @@ function cap(s: string): string {
 }
 
 function pctText(p: number): string {
-  return `${Math.round(Math.abs(p) * 100)}%`;
+  const percent = Math.round(Math.abs(p) * 100);
+  return percent === 0 ? 'less than 1%' : `${formatNumber(percent, ',')}%`;
 }
 
 /** A formatter bound to the chart's measure format hint. */
 function formatter(ins: ChartInsights): (v: number) => string {
-  const hint = ins.measureFormat;
-  return (v: number) => formatValue(v, hint);
+  return (v: number) => formatFigure(v, ins.measureFormat);
 }
 
 function summarizeSeries(ins: ChartInsights): string {
@@ -85,8 +87,8 @@ function summarizeCategory(ins: ChartInsights): string {
   const c = ins.category;
   if (!c) return '';
   const fmt = formatter(ins);
-  const share = `${Math.round(c.topShare * 100)}%`;
-  let out = `${cap(c.top.label)} is the largest at ${fmt(c.top.value)} (${share} of the ${fmt(c.total)} total)`;
+  const share = c.topShare > 0 ? ` (${Math.round(c.topShare * 100)}% of the ${fmt(c.total)} total)` : '';
+  let out = `${cap(c.top.label)} is the largest at ${fmt(c.top.value)}${share}`;
   if (c.count > 1 && c.bottom.label !== c.top.label) {
     out += `, ${c.bottom.label} the smallest at ${fmt(c.bottom.value)}`;
   }
@@ -139,7 +141,20 @@ function summarizeDistribution(ins: ChartInsights): string {
  * Doubles as alt-text. Returns `''` when the chart type isn't summarizable.
  */
 export function summarize(spec: ChartSpec): string {
-  const ins = analyzeChart(spec);
+  const drawn = drawnRows(spec);
+  return summarizeRows(drawn.spec, drawn.rows, drawn.additive);
+}
+
+/**
+ * {@link summarize} for rows that already went through the spec's transforms, filters and
+ * aggregates. The sentences are English, and so are the numbers in them.
+ */
+export function summarizeRows(spec: ChartSpec, rows: readonly Datum[], additive = true): string {
+  return withLocale(undefined, () => describeRows(spec, rows, additive));
+}
+
+function describeRows(spec: ChartSpec, rows: readonly Datum[], additive: boolean): string {
+  const ins = analyzeRows(spec, rows, { additive });
   if (!ins) return '';
   switch (ins.family) {
     case 'series':

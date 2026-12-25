@@ -8,8 +8,9 @@
 
 import type { Datum } from '../../../types';
 import { ExpressionError } from './error';
-import { parse, MAX_EXPRESSION_DEPTH } from './parse';
+import { parse, MAX_EXPRESSION_DEPTH, type Node } from './parse';
 import { evaluate, FUNCTION_NAMES } from './evaluate';
+import { DATE_UNITS, dateUnit } from './dates';
 import { closest } from '../../suggest';
 
 export { ExpressionError } from './error';
@@ -52,6 +53,11 @@ const ARITY: Record<string, { min: number; max?: number }> = {
   day: { min: 1, max: 1 },
   hours: { min: 1, max: 1 },
   minutes: { min: 1, max: 1 },
+  quarter: { min: 1, max: 1 },
+  weekday: { min: 1, max: 1 },
+  dateDiff: { min: 2, max: 3 },
+  dateAdd: { min: 2, max: 3 },
+  format: { min: 2, max: 2 },
 };
 
 /** Parse `src` once; returns a reusable, pure evaluator over a row. */
@@ -76,7 +82,40 @@ export function checkExpression(src: string): { message: string; pos: number | u
   }
 }
 
-function validateAst(node: import('./parse').Node, depth = 0): void {
+/** Columns a syntactically valid expression reads, by their top-level name. */
+export function expressionFields(src: string): string[] {
+  const fields = new Set<string>();
+  const visit = (node: Node): void => {
+    switch (node.type) {
+      case 'field':
+        fields.add(node.name);
+        break;
+      case 'member':
+        if (node.obj.type !== 'datum') visit(node.obj);
+        else if (node.prop.type === 'str') fields.add(node.prop.value);
+        if (node.computed) visit(node.prop);
+        break;
+      case 'unary':
+        visit(node.arg);
+        break;
+      case 'binary':
+      case 'logical':
+        visit(node.left);
+        visit(node.right);
+        break;
+      case 'ternary':
+        [node.test, node.then, node.alt].forEach(visit);
+        break;
+      case 'call':
+        node.args.forEach(visit);
+        break;
+    }
+  };
+  visit(parse(src));
+  return [...fields];
+}
+
+function validateAst(node: Node, depth = 0): void {
   if (depth > MAX_EXPRESSION_DEPTH) {
     throw new ExpressionError(`Expression nesting exceeds ${MAX_EXPRESSION_DEPTH} levels.`);
   }
@@ -92,6 +131,10 @@ function validateAst(node: import('./parse').Node, depth = 0): void {
       if (node.args.length < arity.min || (arity.max !== undefined && node.args.length > arity.max)) {
         const expected = arity.max === undefined ? `${arity.min}+` : arity.min === arity.max ? `${arity.min}` : `${arity.min}-${arity.max}`;
         throw new ExpressionError(`Function "${node.callee}" expects ${expected} argument(s), got ${node.args.length}.`);
+      }
+      const unit = node.callee === 'dateDiff' || node.callee === 'dateAdd' ? node.args[2] : undefined;
+      if (unit?.type === 'str' && !dateUnit(unit.value)) {
+        throw new ExpressionError(`Unknown date unit "${unit.value}". Use one of: ${DATE_UNITS.join(', ')}.`);
       }
       node.args.forEach((arg) => validateAst(arg, depth + 1));
       return;

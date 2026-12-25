@@ -1,6 +1,6 @@
 /**
  * Map projections and fitting shared by the geographic charts (`choropleth`,
- * `bubbleMap`).
+ * `bubbleMap`); `mapGeometry.ts` runs GeoJSON outlines through them.
  *
  * A {@link Projector} maps a GeoJSON position — `[longitude, latitude]` in
  * degrees, or planar `[x, y]` for `'identity'` — to planar, pre-fit
@@ -10,10 +10,8 @@
  * uniformly into a screen rect and centers them, so a map never distorts.
  */
 
-import type { GeoFeature, GeoPosition, MapProjection } from '../spec/types';
+import type { GeoPosition, MapProjection } from '../spec/types';
 import type { Rect } from '../types';
-
-export type Ring = GeoPosition[];
 
 /** Projects one position into planar, pre-fit coordinates. */
 export type Projector = (pos: GeoPosition) => [number, number];
@@ -25,72 +23,62 @@ const RAD = Math.PI / 180;
 /** Web Mercator's standard latitude cutoff (the map is square at these bounds). */
 export const MERCATOR_MAX_LATITUDE = 85.0511;
 
-/** A feature's polygons, each a list of rings (exterior first, then holes). */
-export function polygonsOf(feature: GeoFeature): Ring[][] {
-  const geom = feature.geometry;
-  if (!geom) return [];
-  if (geom.type === 'Polygon') return [geom.coordinates];
-  if (geom.type === 'MultiPolygon') return geom.coordinates;
-  return [];
-}
+/** Data leaving no longitude gap this wide (degrees) goes around the world. */
+const REGIONAL_GAP = 60;
 
 /**
- * Pick a central meridian for longitudes `lons` (sorted in place) so data that
- * straddles the ±180° antimeridian (e.g. Alaska's Aleutian islands, or Fiji and
- * Samoa) doesn't blow the longitude span out to ~360°: find the widest empty
- * longitude gap and center the map on its antipode.
+ * Which longitudes a map's data covers, one degree at a time, to decide where
+ * the globe is cut open. Outlines count along their edges, not just at their
+ * vertices: the longest edge of a coastline is not a gap in the map.
  */
-export function centralMeridianOf(lons: number[]): number {
-  if (lons.length === 0) return 0;
-  lons.sort((a, b) => a - b);
-  // Widest gap, including the wrap-around from the last point back to the first.
-  let gapStart = lons[lons.length - 1];
-  let gapEnd = lons[0] + 360;
-  let maxGap = gapEnd - gapStart;
-  for (let i = 1; i < lons.length; i += 1) {
-    const g = lons[i] - lons[i - 1];
-    if (g > maxGap) {
-      maxGap = g;
-      gapStart = lons[i - 1];
-      gapEnd = lons[i];
-    }
-  }
-  // Data is centered opposite the empty gap.
-  return (gapStart + gapEnd) / 2 + 180;
-}
+export class LongitudeCoverage {
+  private readonly west = new Float64Array(360).fill(Infinity);
+  private readonly east = new Float64Array(360).fill(-Infinity);
 
-/** {@link centralMeridianOf} the longitudes of every ring position of `features`. */
-export function centralMeridian(features: readonly GeoFeature[]): number {
-  const lons: number[] = [];
-  for (const feature of features) {
-    for (const polygon of polygonsOf(feature)) {
-      for (const ring of polygon) {
-        for (const pos of ring) {
-          if (Number.isFinite(pos[0])) lons.push(pos[0]);
-        }
-      }
+  /** Cover the span between two longitudes (a single one by default). */
+  add(from: number, to = from): void {
+    const lo = Math.min(from, to);
+    const hi = Math.min(Math.max(from, to), lo + 360);
+    for (let degree = Math.floor(lo); degree <= hi; degree += 1) {
+      const cell = (((degree + 180) % 360) + 360) % 360;
+      const shift = cell - 180 - degree;
+      this.west[cell] = Math.min(this.west[cell], Math.max(lo, degree) + shift);
+      this.east[cell] = Math.max(this.east[cell], Math.min(hi, degree + 1) + shift);
     }
   }
-  return centralMeridianOf(lons);
-}
 
-/** Finite [min, max] latitude over every ring position of `features`, or null. */
-export function featureLatitudes(features: readonly GeoFeature[]): [number, number] | null {
-  let lo = Infinity;
-  let hi = -Infinity;
-  for (const feature of features) {
-    for (const polygon of polygonsOf(feature)) {
-      for (const ring of polygon) {
-        for (const pos of ring) {
-          const lat = pos[1];
-          if (!Number.isFinite(lat)) continue;
-          if (lat < lo) lo = lat;
-          if (lat > hi) hi = lat;
-        }
-      }
+  /** The widest span nothing covers, or null without data. */
+  private widestGap(): { from: number; to: number } | null {
+    const first = this.west.findIndex(Number.isFinite);
+    if (first < 0) return null;
+    let gap = { from: 0, to: 0 };
+    let from = this.east[first];
+    for (let i = 1; i <= 360; i += 1) {
+      const cell = (first + i) % 360;
+      if (!Number.isFinite(this.west[cell])) continue;
+      const to = this.west[cell] + (first + i >= 360 ? 360 : 0);
+      if (to - from > gap.to - gap.from) gap = { from, to };
+      from = this.east[cell] + (first + i >= 360 ? 360 : 0);
     }
+    return gap;
   }
-  return lo <= hi ? [lo, hi] : null;
+
+  /** Whether the data goes around the world, leaving no gap wide enough to cut in. */
+  get global(): boolean {
+    const gap = this.widestGap();
+    return gap != null && gap.to - gap.from < REGIONAL_GAP;
+  }
+
+  /**
+   * The longitude to center the map on. A region is centered opposite the gap it
+   * leaves, so one that straddles the ±180° antimeridian (Fiji, Alaska with its
+   * Aleutians, Russia) stays in one piece; world-wide data keeps Greenwich in the
+   * middle, cut at the antimeridian where its outlines expect it.
+   */
+  meridian(): number {
+    const gap = this.widestGap();
+    return gap && gap.to - gap.from >= REGIONAL_GAP ? (gap.from + gap.to) / 2 + 180 : 0;
+  }
 }
 
 /** The cone of an Albers equal-area conic: two standard parallels and an origin latitude (degrees). */
@@ -117,22 +105,25 @@ export function albersParallels(extent: readonly [number, number] | null): Alber
   return { parallel1: lo + span / 6, parallel2: lo + (span * 5) / 6, origin: (lo + hi) / 2 };
 }
 
+/** Projects a longitude relative to the central meridian (−180…180) and a latitude. */
+export type RelativeProjector = (relative: number, latitude: number) => [number, number];
+
 /** Albers equal-area conic on the unit sphere (planar units are radians), north-up. */
-function albers(wrapLon: (lon: number) => number, lon0: number, cone: AlbersParallels): Projector {
+function albers(cone: AlbersParallels): RelativeProjector {
   const sin1 = Math.sin(cone.parallel1 * RAD);
   const n = (sin1 + Math.sin(cone.parallel2 * RAD)) / 2;
   if (Math.abs(n) < 1e-6) {
     // Parallels symmetric about the equator: the cone opens flat into Lambert's
     // cylindrical equal-area projection, standard at the first parallel.
     const cos1 = Math.cos(cone.parallel1 * RAD);
-    return ([lon, lat]) => [(wrapLon(lon) - lon0) * RAD * cos1, Math.sin(clamp(lat, -90, 90) * RAD) / cos1];
+    return (relative, lat) => [relative * RAD * cos1, Math.sin(clamp(lat, -90, 90) * RAD) / cos1];
   }
   const c = Math.cos(cone.parallel1 * RAD) ** 2 + 2 * n * sin1;
   // c − 2n·sin φ is nonnegative for every latitude; the floor only absorbs rounding.
   const rho = (phi: number): number => Math.sqrt(Math.max(0, c - 2 * n * Math.sin(phi))) / n;
   const rho0 = rho(clamp(cone.origin, -90, 90) * RAD);
-  return ([lon, lat]) => {
-    const theta = n * (wrapLon(lon) - lon0) * RAD;
+  return (relative, lat) => {
+    const theta = n * relative * RAD;
     const r = rho(clamp(lat, -90, 90) * RAD);
     return [r * Math.sin(theta), rho0 - r * Math.cos(theta)];
   };
@@ -155,32 +146,26 @@ export function wrapDegrees(d: number): number {
 }
 
 /**
- * A projector centered on `lon0`. Unknown kinds fall back to Web Mercator;
- * `parallels` shapes the Albers cone (default: {@link US_ALBERS}).
+ * The projection `kind` centered on `lon0`, for longitudes already expressed
+ * relative to it. Unknown kinds fall back to Web Mercator; `parallels` shapes the
+ * Albers cone (default: {@link US_ALBERS}).
  */
-export function projector(kind: MapProjection, lon0: number, parallels?: AlbersParallels): Projector {
-  if (kind === 'identity') {
-    return ([x, y]) => [x, y];
-  }
-  const wrapLon = (lon: number): number => lon0 + wrapDegrees(lon - lon0);
-  if (kind === 'equirectangular') {
-    return ([lon, lat]) => [wrapLon(lon), lat];
-  }
-  if (kind === 'albers') return albers(wrapLon, lon0, parallels ?? US_ALBERS);
+export function relativeProjector(kind: MapProjection, lon0: number, parallels?: AlbersParallels): RelativeProjector {
+  if (kind === 'identity') return (x, y) => [x, y];
+  if (kind === 'equirectangular') return (relative, lat) => [lon0 + relative, lat];
+  if (kind === 'albers') return albers(parallels ?? US_ALBERS);
   // Web Mercator (north-up); latitude clamped to the standard cutoff.
-  return ([lon, lat]) => {
+  return (relative, lat) => {
     const phi = (clamp(lat, -MERCATOR_MAX_LATITUDE, MERCATOR_MAX_LATITUDE) * Math.PI) / 180;
-    return [wrapLon(lon), (Math.log(Math.tan(Math.PI / 4 + phi / 2)) * 180) / Math.PI];
+    return [lon0 + relative, (Math.log(Math.tan(Math.PI / 4 + phi / 2)) * 180) / Math.PI];
   };
 }
 
-/**
- * The projector for a map of `features`: centered on their central meridian,
- * with an Albers cone fitted to their latitudes.
- */
-export function featureProjector(kind: MapProjection, features: readonly GeoFeature[]): Projector {
-  if (kind === 'identity') return projector(kind, 0);
-  return projector(kind, centralMeridian(features), kind === 'albers' ? albersParallels(featureLatitudes(features)) : undefined);
+/** {@link relativeProjector} for absolute positions, folded around `lon0`. */
+export function projector(kind: MapProjection, lon0: number, parallels?: AlbersParallels): Projector {
+  if (kind === 'identity') return ([x, y]) => [x, y];
+  const project = relativeProjector(kind, lon0, parallels);
+  return ([lon, lat]) => project(wrapDegrees(lon - lon0), lat);
 }
 
 /** Whether `kind` maps planar screen coordinates (no flip, no degree ranges). */

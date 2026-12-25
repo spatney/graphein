@@ -14,11 +14,12 @@
 import type { Surface } from '../render/surface';
 import type { Rect } from '../types';
 import { surfaceOwner } from '../render/transient';
-import { interpolateOklab, parseColor, rgbaToCss, sequential, type Interpolator } from '../color';
+import { interpolateOklab, parseColor, rgbaToCss, type Interpolator } from '../color';
 import { unlerp } from '../util/math';
+import { schemeInterpolator } from './colorRamp';
 import type { RenderContext } from './index';
 
-const FRAMES = new WeakMap<Surface, { type: string; frame: unknown }>();
+const FRAMES = new WeakMap<Surface, { type: string; frame: unknown; heavy?: boolean }>();
 
 /** Remember the keyed marks a `type` chart just drew on `surface`. */
 export function stashMorphFrame<T>(surface: Surface, type: string, frame: T): void {
@@ -29,6 +30,19 @@ export function stashMorphFrame<T>(surface: Surface, type: string, frame: T): vo
 export function morphFrameOf<T>(surface: Surface, type: string): T | undefined {
   const entry = FRAMES.get(surfaceOwner(surface));
   return entry && entry.type === type ? (entry.frame as T) : undefined;
+}
+
+/**
+ * Record that a `type` chart drew more than can be repainted every frame, so it
+ * has nothing to morph from: the runtime fades it in and cross-fades its updates.
+ */
+export function stashHeavyFrame(surface: Surface, type: string): void {
+  FRAMES.set(surfaceOwner(surface), { type, frame: undefined, heavy: true });
+}
+
+/** Whether the chart on `surface` is too heavy to repaint every frame. */
+export function isHeavyFrame(surface: Surface): boolean {
+  return FRAMES.get(surfaceOwner(surface))?.heavy === true;
 }
 
 /** Forget the stashed marks (the surface now shows something that can't morph). */
@@ -73,14 +87,14 @@ export function mixColor(a: string, b: string, t: number): string {
   return ca && cb ? rgbaToCss(interpolateOklab(ca, cb)(t)) : t < 0.5 ? a : b;
 }
 
-/** Where a sequential-scale fill sits on its scheme's ramp, so a morph can travel along it. */
+/** Where a color-scale fill sits on its scheme's ramp, so a morph can travel along it. */
 export interface RampStop {
   scheme: string;
   /** Position along the ramp (0..1), as the color scale mapped the value. */
   at: number;
 }
 
-/** A fill, with its place on a sequential ramp when it sits on one. */
+/** A fill, with its place on a scheme's ramp when it sits on one. */
 export interface RampFill {
   fill: string;
   ramp?: RampStop;
@@ -95,7 +109,7 @@ export function rampAt(domain: readonly [number, number], value: number): number
 const RAMPS = new Map<string, Interpolator>();
 
 /**
- * A color-encoded mark's fill mid-morph. Fills on the same sequential scheme
+ * A color-encoded mark's fill mid-morph. Fills on the same scheme
  * travel along its ramp — so a mark crossing the scale passes through the
  * scheme's own mid-tones instead of a muddy straight mix — and others mix
  * (leaving the ramp, so an interrupted morph resumes from the mixed color).
@@ -109,7 +123,7 @@ export function mixFill(a: RampFill, b: RampFill, t: number): RampFill {
   let ramp = RAMPS.get(to.scheme);
   if (!ramp) {
     if (RAMPS.size >= 16) RAMPS.clear();
-    RAMPS.set(to.scheme, (ramp = sequential(to.scheme)));
+    RAMPS.set(to.scheme, (ramp = schemeInterpolator(to.scheme)));
   }
   const at = lerp(from.at, to.at, t);
   return { fill: rgbaToCss(ramp(at)), ramp: { scheme: to.scheme, at } };

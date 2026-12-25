@@ -3,6 +3,8 @@ import { describe, it, expect, beforeAll, afterAll } from 'vitest';
 import { resolveTheme, type ThemeTokens } from '../theme';
 import { validateSpec } from '../spec/validate';
 import type { BarSpec, ChartSpec, LineSpec } from '../spec/types';
+import { layoutScatter } from '../charts/scatter';
+import { renderToSVG } from './export';
 import { isFaceted, buildFacetModels, FACETABLE_TYPES } from './facet';
 import { installCanvasStub, restoreCanvasStub } from '../test/canvasStub';
 
@@ -184,6 +186,58 @@ describe('buildFacetModels', () => {
     expect(layout.legendItems && layout.legendItems.length).toBeGreaterThan(1);
   });
 
+  it('scales stacked panels to the tallest panel, not to all of them piled up', () => {
+    const spec: BarSpec = {
+      type: 'bar',
+      stack: true,
+      data: ['West', 'East', 'South', 'North'].flatMap((region) => [
+        { region, month: 'Jan', sales: region === 'West' ? 60 : 20, channel: 'web' },
+        { region, month: 'Jan', sales: 40, channel: 'store' },
+      ]),
+      encoding: { x: { field: 'month' }, y: { field: 'sales' }, series: { field: 'channel' } },
+      facet: { field: 'region' },
+    };
+    const domains = buildFacetModels(spec, tokens(), SIZE)!.panels.map((p) => p.model.y.scale.domain);
+    expect(domains).toEqual(Array(4).fill([0, 100]));
+  });
+
+  it('orders and captions date facets in time, with rows missing a value last', () => {
+    const at = (year: number, month: number): Date => new Date(year, month, 1);
+    const data = [at(2024, 9), null, at(2024, 1), at(2023, 11)].map((quarter) => ({ quarter, month: 'Jan', sales: 1 }));
+    const captions = (facet: NonNullable<LineSpec['facet']>) =>
+      buildFacetModels(lineSpec({ data, facet }), tokens(), SIZE)!.panels.map((p) => p.model.spec.title);
+    expect(captions({ field: 'quarter' })).toEqual(['Dec 2023', 'Feb 2024', 'Oct 2024', '(blank)']);
+    expect(captions({ field: 'quarter', sort: 'descending', format: '%m/%y' })).toEqual(['10/24', '02/24', '12/23', '(blank)']);
+  });
+
+  it('labels date categories on the shared x-axis as dates', () => {
+    const spec: BarSpec = {
+      type: 'bar',
+      data: ['A', 'B'].flatMap((site) => [0, 2, 4].map((month) => ({ site, start: new Date(2024, month, 1), n: month + 1 }))),
+      encoding: { x: { field: 'start' }, y: { field: 'n' } },
+      facet: { field: 'site' },
+    };
+    for (const { model } of buildFacetModels(spec, tokens(), SIZE)!.panels) {
+      expect(model.xTicks.map((tick) => tick.label)).toEqual(['Jan 2024', 'Mar 2024', 'May 2024']);
+      expect(model.x.pixel(new Date(2024, 2, 1))).toBeDefined();
+    }
+  });
+
+  it('draws equal sizes as equal bubbles in every scatter panel', () => {
+    const spec: ChartSpec = {
+      type: 'scatter',
+      data: [
+        { site: 'small', x: 1, y: 1, load: 10 }, { site: 'small', x: 2, y: 2, load: 20 },
+        { site: 'large', x: 1, y: 1, load: 20 }, { site: 'large', x: 2, y: 2, load: 500 },
+      ],
+      encoding: { x: { field: 'x' }, y: { field: 'y' }, size: { field: 'load' } },
+      facet: { field: 'site', sort: 'none' },
+    };
+    const [small, large] = buildFacetModels(spec, tokens(), SIZE)!.panels.map((p) => layoutScatter(p.model).points);
+    expect(small[1].r).toBe(large[0].r);
+    expect(small[1].r).toBeLessThan(large[1].r / 3);
+  });
+
   it('returns null when there are no rows to facet', () => {
     const layout = buildFacetModels({ ...lineSpec(), data: [] } as LineSpec, tokens(), SIZE);
     expect(layout).toBeNull();
@@ -200,7 +254,7 @@ describe('buildFacetModels', () => {
     expect(layout.panels).toHaveLength(3);
   });
 
-  it.each(['line', 'area', 'bar', 'scatter'] as const)(
+  it.each(['line', 'area', 'bar', 'scatter', 'box'] as const)(
     'keeps compact %s panels and their captions instead of collapsing the plot',
     (type) => {
       const spec = {
@@ -215,15 +269,87 @@ describe('buildFacetModels', () => {
       };
       const layout = buildFacetModels(spec, tokens(), { width: 240, height: 160 })!;
       expect(layout.columns).toBe(1);
+      expect(layout.panels.map((panel) => panel.compactAxes)).toEqual([['y'], ['y'], ['y'], ['x', 'y']]);
       for (const panel of layout.panels) {
         expect(panel.model.plot.height).toBeGreaterThanOrEqual(8);
         expect(panel.model.plot.width).toBeGreaterThanOrEqual(24);
         expect(panel.model.frame.titleRect).toBeDefined();
         expect(panel.model.tokens.font.size.title).toBe(tokens().font.size.base);
-        expect(panel.compactAxes).toEqual(['x', 'y']);
       }
     },
   );
+
+  it('gives up its axes before a caption or the plot itself', () => {
+    const teams = ['Engineering', 'Operations', 'Marketing'];
+    const spec = {
+      type: 'box',
+      data: ['Berlin', 'Lisbon', 'Oslo', 'Porto', 'Turin', 'Vienna'].flatMap((city) =>
+        teams.flatMap((team) => [10, 20, 30, 95].map((pay) => ({ city, team, pay })))),
+      encoding: { x: { field: 'team' }, y: { field: 'pay' } },
+      facet: { field: 'city', columns: 3 },
+      title: 'Pay',
+    } as ChartSpec;
+    const hidden = [900, 300, 200].map((height) => {
+      const { panels } = buildFacetModels(spec, tokens(), { width: 380, height })!;
+      for (const { model } of panels) {
+        expect(model.frame.titleRect).toBeDefined();
+        expect(model.plot.height).toBeGreaterThanOrEqual(30);
+        // Every tick keeps room for its label, so gridlines never crowd into a band.
+        const [a, b] = model.yTicks;
+        expect(Math.abs(a.pos - b.pos)).toBeGreaterThan(model.tokens.font.size.small);
+      }
+      return panels[3].compactAxes;
+    });
+    expect(hidden).toEqual([[], [], ['x', 'y']]);
+  });
+
+  /** Which panels label an axis. */
+  const labelled = (spec: ChartSpec, axis: 'x' | 'y'): number[] =>
+    buildFacetModels(spec, tokens(), SIZE)!.panels.flatMap(({ model }, i) => (model.spec.axes?.[axis]?.labels === false ? [] : [i]));
+
+  it('labels only the outer axes and lines its equal plots up, unless every panel should have its own', () => {
+    const five = ['a', 'b', 'c', 'd', 'e'].flatMap((g) => ['Jan', 'Feb'].map((month, i) => ({ g, month, sales: i + 2 })));
+    const spec = { ...lineSpec(), data: five, facet: { field: 'g', columns: 3 } } as LineSpec;
+    const { panels } = buildFacetModels(spec, tokens(), SIZE)!;
+    const round = (values: number[]): number[] => [...new Set(values.map(Math.round))];
+    expect(round(panels.map(({ model }) => model.plot.width))).toHaveLength(1);
+    expect(round(panels.map(({ model }) => model.plot.x))).toHaveLength(3);
+    expect(round(panels.map(({ model }) => model.plot.y))).toHaveLength(2);
+    expect(labelled(spec, 'y')).toEqual([0, 3]);
+    // The last row is short: the panel above its empty end labels its own axis.
+    expect(labelled(spec, 'x')).toEqual([2, 3, 4]);
+    expect(labelled({ ...spec, facet: { ...spec.facet!, axes: 'all' } }, 'y')).toEqual([0, 1, 2, 3, 4]);
+  });
+
+  it('gives each panel its own labelled y-domain when asked', () => {
+    const data = rows.map((row) => ({ ...row, sales: row.region === 'West' ? row.sales * 1000 : row.sales }));
+    const spec = { ...lineSpec(), data, facet: { field: 'region', columns: 3, yScale: 'independent' } } as LineSpec;
+    const highest = buildFacetModels(spec, tokens(), SIZE)!.panels.map(({ value, model }) => [value, model.y.scale.domain[1]]);
+    expect(highest).toEqual([['East', 12], ['South', 7], ['West', 14000]]);
+    expect(labelled(spec, 'y')).toEqual([0, 1, 2]);
+  });
+
+  it('orders panels the way a reader counts', () => {
+    const order = (values: string[]): string[] => {
+      const data = values.map((g, i) => ({ g, month: 'Jan', sales: i + 1 }));
+      return buildFacetModels({ ...lineSpec(), data, facet: { field: 'g' } } as LineSpec, tokens(), SIZE)!.panels.map(({ value }) => value);
+    };
+    expect(order(['Store 10', 'Store 2', 'Store 1'])).toEqual(['Store 1', 'Store 2', 'Store 10']);
+    expect(order(['Mar', 'Jan', 'Feb'])).toEqual(['Jan', 'Feb', 'Mar']);
+  });
+
+  it('shades panels along one ramp and shows it, with the axis titles, once', () => {
+    const data = ['a', 'b'].flatMap((g, k) => [1, 2, 3].map((x) => ({ g, x, y: x, heat: x * (k ? 100 : 1) })));
+    const spec: ChartSpec = {
+      type: 'scatter', data, facet: { field: 'g' },
+      encoding: { x: { field: 'x', title: 'Distance' }, y: { field: 'y', title: 'Speed' }, color: { field: 'heat' } },
+    };
+    const [a, b] = buildFacetModels(spec, tokens(), SIZE)!.panels.map(({ model }) => model.measureColors!);
+    expect(a.colorOf({ heat: 50 })).toBe(b.colorOf({ heat: 50 }));
+    expect(a.ramp.domain).toEqual([1, 300]);
+    const { svg } = renderToSVG(spec, SIZE);
+    for (const text of ['Distance', 'Speed', 'heat', '300']) expect(svg.split(`>${text}<`)).toHaveLength(2);
+  });
 
   it('honors explicit hidden legends and explicit panel axes', () => {
     const spec: LineSpec = {

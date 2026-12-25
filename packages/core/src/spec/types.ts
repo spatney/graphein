@@ -1,4 +1,5 @@
 import type { Datum, FieldType, Insets } from '../types';
+import type { LocaleConfig } from '../format/locale';
 import type { AggOp } from '../pivot';
 import type { ThemeInput } from '../theme';
 import type { FillStyle } from '../rough';
@@ -20,7 +21,13 @@ export interface FieldDef {
   field: string;
   /** Data type; inferred from the data when omitted. */
   type?: FieldType;
-  /** Optional aggregation applied when grouping (e.g. sum of sales). */
+  /**
+   * Combine rows: those that agree on every channel without an `aggregate` (and on
+   * the facet) become one mark. `y: { field: 'sales', aggregate: 'sum' }` with an `x`
+   * of `region` draws total sales per region. The rows are combined after `transform`
+   * and filters. Histogram, box and violin charts need every row and ignore it; a
+   * combo applies it when all of its layers have one.
+   */
   aggregate?: AggOp;
   /** Axis/legend title override. */
   title?: string;
@@ -30,11 +37,20 @@ export interface FieldDef {
   scale?: ScaleConfig;
 }
 
-export type ScaleType = 'linear' | 'log' | 'time' | 'band' | 'point';
+export type ScaleType = 'linear' | 'log' | 'sqrt' | 'pow' | 'symlog' | 'time' | 'band' | 'point';
 
 export interface ScaleConfig {
+  /**
+   * How values map to positions. `log` suits positive data spanning decades;
+   * `symlog` does the same when the data also holds zeros or negative values;
+   * `sqrt` and `pow` (see `exponent`) compress large values more gently.
+   */
   type?: ScaleType;
-  /** Explicit domain; numbers for continuous, strings for categorical. */
+  /**
+   * Explicit domain: `[min, max]` numbers (or date strings) for continuous scales,
+   * the ordered categories for categorical ones. A descending pair such as
+   * `[100, 0]` draws the axis reversed.
+   */
   domain?: [number, number] | string[];
   /** Round the domain to nice values (continuous only). */
   nice?: boolean;
@@ -44,9 +60,13 @@ export interface ScaleConfig {
   clamp?: boolean;
   /** Band/point padding (0..1). */
   padding?: number;
-  /** Log base. */
+  /** `log` base (default 10). */
   base?: number;
-  /** Reverse the range. */
+  /** `pow` exponent, a positive number (default 1). */
+  exponent?: number;
+  /** `symlog`: values within ±constant of zero map almost linearly (default 1). */
+  constant?: number;
+  /** Reverse the axis direction, e.g. rank 1 at the top. */
   reverse?: boolean;
 }
 
@@ -54,8 +74,15 @@ export interface ScaleConfig {
 export interface Encoding {
   x?: FieldDef;
   y?: FieldDef;
-  /** Upper bound for ranged area / band marks. */
+  /** The other end of a range: a bar floats between `y` and `y2`, an area fills between them. */
   y2?: FieldDef;
+  /**
+   * Lower bound of the uncertainty around `y` (with `yMax`): a shaded band on
+   * line and area charts, error bars on bar and scatter charts.
+   */
+  yMin?: FieldDef;
+  /** Upper bound of the uncertainty around `y`. See `yMin`. */
+  yMax?: FieldDef;
   /** Color channel (series color or continuous color). */
   color?: FieldDef;
   /** Size channel (bubble radius). */
@@ -66,9 +93,9 @@ export interface Encoding {
   theta?: FieldDef;
   /** Text/label channel. */
   label?: FieldDef;
-  /** Sankey link source node. */
+  /** Sankey / network link source node. */
   source?: FieldDef;
-  /** Sankey link target node. */
+  /** Sankey / network link target node. */
   target?: FieldDef;
   /** Magnitude channel (Sankey link value / generic measure). */
   value?: FieldDef;
@@ -93,8 +120,15 @@ export interface AxisConfig {
   grid?: boolean;
   /** Approximate tick count. */
   ticks?: number;
-  /** Explicit tick values. */
-  tickValues?: number[];
+  /**
+   * Where to put the ticks: numbers, dates ("2024-03" or epoch milliseconds) on a
+   * temporal axis, or the categories to label on a categorical one.
+   */
+  tickValues?: Array<number | string>;
+  /**
+   * Tick label format: `',.0f'`, or `'%b %Y'` on a temporal axis. Defaults to the
+   * channel's `format`, without its decimals where every tick is a whole number.
+   */
   format?: string;
   /** Show tick labels. */
   labels?: boolean;
@@ -110,6 +144,12 @@ export interface AxisConfig {
 export interface AxesConfig {
   x?: AxisConfig;
   y?: AxisConfig;
+  /**
+   * The right-hand value axis of a `combo` with `axis: 'right'` layers; other
+   * charts have none. Its gridlines are off unless `grid: true`, so they don't
+   * compete with those of the left axis.
+   */
+  y2?: AxisConfig;
 }
 
 export type LegendPosition = 'top' | 'right' | 'bottom' | 'left';
@@ -117,6 +157,7 @@ export type LegendPosition = 'top' | 'right' | 'bottom' | 'left';
 export interface LegendConfig {
   show?: boolean;
   position?: LegendPosition;
+  /** What the entries are, shown before them (or above, in a side legend). */
   title?: string;
   /** Allow clicking legend items to toggle/isolate series; publishes a selection. */
   interactive?: boolean;
@@ -191,16 +232,27 @@ export interface BaseSpec {
   /** Row-oriented (tidy) data. Required for all charts/tables. */
   data?: Datum[];
   /**
-   * Declarative data transforms applied to `data` (in order) before the chart is
-   * built — aggregate, bin, filter, fold, timeUnit. Reshape data *inside* the
-   * spec instead of pre-massaging the array, so encodings can reference fields
-   * the pipeline produces. Pure JSON; see {@link Transform}.
+   * Data transforms applied to `data` in order before the chart is built:
+   * aggregate, filter, calculate, timeUnit, bin, fold, sort, limit, top, window,
+   * pivot, lookup, impute, density. Encodings then reference the fields the
+   * pipeline produces. Pure JSON; the input rows are never changed.
    */
   transform?: Transform[];
   /** Theme name ('light' | 'dark') or a partial override object. */
   theme?: ThemeInput;
-  /** Named categorical palette ('graphein'|'colorblind'|'bright'|'muted') or an explicit array of series colors. */
-  palette?: string | string[];
+  /**
+   * Language for numbers, dates and month names, as a tag such as `'de-DE'`, `'fr'` or
+   * `'ja-JP'`. Pass a {@link LocaleConfig} to also translate the words charts add
+   * themselves (`Total`, `No data`). Omitted: English, `1,234.5` and `Jan 5, 2024`.
+   */
+  locale?: string | LocaleConfig;
+  /**
+   * Colors for the values of the field that splits the chart: a named palette
+   * (`'graphein'`, `'colorblind'`, `'bright'`, `'muted'`), a list taken in order, or a
+   * color per value, as in `{ Won: 'green', Lost: '#dc2626' }`. Values the map leaves
+   * out take the theme's colors.
+   */
+  palette?: string | string[] | Record<string, string>;
   dimensions?: Dimensions;
   title?: string | TitleConfig;
   /**
@@ -245,11 +297,18 @@ export interface BaseSpec {
    * Emphasize rows matching a selection and dim the rest. References a param by
    * name (typically published by another visual for cross-highlighting). An array
    * unions several sources: a row is emphasized if it matches *any* active one.
+   * Tables tint matching rows, and matrices the rows and cells whose row or column
+   * fields match, instead of dimming the rest.
    */
   highlight?: HighlightConfig | HighlightConfig[];
   /**
    * Subset this visual's rows to those matching every clause (logical AND).
    * Each clause is a named param (cross-filter) or a literal predicate.
+   *
+   * Params narrow the source rows *before* `transform`, so aggregates are recomputed
+   * from what is left; one on a column only the transforms produce applies to their
+   * output, as literal predicates always do. A clause on a column the rows don't have
+   * is ignored.
    */
   filter?: FilterClause[];
 }
@@ -280,6 +339,11 @@ export interface Annotation {
    * horizontal line / full-width band; `x` draws a vertical line / full-height band.
    */
   axis?: 'x' | 'y';
+  /**
+   * Which value axis a `y` value is measured against on a dual-axis `combo`
+   * (default `'left'`). Other charts have a single value axis and ignore this.
+   */
+  scale?: 'left' | 'right';
   /** Reference value for a `line` (number, category, or date — matching the axis). */
   value?: number | string | Date;
   /** Start of the span for a `band`/`zone`. */
@@ -302,8 +366,39 @@ export interface Annotation {
   strokeDash?: number[];
   /** Fill opacity for a `band`/`zone` (0..1, default 0.12). */
   fillOpacity?: number;
-  /** Where the label anchors along the annotation (default `end`). */
+  /** Where the label anchors along the annotation (default `end`). On a `point`, `start` puts it below the marker. */
   labelPosition?: 'start' | 'middle' | 'end';
+}
+
+/**
+ * Value labels printed on a chart's marks. Labels that would collide or not fit
+ * are left out and counted in the render report, so they are safe to switch on.
+ */
+export interface DataLabels {
+  /** Master toggle (default true). */
+  show?: boolean;
+  /**
+   * What each label says: the `value` (default), its `percent` of the stack
+   * (default when `stack` is `'normalize'`), the `series` name, or both the series
+   * and value. An `encoding.label` column takes precedence.
+   */
+  content?: 'value' | 'percent' | 'series' | 'series-value';
+  /**
+   * Which points of each line or area to label: `all` (default), the `last`, both
+   * `ends`, or the `extremes` (highest and lowest). Pair `last` with
+   * `content: 'series'` to name lines directly instead of using a legend.
+   */
+  points?: 'all' | 'last' | 'ends' | 'extremes';
+  /**
+   * Where bar labels sit: past the bar's end when there is room and inside it
+   * otherwise (`auto`, default), or always `inside` / `outside`. Stacked segments
+   * are always labelled inside.
+   */
+  placement?: 'auto' | 'inside' | 'outside';
+  /** Number format for values (default: the `y` channel's format). */
+  format?: string;
+  /** Print each stack's total past its end (stacked bars). */
+  totals?: boolean;
 }
 
 /**
@@ -322,22 +417,43 @@ export interface InsightOptions {
 }
 
 /**
- * A derived **trendline** (line of best fit) overlaid on a cartesian plot.
- * Enable via a chart's `trendline` field — `true` fits a single linear
- * regression; an object configures the fit and its styling. The library
- * computes the regression from the plotted rows, so an agent never has to
- * derive slope/intercept coordinates by hand. Requires a continuous or temporal
+ * A derived **trendline** (curve of best fit) overlaid on a cartesian plot.
+ * Enable via a chart's `trendline` field — `true` fits a linear regression; an
+ * object picks another fit, a confidence band, a forecast, or styling. The
+ * library computes the fit from the plotted rows, so an agent never has to
+ * derive coefficients or coordinates by hand. Requires a continuous or temporal
  * x-axis (scatter, line, area) — it is meaningless on a categorical/band axis.
  */
 export interface TrendlineConfig {
-  /** Fit method. Currently `'linear'` (ordinary least squares). */
-  method?: 'linear';
+  /**
+   * How to fit the curve (default `linear`). `polynomial`, `exponential`,
+   * `logarithmic` and `power` are least-squares regressions; `loess` (local
+   * regression) and `movingAverage` follow the data without assuming a formula.
+   */
+  method?: 'linear' | 'polynomial' | 'exponential' | 'logarithmic' | 'power' | 'loess' | 'movingAverage';
+  /** Degree of a `polynomial` fit, 2 to 6 (default 2). */
+  degree?: number;
+  /** Share of the rows each `loess` point is fitted to, above 0 up to 1 (default 0.3). Lower follows the data more closely. */
+  span?: number;
+  /** Number of consecutive rows a `movingAverage` covers (default 7). */
+  window?: number;
+  /**
+   * Shade the confidence interval of the fitted curve: `true` for 95%, or a level
+   * between 0 and 1. Regressions only.
+   */
+  confidence?: boolean | number;
+  /**
+   * Extend the curve this many steps past the data, where a step is the typical
+   * gap between x values (`forecast: 3` on monthly rows is three months).
+   * Regressions only.
+   */
+  forecast?: number;
   /**
    * Fit a separate line per color/series group. Defaults to `true` when the
    * chart splits into multiple series, `false` (one overall fit) otherwise.
    */
   groupBy?: boolean;
-  /** Draw an `R²=…` label at the end of each fitted line (default false). */
+  /** Label the end of each curve with its `R²` (a moving average states its window). Default false. */
   label?: boolean;
   /**
    * Line color. Defaults to the series color (grouped) or a muted ink, drawn
@@ -352,19 +468,53 @@ export interface TrendlineConfig {
 }
 
 /**
+ * Lets the reader zoom and pan a continuous x-axis: scroll or pinch to zoom, drag
+ * to pan, double-click to reset (or `+`, `-`, `0` and Shift+arrows).
+ */
+export interface ZoomConfig {
+  /** Rescale the y-axis to the rows in view (default false: it keeps the full range; true for candlesticks). */
+  fitY?: boolean;
+  /** Zoom on scroll (default true). Turn off for charts in a long scrolling page. */
+  wheel?: boolean;
+  /**
+   * Publish the visible range as a named selection, and follow it. Charts sharing
+   * a `param` zoom together, one that publishes it by brushing (an `interval`
+   * selection) becomes an overview of the others, and any `filter` can use it.
+   */
+  param?: string;
+}
+
+/**
  * **Faceting** (small multiples): split a chart into a trellis grid of panels,
  * one per distinct value of a field, all sharing identical x/y/color scales so
  * the panels are directly comparable. Enable via a chart's `facet` field — a
  * single field reference yields a whole comparison grid, which is why it is so
- * agent-friendly. Supported on `line`, `area`, `bar`, and `scatter`.
+ * agent-friendly. Supported on `line`, `area`, `bar`, `scatter`, `box` and `violin`.
  */
 export interface FacetConfig {
-  /** The field whose distinct values become one panel each. */
+  /** The field whose distinct values become one panel each. Rows without a value share a last "(blank)" panel. */
   field: string;
   /** Number of grid columns. Defaults to roughly √n, capped for readability. */
   columns?: number;
-  /** Order the panels by their facet value (default `ascending`). */
+  /**
+   * Order the panels by their facet value (default `ascending`): numbers by size,
+   * dates and month or weekday names by calendar, everything else alphabetically.
+   * `none` keeps the data's order.
+   */
   sort?: 'ascending' | 'descending' | 'none';
+  /** Number or date format for the panel captions, e.g. `'%b %Y'` for months. */
+  format?: string;
+  /**
+   * Which panels label their axes: only those on the left and bottom edge of the grid
+   * (`'outer'`, the default, which leaves the plots more room) or `'all'` of them.
+   */
+  axes?: 'outer' | 'all';
+  /**
+   * `'independent'` gives every panel its own y-domain and labels, to compare shapes
+   * when the panels hold different measures or very different sizes. The default,
+   * `'shared'`, keeps values comparable across panels.
+   */
+  yScale?: 'shared' | 'independent';
 }
 
 export interface LineSpec extends BaseSpec {
@@ -375,12 +525,16 @@ export interface LineSpec extends BaseSpec {
   points?: boolean;
   /** Fill the area under the line. */
   area?: boolean;
+  /** Print values (or series names) at the points. See {@link DataLabels}. */
+  labels?: boolean | DataLabels;
   /** Reference lines, bands, and threshold zones overlaid on the plot. */
   annotations?: Annotation[];
   /** Auto-mark notable data points (`true` = max + min). See {@link InsightOptions}. */
   insights?: boolean | InsightOptions;
-  /** Overlay a linear line of best fit. See {@link TrendlineConfig}. */
+  /** Overlay a curve of best fit. See {@link TrendlineConfig}. */
   trendline?: boolean | TrendlineConfig;
+  /** Zoom and pan the x-axis. See {@link ZoomConfig}. */
+  zoom?: boolean | ZoomConfig;
   /** Split into a trellis grid of small multiples. See {@link FacetConfig}. */
   facet?: FacetConfig;
 }
@@ -389,14 +543,18 @@ export interface AreaSpec extends BaseSpec {
   type: 'area';
   encoding: Encoding & { x: FieldDef; y: FieldDef };
   curve?: CurveType;
-  /** Stack multiple series. */
-  stack?: boolean;
+  /** Stack multiple series; `'normalize'` stacks each one's share of the total to 100%. */
+  stack?: boolean | 'normalize';
+  /** Print values (or series names) on the areas. See {@link DataLabels}. */
+  labels?: boolean | DataLabels;
   /** Reference lines, bands, and threshold zones overlaid on the plot. */
   annotations?: Annotation[];
   /** Auto-mark notable data points (`true` = max + min). See {@link InsightOptions}. */
   insights?: boolean | InsightOptions;
-  /** Overlay a linear line of best fit. See {@link TrendlineConfig}. */
+  /** Overlay a curve of best fit. See {@link TrendlineConfig}. */
   trendline?: boolean | TrendlineConfig;
+  /** Zoom and pan the x-axis. See {@link ZoomConfig}. */
+  zoom?: boolean | ZoomConfig;
   /** Split into a trellis grid of small multiples. See {@link FacetConfig}. */
   facet?: FacetConfig;
 }
@@ -411,11 +569,26 @@ export interface BarSpec extends BaseSpec {
    * The `encoding` is unchanged either way (`x` = category, `y` = value).
    */
   orientation?: 'vertical' | 'horizontal';
-  /** Stack series (default false). */
-  stack?: boolean;
+  /** Stack series (default false); `'normalize'` stacks each one's share of the total to 100%. */
+  stack?: boolean | 'normalize';
   /** Group series side-by-side (default when `series` present and not stacked). */
   group?: boolean;
+  /**
+   * Order the categories by their total value (default `none`: the order of the
+   * data). An explicit `encoding.x.scale.domain` takes precedence.
+   */
+  sort?: 'ascending' | 'descending' | 'none';
+  /**
+   * Color ramp for a numeric `encoding.color`, which shades each bar by a second
+   * measure ('teal' by default). Diverging schemes such as 'redblue' suit values
+   * that matter in two directions.
+   */
+  scheme?: string;
+  /** The value a diverging `scheme` gives its middle color (default 0 when the values span zero, else the middle of their range). */
+  midpoint?: number;
   cornerRadius?: number;
+  /** Print each bar's value. See {@link DataLabels}. */
+  labels?: boolean | DataLabels;
   /** Reference lines, bands, and threshold zones overlaid on the plot. */
   annotations?: Annotation[];
   /** Auto-mark notable data points (`true` = top + bottom category). See {@link InsightOptions}. */
@@ -426,11 +599,26 @@ export interface BarSpec extends BaseSpec {
 
 export interface ScatterSpec extends BaseSpec {
   type: 'scatter';
+  /** A `color` field with names splits the points into groups; one with numbers shades them along a ramp. */
   encoding: Encoding & { x: FieldDef; y: FieldDef };
+  /**
+   * Color ramp for a numeric `encoding.color` ('teal' by default). Diverging
+   * schemes such as 'redblue' suit values that matter in two directions.
+   */
+  scheme?: string;
+  /** The value a diverging `scheme` gives its middle color (default 0 when the values span zero, else the middle of their range). */
+  midpoint?: number;
+  /**
+   * Name the points. On by default when there is an `encoding.label` column;
+   * otherwise each label is the point's `y` value. See {@link DataLabels}.
+   */
+  labels?: boolean | DataLabels;
   /** Reference lines, bands, and threshold zones overlaid on the plot. */
   annotations?: Annotation[];
-  /** Overlay a linear line of best fit. See {@link TrendlineConfig}. */
+  /** Overlay a curve of best fit. See {@link TrendlineConfig}. */
   trendline?: boolean | TrendlineConfig;
+  /** Zoom and pan the x-axis. See {@link ZoomConfig}. */
+  zoom?: boolean | ZoomConfig;
   /** Split into a trellis grid of small multiples. See {@link FacetConfig}. */
   facet?: FacetConfig;
 }
@@ -447,8 +635,15 @@ export type ComboMark = 'line' | 'bar' | 'area' | 'scatter';
 export interface ComboLayer {
   /** Which mark to draw for this layer. */
   mark: ComboMark;
-  /** The measure (and optional per-layer formatting) plotted on `y`. */
-  encoding: { y: FieldDef };
+  encoding: {
+    /** The measure (and optional per-layer formatting) plotted on `y`. */
+    y: FieldDef;
+    /**
+     * Split the layer by this field: one line, area or point color per value, and
+     * bars side by side within each category (or on top of each other with `stack`).
+     */
+    series?: FieldDef;
+  };
   /** Which y-axis this layer is measured against. Defaults to `left`. */
   axis?: 'left' | 'right';
   /** Curve interpolation for `line`/`area` layers. */
@@ -459,9 +654,11 @@ export interface ComboLayer {
   area?: boolean;
   /** Bar corner radius (bar layers). */
   cornerRadius?: number;
-  /** Legend label for the layer. Defaults to the y field's title or name. */
+  /** Stack a bar or area layer's `series` instead of placing them side by side (default false). */
+  stack?: boolean;
+  /** Legend and tooltip label for the layer. Defaults to the y field's title or name. */
   name?: string;
-  /** Override the layer's color (otherwise drawn from the theme palette). */
+  /** Override the layer's color (otherwise drawn from the theme palette). Ignored when the layer has a `series`. */
   color?: string;
 }
 
@@ -475,13 +672,21 @@ export interface ComboSpec extends BaseSpec {
   type: 'combo';
   encoding: { x: FieldDef };
   layers: ComboLayer[];
+  /**
+   * Reference lines, bands, zones and points overlaid on the plot. `y` values are
+   * measured against the left axis unless the annotation sets `scale: 'right'`.
+   */
+  annotations?: Annotation[];
 }
 
 /** Binning controls for a {@link HistogramSpec} (mirror the `bin` transform). */
 export interface HistogramBin {
-  /** Target bin count (approximate — a "nice" step is chosen). Default 10. */
+  /** Target bin count (approximate — a "nice" step is chosen). Default 10; at most 10,000. */
   maxbins?: number;
-  /** Explicit bin width (overrides `maxbins`). */
+  /**
+   * Explicit bin width (overrides `maxbins`). A step that would need more than
+   * 2,000 bars is widened to a multiple of itself, which the report discloses.
+   */
   step?: number;
   /** Restrict binning to `[min, max]`; values outside are dropped. */
   extent?: [number, number];
@@ -497,16 +702,36 @@ export interface HistogramBin {
  */
 export interface HistogramSpec extends BaseSpec {
   type: 'histogram';
-  /** `x` is the quantitative field to bin (also carries the axis title/format). */
-  encoding: { x: FieldDef };
+  encoding: {
+    /** The quantitative field to bin (also carries the axis title/format). */
+    x: FieldDef;
+    /**
+     * Compare the distributions of this field's values over the same bins:
+     * translucent bars drawn over each other, or stacked with `stack: true`.
+     */
+    series?: FieldDef;
+  };
   /** Binning controls (default ~10 nice bins, or an explicit `step`/`extent`). */
   bin?: HistogramBin;
-  /** Normalize bar heights to a probability density (area sums to 1). */
+  /**
+   * Normalize bar heights to a probability density (area sums to 1). Overlaid
+   * series are each normalized on their own, so groups of different sizes compare
+   * by shape; a stack is normalized as a whole.
+   */
   density?: boolean;
-  /** Bar colour (defaults to the first theme palette colour). */
+  /**
+   * Accumulate from left to right: each bar covers every observation up to its
+   * upper edge. With `density: true` the heights are shares that end at 100%.
+   */
+  cumulative?: boolean;
+  /** Stack the `series` in each bin instead of overlaying them (default false). */
+  stack?: boolean;
+  /** Bar colour (defaults to the first palette colour). Ignored when there is a `series`. */
   color?: string;
   /** Bar corner radius. */
   cornerRadius?: number;
+  /** Reference lines, bands, zones and points overlaid on the plot (e.g. a mean or a limit on `axis: 'x'`). */
+  annotations?: Annotation[];
 }
 
 export interface PieSpec extends BaseSpec {
@@ -514,6 +739,12 @@ export interface PieSpec extends BaseSpec {
   encoding: Encoding & { theta: FieldDef; color: FieldDef };
   /** true for a default donut, or a 0..1 inner-radius ratio. */
   donut?: boolean | number;
+  /**
+   * Order slices clockwise from the top by value: `'descending'` starts with the
+   * largest, `'ascending'` with the smallest. `'data'` (default) keeps the order
+   * in which categories first appear. Colors follow the category either way.
+   */
+  sort?: 'ascending' | 'descending' | 'data';
   /**
    * Value/percent labels. `true` (default) / `false` toggles them; pass a
    * {@link PieLabels} object to control placement (inside vs. outside callouts),
@@ -545,11 +776,34 @@ export interface PieLabels {
   connector?: 'slice' | 'muted';
 }
 
+/**
+ * Heatmap: one colored cell per (`x`, `y`) pair. Numeric and temporal categories
+ * run in ascending order and nominal ones in data order; `scale.domain` on `x` or
+ * `y` sets an explicit order (and drops categories it leaves out).
+ */
 export interface HeatmapSpec extends BaseSpec {
   type: 'heatmap';
+  /** `color.scale.domain` pins the values at the ends of the color ramp. */
   encoding: Encoding & { x: FieldDef; y: FieldDef; color: FieldDef };
-  /** Sequential/diverging ramp name. */
+  /**
+   * Color ramp: a sequential scheme ('teal' by default, 'blues', 'viridis', …), or
+   * a diverging one ('redblue', 'bluered', 'spectral') for values that matter in
+   * two directions from a `midpoint`.
+   */
   scheme?: string;
+  /**
+   * The value a diverging `scheme` gives its neutral middle color. Defaults to 0
+   * when the values span zero, else the middle of their range. The ramp reaches
+   * equally far on both sides, so equal distances from the midpoint look equally
+   * strong, unless `encoding.color.scale.domain` pins its ends.
+   */
+  midpoint?: number;
+  /**
+   * Print each cell's value inside it, in whichever ink contrasts with the cell.
+   * Values that don't fit their cell are left out (and counted in the report).
+   * `format` defaults to the color encoding's. Default false.
+   */
+  labels?: boolean | { format?: string };
 }
 
 /**
@@ -586,7 +840,11 @@ export interface KpiComparison {
   delta: ValueRef;
   /** Absolute amount shown after the percentage (e.g. `: -268`). */
   amount?: ValueRef;
-  /** Format for `delta` (default: signed percent, e.g. `-0.02` → `-2%`). */
+  /**
+   * Format for `delta`. By default it follows the KPI's `format` when that is a
+   * percent format or the delta is larger than 1 in magnitude; otherwise it reads
+   * as a percent with up to one decimal (`-0.02` → `-2%`).
+   */
   format?: string;
   /** Format for `amount` (default: the KPI's `format`, else a plain integer). */
   amountFormat?: string;
@@ -611,6 +869,12 @@ export interface KpiSpec extends BaseSpec {
   format?: string;
   /** Primary delta vs. a comparison — drives an ▲/▼ indicator under the value. */
   delta?: ValueRef;
+  /**
+   * Format for `delta` (e.g. '.1%', '$,.0f'). By default the delta follows `format`
+   * when that is a percent format or the delta is larger than 1 in magnitude;
+   * otherwise it reads as a signed percent with one decimal (0.124 → +12.4%).
+   */
+  deltaFormat?: string;
   /**
    * Inline trend from a numeric field. `true` uses the value's field; an object
    * names the `field` and can toggle the min/max/last `markers` (default true).
@@ -647,12 +911,16 @@ export interface TreemapSpec extends BaseSpec {
     value: FieldDef;
     /** Optional parent grouping → nested parent tiles (one level deep). */
     group?: FieldDef;
-    /** Optional field driving tile color (numeric → sequential, else palette). */
+    /**
+     * Optional field driving tile color: numbers run along `scheme` (pin its ends
+     * with `scale.domain`), anything else — or `type:'nominal'` on a numeric
+     * code — takes palette colors.
+     */
     color?: FieldDef;
   };
-  /** Sequential color scheme name when `color` is numeric (default 'teal'). */
+  /** Sequential or diverging color scheme name when `color` is numeric (default 'teal'). */
   scheme?: string;
-  /** Show the value beneath the label inside each tile (default true). */
+  /** Show the value beneath the name inside each tile (default true). Names are always drawn where they fit. */
   labels?: boolean;
 }
 
@@ -711,7 +979,7 @@ export interface BulletSpec extends BaseSpec {
   value: ValueRef;
   /** Target/comparative marker (literal or field) drawn as a vertical tick. */
   target?: ValueRef;
-  /** Scale start (default 0). */
+  /** Scale start (default 0, or the lowest of value/target/ranges when one is negative). */
   min?: number;
   /** Scale end (default: derived from value/target/ranges). */
   max?: number;
@@ -727,17 +995,18 @@ export interface BulletSpec extends BaseSpec {
  * Calendar heatmap — a GitHub-contributions-style grid of one cell per day,
  * colored by a value via a sequential scale, with weekday rows and month
  * labels. Pass tidy rows of `{ date, value }`; dates may be `Date` objects or
- * ISO strings.
+ * ISO strings. Several rows on one day add up. More than a year of days stacks one
+ * labeled block per calendar year; runs of over five years without data are skipped.
  */
 export interface CalendarHeatmapSpec extends BaseSpec {
   type: 'calendarHeatmap';
   encoding: Encoding & {
     /** Date field (Date or ISO string) → one cell per day. */
     date: FieldDef;
-    /** Numeric value field → cell color via a sequential scale. */
+    /** Numeric value field → cell color along `scheme` (`scale.domain` pins the ends of the ramp). */
     color: FieldDef;
   };
-  /** Sequential color scheme name for the value scale (default 'teal'). */
+  /** Sequential or diverging color scheme name for the value scale (default 'teal'). A diverging one centers on 0 when the values span it. */
   scheme?: string;
 }
 
@@ -757,7 +1026,10 @@ export interface WaterfallSpec extends BaseSpec {
     /** Signed change at each stage (positive rises, negative falls). */
     value: FieldDef;
   };
-  /** Stage labels to draw as absolute running-total bars from the baseline. */
+  /**
+   * Stages to draw as bars from the baseline up to the running total. The first stage
+   * can be one, whose value is then the opening balance; later ones ignore theirs.
+   */
   totals?: string[];
   /** Append a final bar summing every step (default false). */
   showTotal?: boolean;
@@ -933,8 +1205,16 @@ export interface CandlestickSpec extends BaseSpec {
     high: FieldDef;
     /** Lowest value in the period (bottom of the wick). */
     low: FieldDef;
-    /** Closing value. */
+    /**
+     * Closing value. Its `scale` shapes the price axis: `domain` pins the range,
+     * `type: 'log'` compares percentage moves.
+     */
     close: FieldDef;
+    /**
+     * Traded volume. Draws a pane of bars under the prices, a fifth of the plot
+     * tall, on the same periods and in each candle's color.
+     */
+    volume?: FieldDef;
   };
   /** `'candle'` (default) draws filled bodies; `'ohlc'` draws bars with open/close ticks. */
   style?: 'candle' | 'ohlc';
@@ -944,6 +1224,14 @@ export interface CandlestickSpec extends BaseSpec {
   decreaseColor?: string;
   /** Number format for prices (axis and tooltip). */
   format?: string;
+  /**
+   * Simple moving averages of the close to draw across the candles, by how many
+   * periods each spans, e.g. `[20, 50]`. A line starts once that many periods are
+   * available, takes its color from the palette, and is named in the legend.
+   */
+  movingAverages?: number[];
+  /** Zoom and pan the periods, evenly spaced (`ordinal`) ones included. See {@link ZoomConfig}. */
+  zoom?: boolean | ZoomConfig;
   /** Reference lines and bands (support/resistance levels, events). */
   annotations?: Annotation[];
 }
@@ -1118,6 +1406,13 @@ export interface TableSpec extends BaseSpec {
   gridlines?: 'horizontal' | 'vertical' | 'both' | 'none';
   /** Leading columns pinned while the table scrolls horizontally (default 0). */
   frozenColumns?: number;
+  /**
+   * Column(s) that identify a row when clicking it publishes a selection; other
+   * views then match rows with the same value(s). They need not be displayed. In a
+   * dashboard with `interactions: 'auto'` this defaults to the first visible
+   * nominal, ordinal or temporal column. A param's own `select.fields` wins.
+   */
+  selectBy?: string | string[];
 }
 
 export interface MatrixValueDef {
@@ -1140,6 +1435,26 @@ export interface MatrixValueDef {
   showAs?: 'value' | 'percentOfRow' | 'percentOfColumn' | 'percentOfTotal';
 }
 
+/** How a matrix orders the groups on one axis; nested groups are ordered within their parent. */
+export interface MatrixSort {
+  /**
+   * - `'label'` (default): numbers by size, dates and month or weekday names by
+   *   calendar, other text alphabetically.
+   * - `'value'`: by the total of one of the matrix's `values`.
+   * - `'data'`: the order in which the rows first mention them.
+   */
+  by?: 'value' | 'label' | 'data';
+  /** Which entry of `values` to compare when `by` is `'value'` (default 0). */
+  valueIndex?: number;
+  /** Default `'asc'`. */
+  order?: 'asc' | 'desc';
+  /**
+   * Groups to put first, in exactly this order, at whichever level they occur (for
+   * example `['High', 'Medium', 'Low']`). The rest follow by `by` and `order`.
+   */
+  values?: (string | number)[];
+}
+
 export interface MatrixSpec extends BaseSpec {
   type: 'matrix';
   /** Row grouping fields (hierarchical, outer → inner); each group gets its own labeled row. */
@@ -1156,10 +1471,10 @@ export interface MatrixSpec extends BaseSpec {
   /** Row levels initially expanded; omit to expand all, `0` to show only collapsed top-level groups. */
   expandDepth?: number;
   density?: 'comfortable' | 'standard' | 'compact';
-  /** Order leaf columns by label or by an aggregated measure; the grand-total column stays last. */
-  columnSort?: { by: 'value' | 'label'; valueIndex?: number; order?: 'asc' | 'desc' };
-  /** Order sibling row groups at every level by label (default ascending) or by an aggregated measure. */
-  rowSort?: { by: 'value' | 'label'; valueIndex?: number; order?: 'asc' | 'desc' };
+  /** Order of the column groups; the grand-total column stays last. */
+  columnSort?: MatrixSort;
+  /** Order of the row groups at every level, until the user sorts by clicking a header. */
+  rowSort?: MatrixSort;
   /** Cell rules: `'horizontal'` row separators (default), `'vertical'`, `'both'`, or `'none'`. */
   gridlines?: 'horizontal' | 'vertical' | 'both' | 'none';
 }
@@ -1183,6 +1498,42 @@ export interface BoxSpec extends BaseSpec {
   outliers?: boolean;
   /** Reference lines, bands, and threshold zones overlaid on the plot. */
   annotations?: Annotation[];
+  /** Split into a trellis grid of small multiples. See {@link FacetConfig}. */
+  facet?: FacetConfig;
+}
+
+/**
+ * Violin plot — the shape of a distribution per category: a kernel density
+ * estimate mirrored around the category's center, with a small box plot inside.
+ * It shows what a box hides (two peaks, a long tail, a gap). Every violin in a
+ * chart has the same area, so widths compare across categories.
+ */
+export interface ViolinSpec extends BaseSpec {
+  type: 'violin';
+  /**
+   * `x` is the category axis (one violin per category); `y` holds the raw
+   * observations whose density is drawn. Add `series` for side-by-side violins
+   * within each category.
+   */
+  encoding: Encoding & { x: FieldDef; y: FieldDef };
+  /**
+   * What to draw inside each violin:
+   * - 'box' (default): the quartile box, the median and 1.5×IQR whiskers.
+   * - 'quartiles': lines across the violin at the quartiles, the median solid.
+   * - 'none': the outline only.
+   */
+  inner?: 'box' | 'quartiles' | 'none';
+  /**
+   * Smoothing width of the density, in units of `y`. Smaller shows more detail,
+   * larger a smoother shape. Defaults per violin to Silverman's rule of thumb.
+   */
+  bandwidth?: number;
+  /** Also draw the observations as points, spread within the violin (default false). */
+  points?: boolean;
+  /** Reference lines, bands, and threshold zones overlaid on the plot. */
+  annotations?: Annotation[];
+  /** Split into a trellis grid of small multiples. See {@link FacetConfig}. */
+  facet?: FacetConfig;
 }
 
 export interface SankeySpec extends BaseSpec {
@@ -1198,6 +1549,56 @@ export interface SankeySpec extends BaseSpec {
   nodePadding?: number;
   /** Show the node total alongside its label (default true). */
   nodeValues?: boolean;
+}
+
+/**
+ * Network (node-link diagram) — how things are connected: services that call each
+ * other, accounts that trade, people who work together. Unlike a sankey it allows
+ * cycles, links in both directions and self-links. Pass tidy rows of
+ * `{ source, target, value?, group? }`, one per link.
+ *
+ * Nodes come from the distinct `source` and `target` values, and repeated rows for
+ * the same pair merge into one link that adds up their values. A row with only one
+ * of the two adds that node without a link.
+ */
+export interface NetworkSpec extends BaseSpec {
+  type: 'network';
+  encoding: Encoding & {
+    /** Node a link starts from. */
+    source: FieldDef;
+    /** Node a link ends at. */
+    target: FieldDef;
+    /**
+     * Link weight (positive), shown as its width; heavier links also draw their
+     * nodes closer together. Every row counts 1 when omitted.
+     */
+    value?: FieldDef;
+    /**
+     * Node category, shown as its color. A node takes the value from the first row
+     * that names it as `source` and has one; nodes that no row gives a value stay
+     * gray. To color a node that is only ever a target, add a row with it as the
+     * `source` and no `target`.
+     */
+    group?: FieldDef;
+  };
+  /**
+   * `'force'` (default) places linked nodes near each other, so clusters show;
+   * `'circular'` sets nodes around a ring, group by group. Both are deterministic:
+   * the same rows always give the same picture.
+   */
+  layout?: 'force' | 'circular';
+  /** Name the nodes, largest first, as far as there is room (default true). */
+  labels?: boolean;
+  /**
+   * Links have a direction: draw arrowheads, and keep A → B apart from B → A.
+   * Otherwise (default) the two are the same link.
+   */
+  directed?: boolean;
+  /**
+   * What a node's area stands for: its number of links (`'degree'`, default), the
+   * total `value` of its links (`'value'`), or nothing (`'fixed'`).
+   */
+  nodeSize?: 'degree' | 'value' | 'fixed';
 }
 
 /** A GeoJSON position: [longitude, latitude] (or projected [x, y]). */
@@ -1243,11 +1644,16 @@ export interface ChoroplethSpec extends BaseSpec {
   type: 'choropleth';
   /** Map geometry: a GeoJSON FeatureCollection of Polygon/MultiPolygon features. */
   geo: GeoFeatureCollection;
-  /**
-   * `key` joins each data row to a feature; `color` is the numeric value that
-   * drives the fill via a sequential color scale.
-   */
-  encoding: Encoding & { key: FieldDef; color: FieldDef };
+  encoding: Encoding & {
+    /** Joins each data row to a feature (see `featureId`). */
+    key: FieldDef;
+    /**
+     * What fills a region: a number on a color ramp, whose ends
+     * `color.scale.domain` pins, or a category in a palette color — a field of
+     * `type` `'nominal'` or `'ordinal'`, or one that holds no numbers.
+     */
+    color: FieldDef;
+  };
   /**
    * Where to read a feature's join id: a property name (e.g. 'name' for
    * `feature.properties.name'), or 'id' for the top-level `feature.id`.
@@ -1256,8 +1662,26 @@ export interface ChoroplethSpec extends BaseSpec {
   featureId?: string;
   /** Geographic projection (default 'mercator'). */
   projection?: MapProjection;
-  /** Sequential color scheme name (e.g. 'teal', 'blues', 'viridis'). */
+  /**
+   * Color ramp for numbers: a sequential scheme ('teal' by default, 'blues',
+   * 'viridis', …), or a diverging one ('redblue', 'bluered', 'spectral') for values
+   * that matter in two directions from a `midpoint`.
+   */
   scheme?: string;
+  /**
+   * The value a diverging `scheme` gives its neutral middle color. Defaults to 0
+   * when the values span zero, else the middle of their range. The ramp reaches
+   * equally far on both sides, so equal distances from the midpoint look equally
+   * strong, unless `encoding.color.scale.domain` pins its ends.
+   */
+  midpoint?: number;
+  /**
+   * Color numbers in steps instead of a continuous ramp. A count asks for about
+   * that many classes with round limits. An array gives the limits themselves:
+   * `[10, 50, 100]` makes four classes (below 10, 10–50, 50–100, 100 and over),
+   * and a value on a limit belongs to the class above it.
+   */
+  bins?: number | number[];
 }
 
 /**
@@ -1269,7 +1693,7 @@ export interface ChoroplethSpec extends BaseSpec {
  * Every slicer reads a single `field` and writes to a named param (defaulting to
  * the field name, so a chart's `filter: [{ param: 'region' }]` auto-connects to a
  * `field: 'region'` slicer). Options/bounds are derived from the *unfiltered*
- * data so a slicer never hides its own choices.
+ * data so a slicer never hides its own choices, unless it opts into `cascade`.
  */
 export interface BaseSlicerSpec extends BaseSpec {
   /** The data field this slicer reads its options/bounds from and filters on. */
@@ -1281,8 +1705,19 @@ export interface BaseSlicerSpec extends BaseSpec {
   param?: string;
   /** Label shown above the control. Defaults to `title` or the field name. */
   label?: string;
-  /** How consumers should react: emphasize matches or subset rows. Default 'filter'. */
+  /**
+   * How linked views react in a dashboard: subset rows (`'filter'`, default) or
+   * emphasize matches and dim the rest (`'highlight'`).
+   */
   as?: 'filter' | 'highlight';
+  /**
+   * Offer only the options (or bounds) still possible under the *other* active
+   * slicers, so picking a region narrows a city list. The slicer's own selection
+   * never narrows it, and a selected value that is no longer available stays
+   * listed and checked. Standalone slicers cascade through their own `filter`.
+   * Default false.
+   */
+  cascade?: boolean;
 }
 
 /** Choose one (single) or several (multi) of a field's distinct values. */
@@ -1327,7 +1762,7 @@ export interface RangeSlicerSpec extends BaseSlicerSpec {
 /** A temporal min/max range over a date field, with relative presets. */
 export interface DateRangeSlicerSpec extends BaseSlicerSpec {
   type: 'dateRange';
-  /** Show relative presets (last 7 / 30 / 90 days, all). Default true. */
+  /** Show relative presets (last 7 / 30 / 90 days counting the latest date, all) where the height allows. Default true. */
   presets?: boolean;
   /** Date format hint for the value labels (e.g. '%b %e, %Y'). */
   format?: string;
@@ -1371,7 +1806,9 @@ export type ChartSpec =
   | TableSpec
   | MatrixSpec
   | BoxSpec
+  | ViolinSpec
   | SankeySpec
+  | NetworkSpec
   | ChoroplethSpec
   | RadarSpec
   | GanttSpec
@@ -1408,7 +1845,9 @@ export const CHART_TYPES: readonly ChartType[] = [
   'table',
   'matrix',
   'box',
+  'violin',
   'sankey',
+  'network',
   'choropleth',
   'radar',
   'gantt',

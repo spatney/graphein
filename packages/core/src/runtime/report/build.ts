@@ -1,6 +1,6 @@
-import type { ChartSpec } from '../../spec/types';
+import { distinctColorCount } from '../../color';
 import { EvidenceLedger, type RenderEvidence } from '../../render/evidence';
-import { summarize } from '../../analyze/summarize';
+import { summarizeRows } from '../../analyze/summarize';
 import {
   CONTINUOUS_COLOR_TYPES,
   MAX_DISTINGUISHABLE_SERIES,
@@ -20,8 +20,9 @@ import {
   tooManyColorsRepair,
 } from './cartesian';
 import { checkLabels, checkRecordedContrast, checkSuppressedLabels } from './text';
+import { resolvePalette } from '../categories';
 import type { RenderDiagnostic, RenderReport, ReportInput } from './types';
-import { round, withAction } from './utils';
+import { rgba, round, withAction } from './utils';
 
 interface MarkFacts {
   seriesCount: number;
@@ -44,14 +45,17 @@ function snapshotEvidence(input: ReportInput): RenderEvidence {
 /** Derive legacy row/series/color counts without treating them as proof of drawing. */
 function collectMarkFacts(input: ReportInput): MarkFacts {
   const { type, spec, data, model } = input;
-  const seriesColors = model ? model.series.map((s) => s.color) : [];
-  const seriesCount = model ? Math.max(model.series.length, 1) : seriesCountOf(spec, data);
-  const colorCount = model ? new Set(seriesColors).size || 1 : seriesCount;
-  const markCount = model
-    ? model.series.reduce((n, s) => n + s.rows.length, 0)
-    : data.length;
-  if (type) return { seriesCount, colorCount, markCount };
-  return { seriesCount, colorCount, markCount };
+  if (model) {
+    return {
+      seriesCount: Math.max(model.series.length, 1),
+      colorCount: new Set(model.series.map((s) => s.color)).size || 1,
+      markCount: model.series.reduce((n, s) => n + s.rows.length, 0),
+    };
+  }
+  const seriesCount = seriesCountOf(spec, data);
+  if (CONTINUOUS_COLOR_TYPES.has(type)) return { seriesCount, colorCount: seriesCount, markCount: data.length };
+  const palette = resolvePalette(spec.palette, input.tokens).map(rgba).filter((color) => color !== null);
+  return { seriesCount, colorCount: palette.length ? distinctColorCount(palette, seriesCount) : seriesCount, markCount: data.length };
 }
 
 /** Report when high-DPI backing storage was lowered to fit safe raster bounds. */
@@ -64,6 +68,20 @@ function checkBackingStore(evidence: RenderEvidence, add: (d: RenderDiagnostic) 
     message: `Canvas backing store DPR was lowered from ${round(requestedDpr)} to ${round(effectiveDpr)} to keep the ${pixelWidth}×${pixelHeight}px raster within safe limits.`,
     details: { ...evidence.backingStore },
     hint: 'Reduce the chart dimensions or requested DPR if you require the exact raster scale.',
+  });
+}
+
+/** Say when a histogram drew wider bins than its spec asked for. */
+function checkBinning(evidence: RenderEvidence, add: (d: RenderDiagnostic) => void): void {
+  if (!evidence.binning) return;
+  const { requested, drawn, step } = evidence.binning;
+  add({
+    code: 'bins-widened',
+    severity: 'info',
+    message: `The requested bins need ${requested.toLocaleString('en-US')} bars, more than a chart can show; bins were widened to ${step} (${drawn.toLocaleString('en-US')} bars).`,
+    path: '/bin',
+    details: { ...evidence.binning },
+    hint: 'Set a wider "bin.step" (or fewer "bin.maxbins"), or narrow "bin.extent" to the range of interest.',
   });
 }
 
@@ -190,15 +208,19 @@ function checkText(input: ReportInput, evidence: RenderEvidence, add: (d: Render
     contrastChecked === labels.length ? 'complete' : contrastChecked > 0 ? 'partial' : 'none';
 }
 
-/** Flag discrete palettes with more series than readers can distinguish. */
-function checkColorCount(input: ReportInput, colorCount: number, add: (d: RenderDiagnostic) => void): void {
-  if (CONTINUOUS_COLOR_TYPES.has(input.type) || colorCount <= MAX_DISTINGUISHABLE_SERIES) return;
+/** Flag series that share a color, or more of them than readers can tell apart. */
+function checkColorCount(input: ReportInput, { seriesCount, colorCount }: MarkFacts, add: (d: RenderDiagnostic) => void): void {
+  // A single color for everything is a deliberate choice, not a palette that ran out.
+  const repeats = colorCount > 1 && colorCount < seriesCount;
+  if (CONTINUOUS_COLOR_TYPES.has(input.type) || (!repeats && colorCount <= MAX_DISTINGUISHABLE_SERIES)) return;
   add({
     code: 'too-many-colors',
     severity: 'info',
-    message: `${colorCount} series share one color scale — beyond ~${MAX_DISTINGUISHABLE_SERIES} the colors repeat or blur together. Consider faceting, filtering, or grouping the long tail.`,
-    details: { colorCount, max: MAX_DISTINGUISHABLE_SERIES },
-    ...(tooManyColorsRepair(input.spec)),
+    message: repeats
+      ? `${seriesCount} series share ${colorCount} colors, so some of them look identical.`
+      : `${seriesCount} series have a color each — beyond ~${MAX_DISTINGUISHABLE_SERIES} the differences get hard to match to a legend.`,
+    details: { seriesCount, colorCount, max: MAX_DISTINGUISHABLE_SERIES },
+    ...tooManyColorsRepair(input.spec, repeats),
   });
 }
 
@@ -212,19 +234,21 @@ export function buildRenderReport(input: ReportInput): RenderReport {
   const add = addDiagnostic(diagnostics);
   const evidence = snapshotEvidence(input);
   checkBackingStore(evidence, add);
+  checkBinning(evidence, add);
 
-  const { seriesCount, colorCount, markCount } = collectMarkFacts(input);
+  const facts = collectMarkFacts(input);
+  const { seriesCount, colorCount, markCount } = facts;
   checkMarkEvidence(input, evidence, add);
   checkEmptyState(input, markCount, add);
   checkCartesian(input, add);
   checkText(input, evidence, add);
-  checkColorCount(input, colorCount, add);
+  checkColorCount(input, facts, add);
 
   diagnostics.sort((a, b) => SEVERITY_RANK[a.severity] - SEVERITY_RANK[b.severity]);
   const ok = !diagnostics.some((d) => d.severity === 'error' || d.severity === 'warning');
 
   // Narrate the *rendered* (post-transform) data, not the raw spec data.
-  const summary = summarize({ ...spec, data } as ChartSpec) || undefined;
+  const summary = (input.summary ?? summarizeRows(spec, data)) || undefined;
 
   return { type, size, plot: model?.plot, markCount, seriesCount, colorCount, ok, diagnostics, summary, evidence };
 }

@@ -60,6 +60,15 @@ describe('validateSpec — trendline', () => {
     expect(e?.fix).toEqual([{ op: 'replace', path: '/trendline/method', value: 'linear' }]);
   });
 
+  it('checks tuning options and says when a method ignores one', () => {
+    const { errors, warnings } = validateSpec({
+      ...scatterBase, trendline: { method: 'loess', span: 3, window: 1, degree: 3, forecast: 2 },
+    } as unknown as ChartSpec);
+    expect(errors.map((e) => e.path)).toEqual(['trendline.span', 'trendline.window']);
+    expect(warnings.map((w) => w.path)).toEqual(expect.arrayContaining(['trendline.degree', 'trendline.forecast']));
+    expect(validateSpec({ ...scatterBase, trendline: { method: 'polynomial', degree: 3, confidence: 0.9, forecast: 2 } } as ChartSpec).errors).toEqual([]);
+  });
+
   it('errors on a non-numeric strokeWidth and bad strokeDash', () => {
     const paths = errPaths({
       ...scatterBase,
@@ -212,6 +221,55 @@ describe('drawTrendlines — geometry', () => {
     const { surface, rec } = mockSurface();
     drawTrendlines(surface, model);
     expect(rec.strokes).toBe(2);
+  });
+
+  it('extends a forecast past the data and gives it room on both axes', () => {
+    const plain = modelFrom({ trendline: true });
+    const model = modelFrom({ trendline: { forecast: 4 } });
+    expect(plain.x.continuous!.domain[1]).toBe(3);
+    // Rows sit 1 apart, so four steps past x = 3 is x = 7, where y = 2x + 1 = 15.
+    expect(model.x.continuous!.domain[1]).toBeGreaterThanOrEqual(7);
+    const { surface, rec } = mockSurface();
+    drawTrendlines(surface, model);
+    const [x, y] = rec.lines[rec.lines.length - 1];
+    expect(x).toBeCloseTo(model.x.pixel(7)!, 6);
+    expect(y).toBeGreaterThanOrEqual(model.plot.y);
+  });
+
+  it('never lets an explosive forecast flatten the data', () => {
+    const data = [0, 1, 2, 3, 4, 5].map((x) => ({ x, y: Math.exp(x) }));
+    const model = modelFrom({ data, trendline: { method: 'exponential', forecast: 20 } });
+    const [lo, hi] = model.y.scale.domain;
+    expect(hi - lo).toBeLessThan(Math.exp(5) * 4);
+  });
+
+  it('bends a straight fit on a log axis', () => {
+    const data = [1, 2, 3, 4, 5, 6].map((x) => ({ x, y: x * 10 }));
+    const model = modelFrom({ data, encoding: { ...scatterBase.encoding, y: { field: 'y', scale: { type: 'log' } } }, trendline: true });
+    const { surface, rec } = mockSurface();
+    drawTrendlines(surface, model);
+    expect(rec.lines.length).toBeGreaterThan(10);
+    for (const [px, py] of rec.lines) expect(py).toBeCloseTo(model.y.pixel(model.x.continuous!.invert(px) * 10), 6);
+  });
+
+  it('refits what is left when a series is hidden', () => {
+    const data = [
+      { x: 0, y: 0, g: 'a' }, { x: 1, y: 1, g: 'a' }, { x: 2, y: 2, g: 'a' },
+      { x: 0, y: 50, g: 'b' }, { x: 1, y: 50, g: 'b' }, { x: 2, y: 50, g: 'b' },
+    ];
+    const encoding = { ...scatterBase.encoding, color: { field: 'g' } };
+    const model = modelFrom({ data, encoding, trendline: { groupBy: false } });
+    model.series = model.series.slice(0, 1);
+    const { surface, rec } = mockSurface();
+    drawTrendlines(surface, model);
+    expect(rec.lines[0][1]).toBe(crisp(model.y.pixel(2)));
+  });
+
+  it('fits more rows than an argument list can hold', () => {
+    const data = Array.from({ length: 150_000 }, (_, i) => ({ x: i, y: i * 2 }));
+    const { surface, rec } = mockSurface();
+    drawTrendlines(surface, modelFrom({ data, trendline: true }));
+    expect(rec.strokes).toBe(1);
   });
 
   it('does nothing without a trendline', () => {

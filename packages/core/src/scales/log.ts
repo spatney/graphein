@@ -54,12 +54,35 @@ function limitTickCount(values: number[], count: number): number[] {
   return out;
 }
 
-function preferredMultiples(base: number): number[] {
-  if (Math.abs(base - 10) < 1e-12) return [1, 2, 5];
-  if (Number.isInteger(base) && base > 2 && base <= 36) {
-    return Array.from({ length: base - 1 }, (_, i) => i + 1);
+/** Evenly spaced round values within the domain, for spans too short to label by magnitude. */
+function evenTicks(min: number, max: number, count: number): number[] {
+  for (let steps = count; steps > 0; steps--) {
+    const values = linearTicks(min, max, steps).filter((value) => value > 0 && value >= min && value <= max);
+    if (values.length > 1 && values.length <= count + 1) return values;
   }
-  return [1];
+  return [min, max];
+}
+
+/** Steps to label within each decade, most detailed first. */
+function preferredMultiples(base: number): number[][] {
+  if (Math.abs(base - 10) < 1e-12) return [[1, 2, 5], [1, 3]];
+  if (Number.isInteger(base) && base > 2 && base <= 36) {
+    return [Array.from({ length: base - 1 }, (_, i) => i + 1)];
+  }
+  return [[1]];
+}
+
+/** Every `multiple × baseⁿ` from `min` to `max`, ascending. */
+function multiplesWithin(min: number, max: number, base: number, multiples: number[]): number[] {
+  const values: number[] = [];
+  const last = Math.ceil(Math.log(max) / Math.log(base));
+  for (let exp = Math.floor(Math.log(min) / Math.log(base)); exp <= last; exp++) {
+    for (const multiple of multiples) {
+      const value = multiple * base ** exp;
+      if (value >= min - 1e-12 && value <= max + 1e-12 && Number.isFinite(value)) values.push(value);
+    }
+  }
+  return [...new Set(values)].sort((a, b) => a - b);
 }
 
 function logTicks(domain: [number, number], base: number, count: number): number[] {
@@ -74,10 +97,7 @@ function logTicks(domain: [number, number], base: number, count: number): number
   const maxLog = Math.log(max) / Math.log(base);
   const minDecade = Math.floor(minLog + 1e-12);
   const maxDecade = Math.floor(maxLog + 1e-12);
-  if (minDecade === maxDecade) {
-    const values = linearTicks(min, max, intervals).filter((value) => value > 0 && value >= min && value <= max);
-    return orderLogTicks(limitTickCount(values.length ? values : [min, max], intervals), sign, reverse);
-  }
+  if (minDecade === maxDecade) return orderLogTicks(evenTicks(min, max, intervals), sign, reverse);
 
   const first = Math.ceil(Math.log(min) / Math.log(base) - 1e-12);
   const last = Math.floor(Math.log(max) / Math.log(base) + 1e-12);
@@ -89,23 +109,17 @@ function logTicks(domain: [number, number], base: number, count: number): number
     if (Number.isFinite(value) && value !== 0 && powers[powers.length - 1] !== value)
       powers.push(value);
   }
-  if (powers.length >= 2) return orderLogTicks(powers, sign, reverse);
-
-  const dense: number[] = [];
-  const multiples = preferredMultiples(base);
-  const lowExp = Math.floor(minLog);
-  const highExp = Math.ceil(maxLog);
-  for (let exp = lowExp; exp <= highExp; exp++) {
-    const factor = base ** exp;
-    for (const multiple of multiples) {
-      const value = multiple * factor;
-      if (value >= min - 1e-12 && value <= max + 1e-12 && Number.isFinite(value)) dense.push(value);
+  // Two or three labels leave an axis nearly bare, so fill in the decades if there is room.
+  if (powers.length < 4) {
+    const filled = preferredMultiples(base).map((multiples) => multiplesWithin(min, max, base, multiples));
+    const fits = filled.find((values) => values.length <= intervals && values.length > Math.max(2, powers.length));
+    if (fits) return orderLogTicks(fits, sign, reverse);
+    // Barely crossing a power of the base leaves one or two of these, too few to read values from.
+    if (powers.length < 2) {
+      return orderLogTicks(filled[0].length > 2 ? limitTickCount(filled[0], intervals) : evenTicks(min, max, intervals), sign, reverse);
     }
   }
-  dense.sort((a, b) => a - b);
-  const unique = dense.filter((value, index) => index === 0 || value !== dense[index - 1]);
-
-  return orderLogTicks(limitTickCount(unique.length ? unique : linearTicks(min, max, intervals), intervals), sign, reverse);
+  return orderLogTicks(powers, sign, reverse);
 }
 
 function niceLogDomain(domain: [number, number], base: number): [number, number] {

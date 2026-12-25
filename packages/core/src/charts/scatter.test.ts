@@ -54,6 +54,12 @@ function fakeContext(): {
     onCall(name, args, state) {
       if (name === 'arc') arcs.push({ x: Number(args[0]), y: Number(args[1]), r: Number(args[2]) });
       if (name === 'fill') fills.push(state.fillStyle);
+      // Dense clouds draw their (tiny) dots as squares.
+      if (name === 'fillRect') {
+        const r = Number(args[2]) / 2;
+        arcs.push({ x: Number(args[0]) + r, y: Number(args[1]) + r, r });
+        fills.push(state.fillStyle);
+      }
     },
   });
   return {
@@ -185,19 +191,19 @@ describe('drawScatter', () => {
       },
     });
     const model = modelFor(s, { width: 220, height: 180 });
-    const { surface, methodCalls, arcs, fills } = makeSurface();
+    const { surface, arcs, fills } = makeSurface();
     drawScatter(surface, model);
 
     expect(model.markStats?.original).toBe(dense.length);
     expect(model.markStats?.drawn).toBeLessThan(dense.length);
-    expect(methodCalls('arc')).toBe(model.markStats?.drawn);
     const xs = dense.map((d) => model.x.pixel(d.x)!);
     const ys = dense.map((d) => model.y.pixel(d.y));
     const drawn = arcs();
-    expect(drawn.some((p) => p.x === Math.min(...xs))).toBe(true);
-    expect(drawn.some((p) => p.x === Math.max(...xs))).toBe(true);
-    expect(drawn.some((p) => p.y === Math.min(...ys))).toBe(true);
-    expect(drawn.some((p) => p.y === Math.max(...ys))).toBe(true);
+    expect(drawn).toHaveLength(model.markStats!.drawn);
+    expect(Math.min(...drawn.map((p) => p.x))).toBeCloseTo(Math.min(...xs), 6);
+    expect(Math.max(...drawn.map((p) => p.x))).toBeCloseTo(Math.max(...xs), 6);
+    expect(Math.min(...drawn.map((p) => p.y))).toBeCloseTo(Math.min(...ys), 6);
+    expect(Math.max(...drawn.map((p) => p.y))).toBeCloseTo(Math.max(...ys), 6);
     expect(new Set(fills()).size).toBe(2);
 
     const report = buildRenderReport({ type: 'scatter', spec: s, data: dense, tokens: resolveTheme('light'), size: { width: 220, height: 180 }, model });
@@ -218,10 +224,25 @@ describe('drawScatter', () => {
       },
     });
     const model = modelFor(s, { width: 220, height: 180 });
-    const { surface, methodCalls } = makeSurface();
+    const { surface, arcs } = makeSurface();
     drawScatter(surface, model);
     expect(model.markStats).toEqual({ drawn: rows.length, original: rows.length });
-    expect(methodCalls('arc')).toBe(rows.length);
+    expect(arcs()).toHaveLength(rows.length);
+  });
+
+  it('shrinks and thins points as a cloud fills the plot, keeping sparse ones full size', () => {
+    const cloud = (count: number) => {
+      const encoding = { x: { field: 'x', type: 'quantitative' as const }, y: { field: 'y' } };
+      return layoutScatter(modelFor(spec({ data: denseData(count), encoding })));
+    };
+    const sparse = cloud(500);
+    const dense = cloud(20000);
+    expect(sparse.points[0].r).toBe(3.75);
+    expect(dense.points[0].r).toBeLessThan(sparse.points[0].r);
+    expect(dense.fillOpacity).toBeLessThan(sparse.fillOpacity);
+    expect([sparse.ringed, dense.ringed]).toEqual([true, false]);
+    // A lone outlier in a dense cloud must stay visible.
+    expect(dense.fillOpacity).toBeGreaterThanOrEqual(0.5);
   });
 
   it('does not quantize scatters with a size channel', () => {

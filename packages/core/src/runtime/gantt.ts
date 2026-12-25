@@ -18,12 +18,12 @@ import type { Annotation, BarSpec, GanttSpec, LegendConfig, LegendPosition } fro
 import { accessor, inferType, toDate, toKey, toNumber } from '../util/data';
 import { ticks as numericTicks, timeTicks } from '../ticks';
 import { linearScale, timeScale, type ContinuousScale } from '../scales';
-import { formatDate, formatNumber, formatValue, prettyDate } from '../format';
+import { formatDate, formatDuration, formatMeasure, formatNumber, formatValue, prettyDate, tickFormat, word } from '../format';
 import { computeFrame, NO_PADDING, type Frame, type LegendItem } from '../layout';
 import { fontString, measureText } from '../render/text';
 import { resolveSketch, type ResolvedSketch } from '../spec/sketch';
 import { ordinalColorScale, rgbaToCss } from '../color';
-import { resolvePalette } from './categories';
+import { categoryLabel, paletteFor, resolvePalette } from './categories';
 import type { BuildOptions, CartesianModel, ResolvedSeries, Tick, XModel, YModel } from './cartesian';
 
 /** Whether the shared axis measures dates (epoch ms) or abstract numeric units. */
@@ -124,10 +124,9 @@ function clamp(value: number, min: number, max: number): number {
   return Math.max(min, Math.min(max, value));
 }
 
-function labelFor(value: unknown): string {
-  if (value == null || value === '') return '(blank)';
-  if (value instanceof Date) return Number.isFinite(value.getTime()) ? formatDate(value, '%b %e, %Y') : String(value);
-  return String(value);
+function labelFor(value: unknown, format: string | undefined): string {
+  if (value == null || value === '') return word('(blank)');
+  return categoryLabel(value, format ?? (value instanceof Date ? '%b %e, %Y' : undefined));
 }
 
 function titleInput(spec: GanttSpec): { text?: string; subtitle?: string; align?: 'left' | 'center' | 'right' } | undefined {
@@ -187,12 +186,12 @@ function parseRows(spec: GanttSpec, data: readonly Datum[], kind: GanttScaleKind
     tasks.push({
       key: toKey(raw),
       raw,
-      label: labelFor(raw),
+      label: labelFor(raw, enc.task.format),
       start,
       end,
       milestone: end === start,
       groupKey: readGroup ? toKey(groupRaw) : undefined,
-      groupLabel: readGroup ? labelFor(groupRaw) : undefined,
+      groupLabel: readGroup ? labelFor(groupRaw, enc.group!.format) : undefined,
       groupRaw,
       color: '',
       progress: isFiniteNumber(progressValue) ? clamp(progressValue, 0, 1) : undefined,
@@ -252,8 +251,8 @@ interface GroupResolution {
 }
 
 function resolveGroups(spec: GanttSpec, tokens: ThemeTokens, tasks: readonly GanttTask[], colorSource: readonly Datum[]): GroupResolution {
-  const palette = resolvePalette(spec.palette, tokens);
-  const plain = spec.palette !== undefined && palette.length > 0 ? palette[0] : tokens.color.accent;
+  const [first] = resolvePalette(spec.palette, tokens);
+  const plain = spec.palette !== undefined && first ? first : tokens.color.accent;
   const groupDef = spec.encoding.group;
   if (!groupDef) return { groups: [], colorOf: () => plain, grouped: false, plain, plainMilestone: tokens.color.text };
   // Colors follow an explicit domain, then the unfiltered rows' first-seen order,
@@ -267,7 +266,8 @@ function resolveGroups(spec: GanttSpec, tokens: ThemeTokens, tasks: readonly Gan
   const read = accessor(groupDef.field);
   for (const row of colorSource) note(toKey(read(row)));
   for (const task of tasks) note(task.groupKey!);
-  const scale = ordinalColorScale({ domain: [...order.keys()], palette });
+  const keys = [...order.keys()];
+  const scale = ordinalColorScale({ domain: keys, palette: paletteFor(spec.palette, tokens, keys) });
   const cache = new Map<string, string>();
   const colorOf = (key: string): string => {
     let color = cache.get(key);
@@ -425,16 +425,9 @@ export function ganttTimeTickLabels(values: readonly number[], format?: string):
   });
 }
 
-function linearTickLabels(values: readonly number[], format?: string): string[] {
-  return values.map((value) => (format ? formatValue(value, format) : formatNumber(value, ',')));
-}
-
-function axisFormat(spec: GanttSpec): string | undefined {
-  return spec.axes?.x?.format ?? spec.encoding.start.format;
-}
-
-function tickLabels(spec: GanttSpec, kind: GanttScaleKind, values: readonly number[]): string[] {
-  return kind === 'time' ? ganttTimeTickLabels(values, axisFormat(spec)) : linearTickLabels(values, axisFormat(spec));
+function tickLabels({ axes, encoding }: GanttSpec, kind: GanttScaleKind, values: readonly number[]): string[] {
+  const format = tickFormat(axes?.x?.format, encoding.start.format, values);
+  return kind === 'time' ? ganttTimeTickLabels(values, format) : values.map((value) => formatMeasure(value, format));
 }
 
 interface FrameInputs {
@@ -451,12 +444,10 @@ function ganttFrame(spec: GanttSpec, tokens: ThemeTokens, opts: BuildOptions, xL
     height: Math.max(0, opts.height),
     originX: opts.originX,
     originY: opts.originY,
-    titleGap: opts.titleGap,
-    minimumPlotSize: opts.minimumPlotSize,
     padding: { ...NO_PADDING, ...spec.padding },
     font: tokens.font,
     title: titleInput(spec),
-    legend: legendAt && inputs.legendItems.length > 0 ? { items: inputs.legendItems, position: legendAt } : undefined,
+    legend: legendAt && inputs.legendItems.length > 0 ? { items: inputs.legendItems, position: legendAt, title: typeof spec.legend === 'object' ? spec.legend.title : undefined } : undefined,
     xAxis: {
       show: axes?.x?.show !== false,
       labels: axes?.x?.labels === false ? [] : xLabels,
@@ -819,9 +810,6 @@ function round1(value: number): number {
   return Math.round(value * 10) / 10;
 }
 
-function plural(value: number, unit: string): string {
-  return `${formatNumber(value, ',')} ${unit}${value === 1 ? '' : 's'}`;
-}
 
 /** Whether `end` falls at the same local wall-clock time on the calendar day after `start`. */
 function isNextCalendarDay(start: number, end: number): boolean {
@@ -839,31 +827,22 @@ export function ganttDuration(model: Pick<GanttModel, 'kind' | 'spec'>, task: Pi
     const text = formatValue(span, model.spec.encoding.end.format ?? model.spec.encoding.start.format ?? ',');
     return { short: text, long: text };
   }
-  if (span < HOUR) {
-    const minutes = round1(span / MINUTE);
-    return { short: `${formatNumber(minutes, ',')}m`, long: `${formatNumber(minutes, ',')} min` };
-  }
-  if (span < DAY) {
-    // A calendar day that loses an hour to daylight saving is still one day.
-    if (isNextCalendarDay(task.start, task.end)) return { short: '1d', long: plural(1, 'day') };
-    const hours = round1(span / HOUR);
-    return { short: `${formatNumber(hours, ',')}h`, long: plural(hours, 'hour') };
-  }
+  if (span < HOUR) return formatDuration(round1(span / MINUTE), 'minute');
+  // A calendar day that loses an hour to daylight saving is still one day.
+  if (span < DAY) return isNextCalendarDay(task.start, task.end) ? formatDuration(1, 'day') : formatDuration(round1(span / HOUR), 'hour');
   if (span < YEAR) {
     const exact = span / DAY;
     // Whole calendar days stay whole across a daylight-saving shift.
-    const days = Math.abs(exact - Math.round(exact)) < 0.05 ? Math.round(exact) : round1(exact);
-    return { short: `${formatNumber(days, ',')}d`, long: plural(days, 'day') };
+    return formatDuration(Math.abs(exact - Math.round(exact)) < 0.05 ? Math.round(exact) : round1(exact), 'day');
   }
-  const years = round1(span / (365.25 * DAY));
-  return { short: `${formatNumber(years, ',')}y`, long: plural(years, 'year') };
+  return formatDuration(round1(span / (365.25 * DAY)), 'year');
 }
 
 /** A full instant for tooltips (`Jan 2, 2024`, or a formatted number on a linear axis). */
 export function ganttInstant(model: Pick<GanttModel, 'kind' | 'spec'>, value: number, which: 'start' | 'end'): string {
   const def = which === 'start' ? model.spec.encoding.start : model.spec.encoding.end;
   const format = def.format ?? (which === 'end' ? model.spec.encoding.start.format : undefined);
-  if (model.kind === 'linear') return format ? formatValue(value, format) : formatNumber(value, ',');
+  if (model.kind === 'linear') return formatMeasure(value, format);
   return format ? formatValue(value, format) : prettyDate(value);
 }
 
@@ -874,7 +853,7 @@ export function ganttInstant(model: Pick<GanttModel, 'kind' | 'spec'>, value: nu
  */
 export function ganttShortInstant(model: Pick<GanttModel, 'kind' | 'spec' | 'extent'>, value: number): string {
   const format = model.spec.encoding.start.format;
-  if (model.kind === 'linear') return format ? formatValue(value, format) : formatNumber(value, ',');
+  if (model.kind === 'linear') return formatMeasure(value, format);
   if (format) return formatValue(value, format);
   const date = new Date(value);
   const [lo, hi] = model.extent;
@@ -897,6 +876,6 @@ export function ganttLabelText(
 ): string {
   if (!model.laneAxis) return task.label;
   if (task.milestone) return ganttShortInstant(model, task.start);
-  if (task.progress !== undefined) return `${Math.round(task.progress * 100)}%`;
+  if (task.progress !== undefined) return formatNumber(task.progress, '.0%');
   return ganttDuration(model, task).short;
 }

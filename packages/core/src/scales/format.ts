@@ -12,9 +12,8 @@ export function formatNumber(value: number, precision = 12): string {
     return value.toExponential(Math.max(0, Math.min(precision, 6))).replace(/\.?0+e/, 'e');
   }
 
-  return value
-    .toFixed(Math.max(0, Math.min(precision, 12)))
-    .replace(/\.?0+$/, '');
+  const fixed = value.toFixed(Math.max(0, Math.min(precision, 12)));
+  return fixed.includes('.') ? fixed.replace(/\.?0+$/, '') : fixed;
 }
 
 export function precisionFromStep(step: number): number {

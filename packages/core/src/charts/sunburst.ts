@@ -6,23 +6,24 @@
  */
 
 import { contrastRatio, oklabToOklch, oklabToRgb, oklchToOklab, parseColor, rgbaToCss, rgbToOklab } from '../color';
-import { formatNumber, formatValue } from '../format';
+import { formatFigure, formatMeasure, formatNumber, formatValue, word } from '../format';
 import type { Hover, HoverPaintState, InteractionModel, TooltipRow } from '../interaction/types';
 import { FOCUS_VEIL, hoverFocusEnabled, paintCutoutVeil } from '../interaction/veil';
 import type { MarkBoundary } from '../render/evidence';
 import type { Surface } from '../render/surface';
 import { ellipsize, fontString, measureText } from '../render/text';
 import { RoughPen } from '../rough';
-import { resolvePalette } from '../runtime/categories';
+import { paletteFor } from '../runtime/categories';
 import { buildSunburstHierarchy, SUNBURST_TAU, type SunburstHierarchy, type SunburstNode } from '../runtime/sunburst';
 import { arc } from '../shape';
 import type { PathSink } from '../shape';
 import { resolveSketch } from '../spec/sketch';
 import type { ChartSpec, SunburstSpec } from '../spec/types';
 import type { ThemeTokens } from '../theme';
-import type { Datum, Rect, RGBA, Size } from '../types';
-import { addOverlayText, drawCategoricalLegend, drawTitleBlock, type LegendEntry } from './chrome';
+import type { Rect, RGBA, Size } from '../types';
+import { addOverlayText, drawCategoricalLegend, drawTitleBlock, legendTitle, type LegendEntry } from './chrome';
 import { addCenteredEmptyMessage } from './emptyOverlay';
+import { rowsAlpha } from './emphasis';
 import { alphaForContrast, compositeOver, contrastTarget, inkOn, knownBackdrop, toneForContrast } from './legibility';
 import { lerp, lerpValue, mixColor, morphInput, stashMorphFrame } from './morphFrame';
 import type { RenderContext } from './index';
@@ -124,30 +125,6 @@ function valueFormatOf(spec: SunburstSpec): string | undefined {
   return typeof format === 'string' && format ? format : undefined;
 }
 
-function formatMeasure(value: number, format: string | undefined): string {
-  return format ? formatValue(value, format) : formatNumber(value, ',');
-}
-
-function tooltipEnabled(spec: SunburstSpec): boolean {
-  const tooltip = spec.tooltip;
-  if (tooltip === false) return false;
-  return !(tooltip && typeof tooltip === 'object' && tooltip.show === false);
-}
-
-/** Inset `rect` by the spec's optional `padding`. */
-function padded(rect: Rect, padding: SunburstSpec['padding']): Rect {
-  if (!padding || typeof padding !== 'object') return rect;
-  const side = (value: unknown): number => (typeof value === 'number' && Number.isFinite(value) && value > 0 ? value : 0);
-  const top = side(padding.top);
-  const left = side(padding.left);
-  return {
-    x: rect.x + left,
-    y: rect.y + top,
-    width: Math.max(0, rect.width - left - side(padding.right)),
-    height: Math.max(0, rect.height - top - side(padding.bottom)),
-  };
-}
-
 /** How the legend of innermost categories is decided: forced on or off, or as a fallback. */
 interface LegendChoice {
   mode: 'on' | 'off' | 'auto';
@@ -199,11 +176,14 @@ function ringRadii(layout: SunburstLayout, depth: number): [number, number] {
 // Colors
 // ---------------------------------------------------------------------------
 
-function paletteColors(spec: SunburstSpec, tokens: ThemeTokens): RGBA[] {
+function paletteColors(spec: SunburstSpec, tokens: ThemeTokens, roots: readonly SunburstNode[]): RGBA[] {
   const parse = (colors: unknown): RGBA[] => (Array.isArray(colors) ? colors : [])
     .map((color) => (typeof color === 'string' ? parseColor(color) : null))
     .filter((color): color is RGBA => color !== null);
-  const own = parse(resolvePalette(spec.palette, tokens));
+  // Slots of families that are filtered away keep their color for when they return.
+  const names = Array.from({ length: Math.max(0, ...roots.map((root) => root.colorIndex + 1)) }, (_, slot) => `\u0000${slot}`);
+  for (const root of roots) names[root.colorIndex] = root.key;
+  const own = parse(paletteFor(spec.palette, tokens, names));
   if (own.length) return own;
   const theme = parse(tokens.color.palette);
   return theme.length ? theme : [{ r: 59, g: 130, b: 246, a: 1 }];
@@ -250,29 +230,33 @@ interface NodeColor {
 
 function nodeColors(hierarchy: SunburstHierarchy, palette: RGBA[], target: RGBA | null): Map<string, NodeColor> {
   const out = new Map<string, NodeColor>();
+  // A tint depends only on the family, the ring and the sibling's parity, so a
+  // ring of thousands of arcs shares a handful of them.
+  const tints = new Map<string, NodeColor>();
   for (const node of hierarchy.nodes) {
-    const root = palette[node.colorIndex % palette.length];
-    const rgba = familyTint(root, node.depth, node.index, target);
-    out.set(node.key, { css: rgbaToCss(rgba), rgba });
+    const slot = node.colorIndex % palette.length;
+    const key = `${slot}/${node.depth}/${node.index % 2}`;
+    let tint = tints.get(key);
+    if (!tint) {
+      const rgba = familyTint(palette[slot], node.depth, node.index, target);
+      tints.set(key, (tint = { css: rgbaToCss(rgba), rgba }));
+    }
+    out.set(node.key, tint);
   }
   return out;
 }
 
 /**
- * Highlight alpha per node: an arc stays at full strength when its own path
- * matches the selection or any arc inside it does (so a selected leaf keeps its
- * ancestors lit); everything else dims.
+ * Highlight alpha per node: an arc stays at full strength when any row inside it
+ * is highlighted (so a selected leaf keeps its ancestors lit, and a selected
+ * family its descendants); everything else dims.
  */
-function emphasisAlphas(nodes: readonly SunburstNode[], levels: readonly string[], context?: RenderContext): Map<string, number> | null {
+function emphasisAlphas(nodes: readonly SunburstNode[], context?: RenderContext): Map<string, number> | null {
   const emphasis = context?.emphasis;
   if (!emphasis) return null;
   const lit = new Set<string>();
   for (const node of nodes) {
-    const probe: Datum = {};
-    node.path.forEach((value, i) => {
-      probe[levels[i]] = value;
-    });
-    if (!emphasis.match(probe)) continue;
+    if (rowsAlpha(emphasis, node.ownRows) !== 1) continue;
     for (let at: SunburstNode | null = node; at && !lit.has(at.key); at = at.parent) lit.add(at.key);
   }
   return new Map(nodes.map((node) => [node.key, lit.has(node.key) ? 1 : emphasis.dim]));
@@ -987,7 +971,7 @@ function drawCenterTotal(
 ): void {
   if (!(hole > 0)) return;
   const format = valueFormatOf(spec);
-  const candidates = format ? [formatValue(total, format)] : [formatNumber(total, ','), formatNumber(total, 's')];
+  const candidates = format ? [formatValue(total, format)] : [formatFigure(total), formatNumber(total, 's')];
   const usable = hole - 4;
   const fits = (width: number, lineHeight: number, centerY: number): boolean =>
     Math.hypot(width / 2, Math.abs(centerY) + lineHeight / 2) <= usable;
@@ -995,7 +979,7 @@ function drawCenterTotal(
   const mutedRgba = parseColor(tokens.color.textMuted);
   const muted = !backdrop || (mutedRgba && mutedRgba.a >= 1 && contrastRatio(mutedRgba, backdrop) >= TEXT_CONTRAST) ? tokens.color.textMuted : ink;
   const background = backdrop ? rgbaToCss(backdrop) : undefined;
-  const caption = spec.encoding?.value?.title ?? 'Total';
+  const caption = spec.encoding?.value?.title ?? word('Total');
   const captionSize = hole >= 64 ? tokens.font.size.small : tokens.font.size.tiny;
   const captionFont = fontString(captionSize, tokens.font.family, tokens.font.weight.normal);
   const captionHeight = captionSize * 1.2;
@@ -1038,7 +1022,7 @@ function drawCenterTotal(
 // ---------------------------------------------------------------------------
 
 function pct(value: number): string {
-  return Number.isFinite(value) ? `${(value * 100).toFixed(1)}%` : '—';
+  return Number.isFinite(value) ? formatNumber(value, '.1%') : '—';
 }
 
 function buildSunburstInteraction(
@@ -1051,11 +1035,10 @@ function buildSunburstInteraction(
   levels: readonly string[],
 ): InteractionModel {
   const format = valueFormatOf(spec);
-  const valueLabel = spec.encoding?.value?.title ?? spec.encoding?.value?.field ?? 'Value';
+  const valueLabel = spec.encoding?.value?.title ?? spec.encoding?.value?.field ?? word('Value');
   const arcsByKey = new Map(arcs.map((mark) => [mark.key, mark]));
   const rings: SunburstNode[][] = [];
   for (const node of hierarchy.nodes) (rings[node.depth] ??= []).push(node);
-  const showTooltip = tooltipEnabled(spec);
   const focusOn = hoverFocusEnabled(spec);
   const veil = spec.background ?? tokens.color.background;
 
@@ -1088,7 +1071,7 @@ function buildSunburstInteraction(
     while (stack.length) {
       const next = stack.pop()!;
       out.push(next);
-      stack.push(...next.children);
+      for (const child of next.children) stack.push(child);
     }
     return out;
   };
@@ -1124,13 +1107,12 @@ function buildSunburstInteraction(
   return {
     region: { x: region.x, y: region.y, width: region.width, height: region.height },
     hitTest: (px, py) => {
-      if (!showTooltip) return null;
       const node = nodeAt(px, py);
       if (!node) return null;
       const mark = arcsByKey.get(node.key);
       const rows: TooltipRow[] = [{ swatch: mark?.color, label: valueLabel, value: formatMeasure(node.value, format) }];
-      if (node.parent) rows.push({ label: `% of ${node.parent.label}`, value: pct(node.value / node.parent.value), muted: true });
-      rows.push({ label: '% of total', value: pct(node.share), muted: true });
+      if (node.parent) rows.push({ label: word('% of {name}', { name: node.parent.label }), value: pct(node.value / node.parent.value), muted: true });
+      rows.push({ label: word('% of total'), value: pct(node.share), muted: true });
       const hover: Hover = {
         key: node.key,
         anchorX: px,
@@ -1179,19 +1161,19 @@ export function drawSunburst(
   const labelsOn = sunburst.labels !== false;
   // Morph frames paint on a transient view; its owner's ledger knows the backdrop.
   const backdrop = knownBackdrop(surface, tokens);
-  const colors = nodeColors(hierarchy, paletteColors(sunburst, tokens), backdrop ?? parseColor(tokens.color.background));
+  const colors = nodeColors(hierarchy, paletteColors(sunburst, tokens, hierarchy.roots), backdrop ?? parseColor(tokens.color.background));
 
-  const content = drawTitleBlock(surface, tokens, size, sunburst.title);
+  const content = drawTitleBlock(surface, tokens, size, sunburst.title, sunburst.padding);
   const innerRadius = innerRadiusOf(sunburst);
   const legend = legendChoice(sunburst, content, labelsOn, hierarchy.roots.length);
   // One probe of the legend-free layout decides a fallback legend; the final
   // layout then reserves it and is not revisited, so the choice cannot oscillate.
   const showLegend = legend.mode === 'on' || (legend.mode === 'auto' &&
-    rootsNeedLegend(hierarchy, sunburstLayout(padded(content, sunburst.padding), innerRadius, hierarchy.depth), tokens));
+    rootsNeedLegend(hierarchy, sunburstLayout(content, innerRadius, hierarchy.depth), tokens));
   const legendEntries: LegendEntry[] = hierarchy.roots.map((root) => ({
     label: root.label, color: colors.get(root.key)?.css ?? '#888888', symbol: 'square',
   }));
-  const area = padded(showLegend ? drawCategoricalLegend(surface, tokens, content, legendEntries, legend.position) : content, sunburst.padding);
+  const area = showLegend ? drawCategoricalLegend(surface, tokens, content, legendEntries, legend.position, legendTitle(sunburst.legend)) : content;
   const layout = sunburstLayout(area, innerRadius, hierarchy.depth);
 
   const sketch = resolveSketch(sunburst);
@@ -1208,11 +1190,11 @@ export function drawSunburst(
     const leaving = from ? morphArcs(from, [], layout, t) : [];
     stashMorphFrame<SunburstMorphFrame>(surface, 'sunburst', { cx: from?.cx ?? layout.cx, cy: from?.cy ?? layout.cy, total: 0, arcs: leaving });
     if (from && leaving.length) paintArcs(surface, leaving, paintStyle(from.cx, from.cy));
-    addCenteredEmptyMessage(surface, tokens, area, rows.length ? 'No positive values' : 'No data');
+    addCenteredEmptyMessage(surface, tokens, area, word(rows.length ? 'No positive values' : 'No data'));
     return;
   }
 
-  const finals = finalArcs(hierarchy, layout, colors, emphasisAlphas(hierarchy.nodes, levels, context));
+  const finals = finalArcs(hierarchy, layout, colors, emphasisAlphas(hierarchy.nodes, context));
   let drawn = finals;
   let cx = layout.cx;
   let cy = layout.cy;
@@ -1235,7 +1217,7 @@ export function drawSunburst(
 
   const painted = paintArcs(surface, drawn, paintStyle(cx, cy));
   let reduced = 0;
-  for (const node of hierarchy.nodes) if (!painted.has(node.key)) reduced += node.ownRows;
+  for (const node of hierarchy.nodes) if (!painted.has(node.key)) reduced += node.ownRows.length;
   surface.evidence?.data(hierarchy.representedRows, 'aggregate', reduced);
 
   // Labels and the total arrive with the final frame of the sweep.

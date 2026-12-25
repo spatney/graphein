@@ -1,40 +1,41 @@
 import type { Datum, Size } from '../types';
-import type { ChartSpec, KpiSpec, ValueRef } from '../spec/types';
+import { CHART_TYPES, type ChartSpec, type KpiSpec, type ValueRef } from '../spec/types';
 import { chartDefinition } from '../spec/chartDefinitions';
 import { resolveSketch } from '../spec/sketch';
-import { applyTransforms } from '../spec/transform';
-import { validateSpec } from '../spec/validate';
+import { brushParam, clickParams, publishedParams, selectionShape } from '../spec/selectionFields';
 import { ensureSketchFont, type ThemeTokens } from '../theme';
 import { Surface } from '../render/surface';
 import { getDevicePixelRatio } from '../render/env';
 import { fontsLoading, onFontsReady } from '../render/fonts';
-import { drawAxesUnderlay, drawOverlay } from '../axes';
+import { withLocale } from '../format/locale';
+import { resetTextMeasurements } from '../render/text';
+
 import { applyA11y } from '../a11y';
+import { summarizeRows } from '../analyze/summarize';
 import { buildCartesianModel, seriesColorDomain, type CartesianChartSpec, type CartesianModel } from './cartesian';
+import { ColumnCache } from './columns';
+import { followed, panned, sharedView, viewSelection, zoomed, zoomOptions, type View, type ZoomAxis } from './viewport';
 import { buildRenderReport, type RenderReport } from './report';
 import { createInspector, type Inspector } from './inspect';
+import { chartToSVG, drawPNG, frozenView, toCSV, type PngOptions, type SvgOptions } from './export';
+import { renderChartToContext } from './headless';
 import { renderDebugView } from './debug';
-import { isFaceted, buildFacetModels, drawFacet, facetReport } from './facet';
-import {
-  CARTESIAN_TYPES,
-  cartesianRenderers,
-  cartesianInteractionBuilders,
-  customRenderers,
-  drawAnnotations,
-  drawAnnotationLabels,
-  drawTrendlines,
-  drawTrendlineLabels,
-} from '../charts';
-import type { RenderContext } from '../charts';
+import { isFaceted, applyFacetState, buildFacetModels, drawFacet, facetInteraction, facetReport } from './facet';
+import { CARTESIAN_TYPES, type ChartSet, type CustomRenderer, type RenderContext } from '../charts/registry';
+import { drawCartesianText, paintCartesianPlot } from './cartesianFrame';
 import { kpiSparklineSeries } from '../charts/kpi';
-import { InteractionController, buildCartesianInteraction, type InteractionModel, type LegendHitRegion } from '../interaction';
+import { InteractionController, finishInteraction, buildCartesianInteraction, type InteractionModel, type LegendHitRegion } from '../interaction';
+import { cartesianBrush } from '../interaction/brush';
+import { PlotGestures } from '../interaction/gestures';
+import { KeyboardNavigator } from '../interaction/keyboard';
 import { createSelectionStore, type SelectionStore } from '../interaction/store';
-import { applyPick, dependentParams, DIM_ALPHA, resolveEmphasis, resolveFilterValues, type SelectConfig } from '../interaction/select';
-import { filterRows } from '../interaction/predicate';
+import { accessor, toNumber, toTime } from '../util/data';
+import { applyPick, dependentParams, DIM_ALPHA, publishPick, resolveEmphasis, setSelections, type SelectionInput } from '../interaction/select';
 import { resolveValueRef } from '../pivot';
 import type { SelectionParam, SelectionValue } from '../spec/selection';
 import { prefersReducedMotion, resolveEntrance, resolveUpdate, type AnimationHandle, type ResolvedEntrance } from '../animation';
-import type { ChartInstance, RenderOptions, SelectionChangeListener } from './render';
+import type { AppendOptions, ChartInstance, RenderOptions, SelectionChangeListener } from './render';
+import { RowPipeline } from './frameRows';
 import {
   applyLegendVisibility,
   CANVAS_MARK_TYPES,
@@ -55,13 +56,24 @@ import { runCartesianEntrance, runCartesianMorph, runCustomRendererProgress, run
 import { planGeometryMorph, type GeometryMorph } from './morph';
 import type { CartesianGeometry } from '../charts/geometry';
 import { pieStateOf, type PieSliceState } from '../charts/pieState';
-import { clearMorphFrame, morphFrameOf } from '../charts/morphFrame';
+import { clearMorphFrame, isHeavyFrame, morphFrameOf } from '../charts/morphFrame';
 import { captureChrome, clearChrome, setChromeEntrance, type ChromeSnapshot } from '../render/chromeMotion';
 
 /** Chart types whose update transitions morph mark geometry instead of cross-fading. */
-const MORPH_TYPES: ReadonlySet<ChartSpec['type']> = new Set<ChartSpec['type']>(['bar', 'line', 'area', 'scatter', 'box']);
+const MORPH_TYPES: ReadonlySet<ChartSpec['type']> = new Set<ChartSpec['type']>(['bar', 'line', 'area', 'scatter', 'box', 'violin']);
 /** Above this many rows a custom chart's update cross-fades instead of re-rendering per frame. */
 const CUSTOM_MORPH_ROW_LIMIT = 5000;
+/**
+ * Above this many rows an entrance that re-lays marks out every frame becomes a
+ * fade of the finished chart: the frames would outlast the animation.
+ */
+const ENTRANCE_ROW_LIMIT = 10_000;
+
+/** Whether two specs plot the same x column, so a zoomed range still means the same thing. */
+function sameXField(a: ChartSpec, b: ChartSpec): boolean {
+  const field = (spec: ChartSpec): string | undefined => (spec as { encoding?: { x?: { field?: string } } }).encoding?.x?.field;
+  return a.type === b.type && field(a) === field(b);
+}
 
 interface FrameState {
   tokens: ThemeTokens;
@@ -74,10 +86,19 @@ interface PreparedFrame {
   baseData: Datum[];
   type: ChartSpec['type'];
   colorDomain?: readonly string[];
+  /** The rows to draw, one per mark when an encoding aggregates. */
   filtered: Datum[];
+  /** The rows behind them. */
+  detail: Datum[];
+  /** The spec whose channels read columns that `filtered` has. */
+  spec: ChartSpec;
+  /** Whether the values of `filtered` add up to a whole. */
+  additive: boolean;
+  /** `spec` with `filtered` as its data. */
   effectiveSpec: ChartSpec;
   emphasis: ReturnType<typeof resolveEmphasis>;
-  ownParam?: SelectionParam;
+  /** The params a click publishes to. */
+  params: SelectionParam[];
 }
 
 interface DispatchResult {
@@ -85,6 +106,7 @@ interface DispatchResult {
   reportModel?: CartesianModel;
   report?: RenderReport;
   legendSelect?: { cfg: LegendSelectionConfig; hits: LegendHitRegion[] } | null;
+  zoomAxis?: ZoomAxis;
 }
 
 export class ChartRuntime {
@@ -93,6 +115,19 @@ export class ChartRuntime {
   private currentSpec: ChartSpec;
   private observer?: ResizeObserver;
   private interaction?: InteractionController;
+  private gestures?: PlotGestures;
+  private keyboard?: KeyboardNavigator;
+  // The part of the x-axis the reader zoomed to, unless a shared param holds it.
+  private view: View | null = null;
+  // The axis on screen, when the reader can zoom it.
+  private zoomAxis?: ZoomAxis;
+  // A redraw waiting for the next animation frame: a zoom step, or appended rows.
+  private frameRequest = 0;
+  private appended: Datum[] = [];
+  private appendLimit: number | undefined;
+  private lastAppend = -Infinity;
+  // Set when a shared zoom range moved, which must track the pointer rather than glide.
+  private snapSelection = false;
   private entrance?: AnimationHandle;
   private updateTransition?: AnimationHandle;
   // The cartesian model behind the frame on screen; its `geometry` is where an
@@ -130,6 +165,10 @@ export class ChartRuntime {
   // container's measured size, or current DPR, diverges from this frame.
   private lastDrawnW = -1;
   private lastDrawnH = -1;
+  // Selection changes don't resize anything, so their redraws reuse the last size:
+  // measuring would flush layout once per linked view, right after the previous
+  // one dirtied it. The resize observer still corrects a size that did change.
+  private keepSize = false;
   private lastDpr = -1;
   // Set when a draw measured text while a web font was still loading. We listen
   // for the font once and redraw so the final layout uses real metrics.
@@ -140,8 +179,13 @@ export class ChartRuntime {
   // One-shot guard so the lazy sketch-font load only ever arms a single redraw.
   private sketchFontArmed = false;
   // The diagnostics from the most recent draw(), exposed via instance.report().
+  // Building one walks the frame's labels and rows, so it waits until it is read
+  // (or until destroy(), after which the last report stays available).
   private lastReport: RenderReport | null = null;
   private refreshReport?: () => RenderReport;
+  private reportStale = false;
+  // Set when the spec may differ from the one the inspector last published.
+  private publishSpec = true;
   private frameController?: AbortController;
   // Re-armed after every DPR change; removed on destroy. Browser zoom and moving
   // a window between monitors can change backing scale without a CSS resize.
@@ -155,17 +199,34 @@ export class ChartRuntime {
   // Palette history retains keys only; cross-filters never reseed it from a subset.
   private retainedSeriesField?: string;
   private retainedColorKeys: string[] = [];
-  // Memoize the transform pipeline so resize/selection redraws don't recompute it.
-  // Explicit update() invalidates the memo even when the caller reuses object
-  // references, so in-place row edits cannot render stale transformed data.
-  private txSrc?: Datum[];
-  private txDef: unknown;
-  private txOut: Datum[] = [];
+  // Memoizes transforms and filters so resize/selection redraws don't recompute them,
+  // as do the parsed columns and the alt text of rows that didn't change. Explicit
+  // update() invalidates them all (and bumps `revision`, for renderers' own caches)
+  // even when the caller reuses object references, so in-place row edits cannot
+  // render stale data.
+  private readonly pipeline = new RowPipeline();
+  private columns = new ColumnCache();
+  private narrated?: { rows: Datum[]; text: string };
+  private revision = 0;
+  // A hidden view (a collapsed dashboard section) skips every draw and catches up
+  // with one when it is shown again.
+  private paused = false;
+  private stale = false;
   private readonly hostListeners = new Set<SelectionChangeListener>();
   private readonly inspector?: Inspector;
   private readonly unsubscribe: () => void;
 
-  constructor(private readonly container: HTMLElement, spec: ChartSpec, private readonly options: RenderOptions = {}) {
+  /**
+   * `seeded` names the params whose initial `value` was already applied, so clearing
+   * one sticks. A dashboard shares it across views it rebuilds.
+   */
+  constructor(
+    private readonly container: HTMLElement,
+    spec: ChartSpec,
+    private readonly charts: ChartSet,
+    private readonly options: RenderOptions = {},
+    private readonly seeded: Set<string> = new Set(),
+  ) {
     this.currentSpec = spec;
     this.surface = new Surface(container);
     // Selection bus: shared (linked charts) or private to this instance. Seed any
@@ -175,7 +236,7 @@ export class ChartRuntime {
     // Two-way DOM inspection publishes config to `data-graphein-spec` and
     // re-renders on external edits after merging back in-memory data.
     this.inspector = options.inspect === false ? undefined : createInspector(this.surface.root, {
-      onExternalEdit: (config) => this.applyExternalEdit(config),
+      onExternalEdit: (config) => void this.applyExternalEdit(config),
     });
     this.unsubscribe = this.store.subscribe((name, value) => this.handleSelectionChange(name, value));
     this.setupResizeObserver();
@@ -190,10 +251,15 @@ export class ChartRuntime {
       store: this.store,
       report: () => this.report(),
       getSelection: (name?: string) => this.getSelection(name),
-      setSelection: (name, value) => this.setSelection(name, value),
+      setSelection: (target: string | Record<string, SelectionInput>, value?: SelectionValue | null) => this.setSelection(target, value),
       clearSelection: (name?: string) => this.clearSelection(name),
       on: (_event, listener) => this.onSelection(listener),
       off: (_event, listener) => this.hostListeners.delete(listener),
+      append: (rows, options) => this.append(rows, options),
+      zoomTo: (range) => this.zoomTo(range),
+      toSVG: (options) => this.toSVG(options),
+      toPNG: (options) => this.toPNG(options),
+      toCSV: () => toCSV(this.visibleRows()),
       update: (next) => this.update(next),
       resize: () => this.resize(),
       destroy: () => this.destroy(),
@@ -209,21 +275,18 @@ export class ChartRuntime {
     }
   }
 
-  private effectiveData(): Datum[] {
-    const src = this.currentSpec.data ?? EMPTY_DATA;
-    const tx = this.currentSpec.transform;
-    if (!tx || tx.length === 0) return src;
-    if (this.txSrc === src && this.txDef === tx) return this.txOut;
-    this.txSrc = src;
-    this.txDef = tx;
-    this.txOut = applyTransforms(tx, src);
-    return this.txOut;
+  /** Forget everything derived from the rows: they may have been edited in place. */
+  private invalidateRows(): void {
+    this.pipeline.invalidate();
+    this.columns = new ColumnCache();
+    this.narrated = undefined;
+    this.revision += 1;
   }
 
-  private invalidateTransforms(): void {
-    this.txSrc = undefined;
-    this.txDef = undefined;
-    this.txOut = [];
+  /** The alt text for `rows`, which redraws of the same data share. */
+  private narrate({ spec, filtered: rows, additive }: PreparedFrame): string {
+    if (this.narrated?.rows !== rows) this.narrated = { rows, text: summarizeRows(spec, rows, additive) };
+    return this.narrated.text;
   }
 
   private draw(
@@ -232,22 +295,32 @@ export class ChartRuntime {
     compareTweenFrom?: number,
     sparklineTweenFrom?: number[],
   ): void {
+    if (this.paused) {
+      this.stale = true;
+      return;
+    }
     // Explicit stages keep the browser runtime aligned with the headless path:
     // frame setup → data prep → renderer dispatch → interaction → report/hooks.
-    const frame = this.beginFrame(animateEntrance);
-    const prepared = this.prepareFrame(frame);
-    this.captureValueState(prepared);
-    const dispatch = this.dispatch(frame, prepared, valueTweenFrom, compareTweenFrom, sparklineTweenFrom);
-    this.wireInteraction(frame.tokens, prepared, dispatch);
-    this.finishFrame(frame, prepared, dispatch);
+    withLocale(this.currentSpec.locale, () => {
+      const frame = this.beginFrame(animateEntrance);
+      const prepared = this.prepareFrame(frame);
+      this.captureValueState(prepared);
+      const dispatch = this.dispatch(frame, prepared, valueTweenFrom, compareTweenFrom, sparklineTweenFrom);
+      this.zoomAxis = zoomOptions(this.currentSpec) ? dispatch.zoomAxis : undefined;
+      this.wireInteraction(frame.tokens, prepared, dispatch);
+      this.finishFrame(frame, prepared, dispatch);
+    });
   }
 
   private beginFrame(animateEntrance: boolean): FrameState {
     this.frameController?.abort('redraw');
     this.frameController = new AbortController();
     this.cancelFrameWork();
+    resetTextMeasurements();
     const tokens = resolveSketchTokens(this.currentSpec);
-    const size = resolveSize(this.container, this.currentSpec);
+    const size = this.keepSize && this.lastDrawnW > 0
+      ? { width: this.lastDrawnW, height: this.lastDrawnH }
+      : resolveSize(this.container, this.currentSpec);
     this.lastDrawnW = size.width;
     this.lastDrawnH = size.height;
     this.lastDpr = getDevicePixelRatio();
@@ -255,6 +328,7 @@ export class ChartRuntime {
     this.surface.root.removeAttribute('data-graphein-ready');
     this.surface.root.style.opacity = '';
     this.surface.root.style.transform = '';
+    if (this.currentSpec.debug || this.surface.control?.type !== this.currentSpec.type) this.surface.releaseControl();
     this.surface.clear();
     paintBackground(this.surface, tokens, this.currentSpec.background);
     const anim = resolveEntrance(this.currentSpec.animation, {
@@ -276,31 +350,27 @@ export class ChartRuntime {
   }
 
   private prepareFrame(frame: FrameState): PreparedFrame {
-    const baseData = this.effectiveData();
-    const type = this.currentSpec.type;
-    const colorDomain = this.prepareColorDomain(type, baseData);
     // Resolve interactivity for this frame: the rows after cross-filtering, and
     // the highlight (emphasis) to dim non-selected marks.
-    const filters = resolveFilterValues(this.currentSpec.filter, this.store);
-    const filtered = filters.length ? filterRows(baseData, filters) : baseData;
+    const { base: baseData, rows: filtered, detail, spec, additive } = this.pipeline.resolve(this.currentSpec, this.store);
+    const { type } = spec;
+    const colorDomain = this.prepareColorDomain(spec, baseData);
     this.surface.evidence.reset(frame.size, filtered.length, this.currentSpec.background ?? frame.tokens.color.background);
-    const effectiveSpec = filtered === (this.currentSpec.data ?? EMPTY_DATA)
-      ? this.currentSpec
-      : ({ ...this.currentSpec, data: filtered } as ChartSpec);
+    const effectiveSpec = filtered === (spec.data ?? EMPTY_DATA) ? spec : ({ ...spec, data: filtered } as ChartSpec);
     return {
-      baseData, type, colorDomain, filtered, effectiveSpec,
-      emphasis: resolveEmphasis(this.currentSpec.highlight, this.store, DIM_ALPHA),
-      ownParam: this.currentSpec.params?.[0],
+      baseData, type, colorDomain, filtered, detail, spec, additive, effectiveSpec,
+      emphasis: resolveEmphasis(this.currentSpec.highlight, this.store, DIM_ALPHA, filtered),
+      params: clickParams(this.currentSpec),
     };
   }
 
-  private prepareColorDomain(type: ChartSpec['type'], baseData: Datum[]): readonly string[] | undefined {
-    if (!CARTESIAN_TYPES.has(type)) {
+  private prepareColorDomain(spec: ChartSpec, baseData: Datum[]): readonly string[] | undefined {
+    if (!CARTESIAN_TYPES.has(spec.type)) {
       this.retainedSeriesField = undefined;
       this.retainedColorKeys = [];
       return undefined;
     }
-    const sourceSpec = { ...this.currentSpec, data: baseData } as CartesianChartSpec;
+    const sourceSpec = { ...spec, data: baseData } as CartesianChartSpec;
     const field = seriesFieldIdentity(sourceSpec, baseData);
     if (field !== this.retainedSeriesField) this.retainedColorKeys = [];
     this.retainedSeriesField = field;
@@ -338,6 +408,7 @@ export class ChartRuntime {
     const facet = !this.currentSpec.debug && isFaceted(prepared.effectiveSpec)
       ? buildFacetModels(prepared.effectiveSpec, frame.tokens, frame.size, prepared.colorDomain) : null;
     if (this.currentSpec.debug) return this.dispatchDebug(frame, prepared);
+    if (!this.charts.cartesian[prepared.type] && !this.charts.custom[prepared.type]) return this.dispatchPlaceholder(frame, prepared.type);
     if (facet) return this.dispatchFacet(frame, prepared, facet);
     if (CARTESIAN_TYPES.has(prepared.type)) return this.dispatchCartesian(frame, prepared);
     return this.dispatchCustom(frame, prepared, valueFrom, compareFrom, sparklineFrom);
@@ -346,7 +417,7 @@ export class ChartRuntime {
   private dispatchDebug(frame: FrameState, prepared: PreparedFrame): DispatchResult {
     const thisOptions = this.options;
     const result = renderDebugView(this.surface, prepared.effectiveSpec, frame.tokens, frame.size, {
-      renderPreview: (host, spec) => new ChartRuntime(host, spec, {
+      renderPreview: (host, spec) => new ChartRuntime(host, spec, this.charts, {
         inspect: false,
         get synchronous() { return thisOptions.synchronous; },
       }).instance(),
@@ -355,39 +426,43 @@ export class ChartRuntime {
     return { interactionModel: null, report: result.report };
   }
 
-  private dispatchFacet(frame: FrameState, spec: PreparedFrame, layout: NonNullable<ReturnType<typeof buildFacetModels>>): DispatchResult {
-    drawFacet(this.surface, spec.effectiveSpec, layout, frame.tokens);
-    return { interactionModel: null, report: facetReport(spec.effectiveSpec, layout, frame.tokens, frame.size) };
+  private dispatchFacet(frame: FrameState, { effectiveSpec, emphasis }: PreparedFrame, layout: NonNullable<ReturnType<typeof buildFacetModels>>): DispatchResult {
+    const legendCfg = applyFacetState(layout, emphasis, this.store);
+    drawFacet(this.surface, effectiveSpec, layout, frame.tokens, this.charts);
+    const { legendHits } = layout.header;
+    return {
+      interactionModel: finishInteraction(effectiveSpec, facetInteraction(layout, this.charts)),
+      report: facetReport(effectiveSpec, layout, frame.tokens, frame.size),
+      legendSelect: legendCfg && legendHits ? { cfg: legendCfg, hits: legendHits } : null,
+    };
   }
 
   private dispatchCartesian(frame: FrameState, prepared: PreparedFrame): DispatchResult {
-    const renderer = cartesianRenderers[prepared.type];
+    const renderer = this.charts.cartesian[prepared.type];
     const model = buildCartesianModel(prepared.effectiveSpec as CartesianChartSpec, frame.tokens, {
-      ...frame.size, colorDomain: prepared.colorDomain,
+      ...frame.size, colorDomain: prepared.colorDomain, view: this.currentView(), source: prepared.baseData, cache: this.columns,
     });
     const legendCfg = applyLegendVisibility(model, this.store);
     const legendSelect = legendCfg && model.legendHits?.length ? { cfg: legendCfg, hits: model.legendHits } : null;
     model.emphasis = prepared.emphasis;
     // When animating, the marks (and their gridline underlay) are painted by
     // the entrance loop frame-by-frame; otherwise paint them once now.
-    if (!frame.anim.enabled) {
-      drawAxesUnderlay(this.surface, model);
-      if (renderer) renderer(this.surface, model);
-      drawTrendlines(this.surface, model);
-      drawAnnotations(this.surface, model);
-    }
-    drawOverlay(this.surface, model);
-    const lateLabels = [...drawAnnotationLabels(this.surface, model), ...drawTrendlineLabels(this.surface, model)];
-    const override = cartesianInteractionBuilders[prepared.type];
-    const interactionModel = override ? (override(model) ?? null) : buildCartesianInteraction(model);
-    if (frame.anim.enabled && renderer) this.entrance = runCartesianEntrance(this.surface, model, renderer,
+    const grows = chartDefinition(prepared.type).entrance === 'grow';
+    const animateMarks = frame.anim.enabled && !(grows && prepared.filtered.length > ENTRANCE_ROW_LIMIT);
+    if (!animateMarks) paintCartesianPlot(this.surface, model, () => renderer?.(this.surface, model));
+    const lateLabels = drawCartesianText(this.surface, model);
+    const override = this.charts.interaction[prepared.type];
+    const interactionModel = finishInteraction(model.spec, override ? (override(model) ?? null) : buildCartesianInteraction(model));
+    if (animateMarks && renderer) this.entrance = runCartesianEntrance(this.surface, model, renderer,
       frame.tokens, this.currentSpec.background, frame.anim, () => this.finishEntrance(),
-      chartDefinition(prepared.type).entrance === 'grow' ? 'grow' : 'wipe', lateLabels);
+      grows ? 'grow' : 'wipe', lateLabels);
+    else if (frame.anim.enabled) this.entrance = runFadeEntrance(this.surface, frame.anim, () => this.finishEntrance());
     this.lastModel = model;
     const morphFrom = this.pendingMorph;
     this.pendingMorph = undefined;
     if (morphFrom && !frame.anim.enabled) this.startMorph(frame, model, morphFrom);
-    return { interactionModel, reportModel: model, legendSelect };
+    const zoomAxis = model.x.continuous && { ...model.x, scale: model.x.continuous, region: model.plot };
+    return { interactionModel, reportModel: model, legendSelect, zoomAxis };
   }
 
   /**
@@ -438,10 +513,10 @@ export class ChartRuntime {
     compareFrom?: number,
     sparklineFrom?: number[],
   ): DispatchResult {
-    const renderer = customRenderers[prepared.type];
-    if (!renderer) return this.dispatchPlaceholder(frame, prepared.type);
+    const renderer = this.charts.custom[prepared.type]!;
     const ctx = this.customContext(frame, prepared);
-    const interactionModel = renderer(this.surface, prepared.effectiveSpec, frame.tokens, frame.size, ctx) ?? null;
+    const interactionModel = finishInteraction(prepared.effectiveSpec,
+      renderer(this.surface, prepared.effectiveSpec, frame.tokens, frame.size, ctx) ?? null);
     const sliceFrom = this.pendingSliceMorph;
     this.pendingSliceMorph = undefined;
     const morphFrom = this.pendingCustomMorph;
@@ -451,7 +526,7 @@ export class ChartRuntime {
     else if (morphFrom !== undefined && morphFrameOf(this.surface, prepared.type) !== undefined) {
       this.startCustomMorph(frame, prepared, renderer, ctx, morphFrom);
     } else this.startValueTween(frame, prepared, renderer, ctx, valueFrom, compareFrom, sparklineFrom);
-    return { interactionModel };
+    return { interactionModel, zoomAxis: interactionModel?.zoomAxis };
   }
 
   /**
@@ -463,7 +538,7 @@ export class ChartRuntime {
   private startCustomMorph(
     frame: FrameState,
     prepared: PreparedFrame,
-    renderer: NonNullable<typeof customRenderers[ChartSpec['type']]>,
+    renderer: CustomRenderer,
     ctx: RenderContext,
     morphFrom: unknown,
   ): void {
@@ -498,7 +573,7 @@ export class ChartRuntime {
   private startSliceMorph(
     frame: FrameState,
     prepared: PreparedFrame,
-    renderer: NonNullable<typeof customRenderers[ChartSpec['type']]>,
+    renderer: CustomRenderer,
     ctx: RenderContext,
     sliceFrom: readonly PieSliceState[],
   ): void {
@@ -514,38 +589,50 @@ export class ChartRuntime {
   /** The pie/donut slices an update from `prev` to `next` should re-balance from. */
   private sliceMorphSource(prev: ChartSpec, next: ChartSpec): readonly PieSliceState[] | undefined {
     if (prev.type !== 'pie' || next.type !== 'pie' || prev.debug || next.debug) return undefined;
+    if ((next.data?.length ?? 0) > CUSTOM_MORPH_ROW_LIMIT) return undefined;
     if (resolveSketch(prev) || resolveSketch(next) || !this.updateMotion(next).enabled) return undefined;
     const slices = pieStateOf(this.surface);
     return slices?.length ? slices : undefined;
   }
 
   private dispatchPlaceholder(frame: FrameState, type: ChartSpec['type']): DispatchResult {
-    drawPlaceholder(this.surface, frame.tokens, `“${type}” renderer not yet registered`);
+    const text = (CHART_TYPES as readonly string[]).includes(type) ? `“${type}” is not among the chart types this page loads` : `“${type}” is not a chart type`;
+    drawPlaceholder(this.surface, frame.tokens, text);
     if (frame.anim.enabled) this.entrance = runFadeEntrance(this.surface, frame.anim, () => this.finishEntrance());
-    return { interactionModel: null };
+    return {
+      interactionModel: null,
+      report: {
+        type, size: frame.size, markCount: 0, seriesCount: 0, colorCount: 0, ok: false,
+        diagnostics: [{ code: 'chart-type-unavailable', severity: 'error', path: '/type', message: `${text}.` }],
+        evidence: this.surface.evidence.snapshot(),
+      },
+    };
   }
 
   private customContext(frame: FrameState, prepared: PreparedFrame): RenderContext {
     return {
       emphasis: prepared.emphasis,
       store: this.store,
-      param: prepared.ownParam?.name,
-      def: prepared.ownParam?.select,
+      params: prepared.params,
       sourceData: prepared.baseData,
+      revision: this.revision,
       framed: this.options.frame === true,
       signal: frame.frameSignal,
+      view: this.currentView(),
       requestRedraw: () => { if (!this.destroyed) this.draw(false); },
+      memo: new Map(),
     };
   }
 
-  private startCustomEntrance(frame: FrameState, prepared: PreparedFrame, renderer: NonNullable<typeof customRenderers[ChartSpec['type']]>, ctx: RenderContext): void {
+  private startCustomEntrance(frame: FrameState, prepared: PreparedFrame, renderer: CustomRenderer, ctx: RenderContext): void {
     // Re-run the renderer each frame with an interpolation progress mixed into
     // its context (number roll-up / arc sweep / marks growing in). The final
     // frame is pixel-identical to the static draw above.
     const key = COUNT_UP_TYPES.has(prepared.type) ? 'valueProgress'
       : SWEEP_TYPES.has(prepared.type) ? 'sweepProgress'
         : chartDefinition(prepared.type).entrance === 'grow' ? 'entranceProgress' : null;
-    if (!key) {
+    const heavy = (prepared.filtered.length > ENTRANCE_ROW_LIMIT && !chartDefinition(prepared.type).valueChart) || isHeavyFrame(this.surface);
+    if (!key || heavy) {
       this.entrance = runFadeEntrance(this.surface, frame.anim, () => this.finishEntrance());
       return;
     }
@@ -558,7 +645,7 @@ export class ChartRuntime {
   private startValueTween(
     frame: FrameState,
     prepared: PreparedFrame,
-    renderer: NonNullable<typeof customRenderers[ChartSpec['type']]>,
+    renderer: CustomRenderer,
     ctx: RenderContext,
     valueFrom?: number,
     compareFrom?: number,
@@ -583,33 +670,193 @@ export class ChartRuntime {
 
   private wireInteraction(tokens: ThemeTokens, prepared: PreparedFrame, result: DispatchResult): void {
     if (!this.interaction) this.interaction = new InteractionController(this.surface, tokens);
+    this.wireSelect(this.interaction, prepared, result);
     this.interaction.setModel(result.interactionModel, tokens);
-    const canPick = prepared.ownParam && result.interactionModel?.pick;
+    this.wireGestures(this.interaction, tokens, prepared, result);
+  }
+
+  private wireSelect(interaction: InteractionController, prepared: PreparedFrame, result: DispatchResult): void {
+    // Wire click/tap and hover selection when this chart defines params and its
+    // model can resolve a pick. Brushes are gestures (see wireGestures), and
+    // slicers publish via the render context.
+    const params = result.interactionModel?.pick ? prepared.params : [];
+    const hovered = params.filter(({ select }) => select.on === 'hover');
+    const clicked = params.filter((param) => !hovered.includes(param));
     const canLegend = result.legendSelect && result.interactionModel?.legendHits?.length;
-    if (!canPick && !canLegend) return this.interaction.setSelect(null);
-    // Wire click/tap selection when this chart defines a param and its model can
-    // resolve a pick. Slicers publish via the render context instead.
-    const cfg: SelectConfig | null = prepared.ownParam
-      ? { store: this.store, param: prepared.ownParam.name, def: prepared.ownParam.select } : null;
-    this.interaction.setSelect({
-      onPick: cfg && result.interactionModel?.pick ? (value) => applyPick(cfg, value) : undefined,
+    if (!params.length && !canLegend) return interaction.setSelect(null);
+    interaction.setSelect({
+      onPick: clicked.length ? (value) => publishPick(this.store, clicked, () => value, prepared.detail) : undefined,
+      onHover: hovered.length ? (value) => {
+        // What is under the pointer replaces the last thing that was; nothing accumulates.
+        for (const { name, select } of hovered) {
+          applyPick({ store: this.store, param: name, def: { ...select, toggle: false }, rows: prepared.detail }, value);
+        }
+      } : undefined,
       onLegendToggle: result.legendSelect ? (hit, event) => publishLegendToggle(
         this.store, result.legendSelect!.cfg, result.legendSelect!.hits, hit, event.shiftKey || event.altKey) : undefined,
     });
   }
 
+  private wireGestures(interaction: InteractionController, tokens: ThemeTokens, prepared: PreparedFrame, result: DispatchResult): void {
+    const model = CARTESIAN_TYPES.has(prepared.type) ? result.reportModel : undefined;
+    const param = brushParam(this.currentSpec);
+    const brush = (param && (model ? cartesianBrush(model, param.select) : result.interactionModel?.brush?.(param.select))) ?? null;
+    const axis = this.zoomAxis;
+    if (brush || axis) {
+      this.gestures ??= new PlotGestures(this.surface, {
+        onBrush: (value) => { const target = brushParam(this.currentSpec); if (target) this.store.set(target.name, value); },
+        onDrag: (active) => interaction.suspend(active),
+      });
+    }
+    const rows = prepared.filtered.length;
+    this.gestures?.update(brush, param ? this.store.get(param.name) : null, axis ? {
+      region: axis.region,
+      wheel: zoomOptions(this.currentSpec)?.wheel !== false,
+      active: axis.full !== undefined,
+      zoom: (factor, at) => this.stepView((x) => zoomed(x, factor, at, rows)),
+      pan: (dx) => this.stepView((x) => panned(x, dx, rows)),
+      reset: () => this.setView(null),
+    } : null, tokens);
+
+    if (result.interactionModel) {
+      this.keyboard ??= new KeyboardNavigator(this.surface, interaction, {
+        onEscape: () => {
+          if (!this.gestures?.clearBrush()) publishPick(this.store, clickParams(this.currentSpec), () => null);
+        },
+      });
+    }
+    this.keyboard?.update(result.interactionModel, axis ? {
+      zoom: (factor, at) => this.stepView((x) => zoomed(x, factor, at ?? axis.region.x + axis.region.width / 2, rows)),
+      pan: (share) => this.stepView((x) => panned(x, -share * axis.region.width, rows)),
+      reset: () => this.setView(null),
+    } : null);
+  }
+
+  /** The range a zoomed x-axis shows: the one its param shares, or this chart's own. */
+  private currentView(): View | null {
+    if (!zoomOptions(this.currentSpec)) return null;
+    return sharedView(this.currentSpec, this.store) ?? this.view;
+  }
+
+  /** Move the view one gesture step on from what is on screen. False when it can't go further. */
+  private stepView(next: (x: ZoomAxis) => View | null): boolean {
+    // Several events can land between frames; each has to build on the one before.
+    this.flushFrame();
+    this.flushSelectionRedraw();
+    return this.zoomAxis ? this.setView(next(this.zoomAxis)) : false;
+  }
+
+  private setView(view: View | null): boolean {
+    const before = this.currentView();
+    if (before === view || (before && view && before[0] === view[0] && before[1] === view[1])) return false;
+    const param = zoomOptions(this.currentSpec)?.param;
+    // Slots of a band axis mean nothing to another chart.
+    const shares = param !== undefined && this.zoomAxis !== undefined && this.zoomAxis.kind !== 'band';
+    this.view = shares ? null : view;
+    if (shares) this.store.set(param, viewSelection(this.zoomAxis!, view));
+    else {
+      this.requestFrame();
+    }
+    return true;
+  }
+
+  private zoomTo(range: readonly [number | string | Date, number | string | Date] | null): void {
+    if (this.destroyed || !zoomOptions(this.currentSpec)) return;
+    const { place } = this.zoomAxis ?? {};
+    const [from, to] = (range ?? []).map((bound) => (place ? place(bound) : typeof bound === 'number' ? bound : toTime(bound)));
+    // A slot is as wide as one place, and the last one shows as a whole.
+    const [lo, hi] = [Math.min(from, to), Math.max(from, to) + (place ? 1 : 0)];
+    this.setView(range && lo < hi && (!place || lo >= 0) && Number.isFinite(lo) && Number.isFinite(hi) ? [lo, hi] : null);
+  }
+
+  private append(rows: readonly Datum[], options: AppendOptions = {}): void {
+    if (this.destroyed || rows.length === 0) return;
+    for (const row of rows) this.appended.push(row);
+    this.appendLimit = options.maxRows;
+    this.requestFrame();
+  }
+
+  /** Redraw on the next animation frame, however many changes arrive before it. */
+  private requestFrame(): void {
+    if (this.options.synchronous === true) return this.drawFrame();
+    if (!this.frameRequest) this.frameRequest = requestAnimationFrame(() => { this.frameRequest = 0; this.drawFrame(); });
+  }
+
+  private flushFrame(): void {
+    if (!this.frameRequest) return;
+    cancelAnimationFrame(this.frameRequest);
+    this.frameRequest = 0;
+    this.drawFrame();
+  }
+
+  private drawFrame(): void {
+    if (this.destroyed) return;
+    if (this.appended.length) return this.drawAppended();
+    this.redrawInPlace(false);
+  }
+
+  private drawAppended(): void {
+    const rows = this.appended;
+    this.appended = [];
+    const x = this.zoomAxis;
+    if (this.view && x?.latest !== undefined) {
+      const read = accessor(x.field);
+      let next = x.latest;
+      if (x.kind === 'band') next += rows.length;
+      else for (const row of rows) next = Math.max(next, (x.kind === 'time' ? toTime(read(row)) : toNumber(read(row))) || -Infinity);
+      this.view = followed(this.view, x.latest, next);
+    }
+    const all = [...(this.currentSpec.data ?? EMPTY_DATA), ...rows];
+    const data = this.appendLimit !== undefined && all.length > this.appendLimit ? all.slice(all.length - this.appendLimit) : all;
+    // A slow feed glides from frame to frame. A fast one would only ever start its transitions.
+    const now = globalThis.performance?.now() ?? Date.now();
+    const calm = now - this.lastAppend > this.updateMotion(this.currentSpec).duration * 1.5;
+    this.lastAppend = now;
+    if (calm) return this.update({ ...this.currentSpec, data });
+    this.currentSpec = { ...this.currentSpec, data };
+    this.invalidateRows();
+    this.redrawInPlace(false);
+  }
+
+  /** Redraw at the current size, optionally carrying the marks on screen to their new places. */
+  private redrawInPlace(morph: boolean): void {
+    if (morph) {
+      this.pendingMorph = this.morphSource(this.currentSpec, this.currentSpec);
+      this.pendingSliceMorph = this.sliceMorphSource(this.currentSpec, this.currentSpec);
+      this.pendingCustomMorph = this.customMorphSource(this.currentSpec, this.currentSpec);
+      this.pendingChrome = captureChrome(this.surface);
+    }
+    this.keepSize = this.observer !== undefined;
+    try {
+      this.draw(false);
+    } finally {
+      this.keepSize = false;
+      this.pendingMorph = undefined;
+      this.pendingSliceMorph = undefined;
+      this.pendingCustomMorph = undefined;
+      this.pendingChrome = undefined;
+    }
+  }
+
   private finishFrame(frame: FrameState, prepared: PreparedFrame, result: DispatchResult): void {
-    applyA11y(this.surface, this.currentSpec);
-    this.inspector?.write(this.currentSpec);
+    const summary = (): string => this.narrate(prepared);
+    applyA11y(this.surface, prepared.effectiveSpec, this.currentSpec.description ? '' : summary());
+    if (this.publishSpec) {
+      this.publishSpec = false;
+      this.inspector?.write(this.currentSpec);
+    }
     // Derive the machine-readable render report from the resolved model. Pure
     // (reads the model + theme, never the canvas), so it works headlessly too.
     this.refreshReport = () => result.report ?? buildRenderReport({
-      type: prepared.type, spec: this.currentSpec, data: prepared.filtered,
+      type: prepared.type, spec: prepared.spec, data: prepared.filtered,
       tokens: frame.tokens, size: frame.size, model: result.reportModel,
       labels: this.surface.labels.records, suppressedLabels: this.surface.labels.suppressed,
-      evidence: this.surface.evidence.snapshot(),
+      evidence: this.surface.evidence.snapshot(), summary: summary(),
     });
-    this.lastReport = this.refreshReport();
+    this.reportStale = true;
+    // An entrance repaints the evidence frame by frame, so keep the finished
+    // frame's report in case the chart is destroyed before it completes.
+    if (this.entrance) this.captureReport();
     // Animated entrances signal ready on their final frame; everything else now.
     if (!this.entrance) signalReady(this.surface);
     // If text was measured with fallback metrics (web font still loading), arm a
@@ -621,10 +868,16 @@ export class ChartRuntime {
     this.armDprRefresh();
   }
 
+  private captureReport(): void {
+    this.surface.collectEvidence?.();
+    if (this.refreshReport) this.lastReport = this.refreshReport();
+    this.reportStale = false;
+  }
+
   private finishEntrance(): void {
     // Entrance completion: mark ready, then apply any font-load correction that
     // was deferred so it wouldn't interrupt the animation.
-    if (this.refreshReport) this.lastReport = this.refreshReport();
+    this.reportStale = true;
     signalReady(this.surface);
     this.interaction?.refresh();
     if (this.pendingFontRefresh && !this.destroyed) {
@@ -690,13 +943,17 @@ export class ChartRuntime {
     // diverges from what we last drew. That skips the redundant delivery the
     // observer fires on observe() while still honoring a resize that lands before
     // the first delivery — e.g. a dashboard reflow. Resizes never animate.
-    this.observer = new ResizeObserver(() => {
-      if (this.destroyed) return;
-      const s = resolveSize(this.container, this.currentSpec);
-      if (s.width === this.lastDrawnW && s.height === this.lastDrawnH && getDevicePixelRatio() === this.lastDpr) return;
-      this.draw(false);
-    });
+    this.observer = new ResizeObserver(() => this.fit());
     this.observer.observe(this.container);
+  }
+
+  /** Follow the container's size, unless the spec fixes it. */
+  fit(): void {
+    // A hidden container measures 0; setPaused(false) compares sizes once it is shown.
+    if (this.destroyed || this.paused || !this.observer) return;
+    const s = resolveSize(this.container, this.currentSpec);
+    if (s.width === this.lastDrawnW && s.height === this.lastDrawnH && getDevicePixelRatio() === this.lastDpr) return;
+    this.draw(false);
   }
 
   update(next: ChartSpec): void {
@@ -705,8 +962,17 @@ export class ChartRuntime {
     this.updateTransition = undefined;
     this.pendingSelectionRedraw = false;
     this.selectionRedrawQueued = false;
-    this.invalidateTransforms();
+    // The new spec replaces the data, including rows appended to the old one but not drawn yet.
+    this.appended = [];
+    if (!sameXField(this.currentSpec, next)) this.view = null;
+    this.invalidateRows();
     this.seedParams(next);
+    if (this.paused) {
+      this.currentSpec = next;
+      this.publishSpec = true;
+      this.stale = true;
+      return;
+    }
     // Marks morph from what is on screen: cartesian bars grow and slide, lines
     // reshape and points glide; pie slices re-balance; custom charts that stash
     // keyed marks (funnel stages, waterfall bars, treemap tiles, heatmap cells,
@@ -730,6 +996,7 @@ export class ChartRuntime {
     // (reduced-motion / screenshot kill-switch → snaps).
     const prev = { value: this.lastValue, compare: this.lastCompare, sparkline: this.lastSparkline };
     this.currentSpec = next;
+    this.publishSpec = true;
     const wantValue = prevType === next.type && (COUNT_UP_TYPES.has(next.type) || SWEEP_TYPES.has(next.type)) && prev.value != null;
     // A KPI can morph its sparkline into the new shape even when the numeric
     // value itself is unavailable (shows "—"), so drive that off the previous
@@ -768,11 +1035,56 @@ export class ChartRuntime {
     if (!this.destroyed) this.draw(false);
   }
 
+  private toSVG(options: Omit<SvgOptions, 'store' | 'view'> = {}): string {
+    this.flushFrame();
+    const { spec, store } = frozenView(this.currentSpec, this.store);
+    return chartToSVG(spec, this.charts, { ...options, ...this.exportSize(options), store, view: this.currentView() ?? undefined }).svg;
+  }
+
+  private toPNG(options: PngOptions = {}): Promise<Blob> {
+    this.flushFrame();
+    const { spec, store } = frozenView(this.currentSpec, this.store);
+    const view = this.currentView() ?? undefined;
+    return drawPNG({ ...this.exportSize(options), scale: options.scale }, (target) => renderChartToContext({ ...target, store, view }, spec, this.charts));
+  }
+
+  private exportSize({ width, height }: { width?: number; height?: number }): Size {
+    return { width: width ?? this.surface.width, height: height ?? this.surface.height };
+  }
+
+  /** The rows on screen: transformed, and narrowed by the current filters. */
+  private visibleRows(): Datum[] {
+    this.flushFrame();
+    return withLocale(this.currentSpec.locale, () => this.pipeline.resolve(this.currentSpec, this.store).rows);
+  }
+
+  /** Stop drawing while the host is hidden; showing it again draws at most once. */
+  setPaused(paused: boolean): void {
+    if (this.destroyed || paused === this.paused) return;
+    this.paused = paused;
+    if (paused) return;
+    const size = resolveSize(this.container, this.currentSpec);
+    if (!this.stale && size.width === this.lastDrawnW && size.height === this.lastDrawnH) return;
+    this.stale = false;
+    this.draw(false);
+  }
+
   report(): RenderReport {
+    this.flushFrame();
+    if (this.stale) {
+      // A hidden view answers for what it would show at the size it had, without waking up.
+      this.keepSize = true;
+      try {
+        this.setPaused(false);
+      } finally {
+        this.keepSize = false;
+        this.setPaused(true);
+      }
+    }
     this.flushSelectionRedraw();
     if (!this.destroyed) {
       this.surface.collectEvidence?.();
-      if (this.refreshReport) this.lastReport = this.refreshReport();
+      this.captureReport();
     }
     return this.lastReport ?? this.emptyReport();
   }
@@ -793,8 +1105,11 @@ export class ChartRuntime {
     return name === undefined ? this.store.all() : this.store.get(name);
   }
 
-  setSelection(name: string, value: SelectionValue | null): void {
-    if (!this.destroyed) this.store.set(name, value);
+  setSelection(target: string | Record<string, SelectionInput>, value: SelectionValue | null = null): void {
+    if (this.destroyed) return;
+    if (typeof target === 'string') return this.store.set(target, value);
+    const published = publishedParams(this.currentSpec);
+    setSelections(this.store, target, (name) => selectionShape(published, name));
   }
 
   clearSelection(name?: string): void {
@@ -809,12 +1124,25 @@ export class ChartRuntime {
   private handleSelectionChange(name: string, value: SelectionValue | null): void {
     for (const listener of [...this.hostListeners]) listener(name, value);
     if (this.destroyed) return;
-    if (dependentParams(this.currentSpec.highlight, this.currentSpec.filter).has(name) ||
-        specLegendParam(this.currentSpec) === name) this.scheduleSelectionRedraw();
+    if (brushParam(this.currentSpec)?.name === name) this.gestures?.showSelection(value);
+    const zooms = zoomOptions(this.currentSpec)?.param === name;
+    if (zooms) this.snapSelection = true;
+    if (zooms || dependentParams(this.currentSpec.highlight, this.currentSpec.filter).has(name) ||
+        specLegendParam(this.currentSpec) === name || this.showsOwnSelection(name, value)) this.scheduleSelectionRedraw();
+  }
+
+  /** Slicers display their value and tables tint their selected rows, so both follow their own params. */
+  private showsOwnSelection(name: string, value: SelectionValue | null): boolean {
+    const { control } = this.surface;
+    return control !== undefined && !control.shows?.(name, value) && publishedParams(this.currentSpec).some((param) => param.name === name);
   }
 
   private scheduleSelectionRedraw(): void {
     if (this.destroyed) return;
+    if (this.paused) {
+      this.stale = true;
+      return;
+    }
     this.pendingSelectionRedraw = true;
     if (this.options.synchronous === true) return this.flushSelectionRedraw();
     if (this.selectionRedrawQueued) return;
@@ -828,21 +1156,14 @@ export class ChartRuntime {
     this.selectionRedrawQueued = false;
     // Cross-filters, highlights and legend toggles morph from what's on screen,
     // so dashboards re-flow fluidly instead of snapping.
-    this.pendingMorph = this.morphSource(this.currentSpec, this.currentSpec);
-    this.pendingSliceMorph = this.sliceMorphSource(this.currentSpec, this.currentSpec);
-    this.pendingCustomMorph = this.customMorphSource(this.currentSpec, this.currentSpec);
-    this.pendingChrome = captureChrome(this.surface);
-    try {
-      this.draw(false);
-    } finally {
-      this.pendingMorph = undefined;
-      this.pendingSliceMorph = undefined;
-      this.pendingCustomMorph = undefined;
-      this.pendingChrome = undefined;
-    }
+    const snap = this.snapSelection;
+    this.snapSelection = false;
+    this.redrawInPlace(!snap);
   }
 
-  private applyExternalEdit(config: Record<string, unknown>): void {
+  private async applyExternalEdit(config: Record<string, unknown>): Promise<void> {
+    // Loaded with the first edit: most pages never see one, and the validator is big.
+    const { validateSpec } = await import('./validator');
     if (this.destroyed) return;
     // External DOM edits are config-only; merge them with in-memory data and
     // ignore invalid partial edits so the last good render remains intact.
@@ -852,25 +1173,31 @@ export class ChartRuntime {
   }
 
   private seedParams(spec: ChartSpec): void {
-    for (const param of spec.params ?? []) {
-      if (param.value !== undefined && this.store.get(param.name) == null) {
-        this.store.set(param.name, param.value ?? null);
-      }
+    for (const { name, select, value } of spec.params ?? []) {
+      if (select) this.store.define?.(name, select);
+      if (value === undefined || this.seeded.has(name)) continue;
+      this.seeded.add(name);
+      if (this.store.get(name) == null) this.store.set(name, value ?? null);
     }
   }
 
   destroy(): void {
     if (this.destroyed) return;
+    if (this.reportStale) this.captureReport();
+    this.refreshReport = undefined;
     this.destroyed = true;
     this.unsubscribe();
     this.hostListeners.clear();
     this.entrance?.cancel();
     this.updateTransition?.cancel();
+    if (this.frameRequest) cancelAnimationFrame(this.frameRequest);
     this.frameController?.abort('destroy');
     this.frameController = undefined;
     this.clearDprRefresh();
     this.observer?.disconnect();
     this.inspector?.destroy();
+    this.gestures?.destroy();
+    this.keyboard?.destroy();
     this.interaction?.destroy();
     try { this.preview?.destroy(); } finally { this.surface.destroy(); }
   }

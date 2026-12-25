@@ -19,9 +19,9 @@ beforeAll(() => {
 
 describe('thumbLeftCss (dual-slider thumb positioning)', () => {
   it('emits a unitless calc multiplier at the extremes and midpoint', () => {
-    expect(thumbLeftCss(0)).toBe('calc(8px + 0 * (100% - 16px))');
-    expect(thumbLeftCss(50)).toBe('calc(8px + 0.5 * (100% - 16px))');
-    expect(thumbLeftCss(100)).toBe('calc(8px + 1 * (100% - 16px))');
+    expect(thumbLeftCss(0)).toBe('calc(10px + 0 * (100% - 20px))');
+    expect(thumbLeftCss(50)).toBe('calc(10px + 0.5 * (100% - 20px))');
+    expect(thumbLeftCss(100)).toBe('calc(10px + 1 * (100% - 20px))');
   });
 
   it('never multiplies a percentage by a length (the invalid-CSS regression)', () => {
@@ -33,8 +33,8 @@ describe('thumbLeftCss (dual-slider thumb positioning)', () => {
   });
 
   it('clamps out-of-range input to [0, 100]', () => {
-    expect(thumbLeftCss(-10)).toBe('calc(8px + 0 * (100% - 16px))');
-    expect(thumbLeftCss(150)).toBe('calc(8px + 1 * (100% - 16px))');
+    expect(thumbLeftCss(-10)).toBe('calc(10px + 0 * (100% - 20px))');
+    expect(thumbLeftCss(150)).toBe('calc(10px + 1 * (100% - 20px))');
   });
 
   it('is monotonic across the track', () => {

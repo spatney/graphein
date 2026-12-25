@@ -193,7 +193,7 @@ describe('render().report() — end to end', () => {
     expect((repaired.spec as LineSpec).legend).toEqual({ position: 'bottom' });
   });
 
-  it('attaches a colorblind palette fix and hint for too many colors', () => {
+  it('offers a palette change for too many colors only when it adds distinct ones', () => {
     const data = Array.from({ length: 10 }, (_, i) => i).flatMap((i) =>
       ['A', 'B', 'C'].map((x) => ({ x, y: i + 1, k: `series ${i + 1}` })),
     );
@@ -203,11 +203,17 @@ describe('render().report() — end to end', () => {
       data,
       encoding: { x: { field: 'x', type: 'nominal' }, y: { field: 'y' }, series: { field: 'k' } },
     };
-    const { report, d } = diagnostic(spec, 'too-many-colors');
-    expect(d.fix).toEqual([{ op: 'add', path: '/palette', value: 'colorblind' }]);
-    expect(d.hint).toContain('colorblind palette');
-    const repaired = expectIdempotentRepair(spec, report);
-    expect((repaired.spec as LineSpec).palette).toBe('colorblind');
+    const distinct = diagnostic(spec, 'too-many-colors').d;
+    expect(distinct.details).toMatchObject({ seriesCount: 10, colorCount: 10 });
+    expect(distinct.fix).toBeUndefined();
+    expect(distinct.hint).toContain('"top" transform');
+
+    const repeating: LineSpec = { ...spec, palette: ['#1d4ed8', '#b91c1c', '#15803d'] };
+    const { report, d } = diagnostic(repeating, 'too-many-colors');
+    expect(d.details).toMatchObject({ seriesCount: 10, colorCount: 3 });
+    expect(d.fix).toEqual([{ op: 'remove', path: '/palette' }]);
+    const repaired = expectIdempotentRepair(repeating, report).spec as LineSpec;
+    expect(diagnostic(repaired, 'too-many-colors').d.details).toMatchObject({ colorCount: 10 });
   });
 
   it('removes a manual y domain when marks are clipped', () => {

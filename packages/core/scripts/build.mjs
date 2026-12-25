@@ -1,6 +1,6 @@
 // @ts-check
 import { build, context } from 'esbuild';
-import { rmSync, readdirSync, statSync, readFileSync, writeFileSync, existsSync } from 'node:fs';
+import { copyFileSync, cpSync, mkdirSync, rmSync, readdirSync, statSync, readFileSync, writeFileSync, existsSync } from 'node:fs';
 import { dirname, extname, join, relative, resolve, sep } from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
@@ -13,6 +13,9 @@ const distRoot = resolve(root, 'dist');
 const TEST_ONLY_DIRS = new Set([resolve(srcRoot, 'test'), resolve(srcRoot, 'runtime', 'contract')]);
 const isTestOnlyFile = (name) =>
   name.endsWith('.test.ts') || name.endsWith('.budget.ts') || /^(stress|dashboardStress)\./.test(name);
+
+// Only ever loaded with import(), so each ships as one file that shares nothing with the rest.
+const SELF_CONTAINED = [resolve(srcRoot, 'runtime', 'validator.ts')];
 
 function walk(dir, out = []) {
   for (const entry of readdirSync(dir)) {
@@ -74,11 +77,22 @@ function rewriteImports(file) {
   writeFileSync(file, text);
 }
 
+/** The package carries its documentation, so an agent working in an app that uses it can read it offline. */
+function shipDocs() {
+  const docs = resolve(root, '..', '..', 'docs');
+  const out = join(distRoot, 'docs');
+  mkdirSync(out, { recursive: true });
+  for (const name of ['agent-guide.md', 'spec-reference.md']) copyFileSync(join(docs, name), join(out, name));
+  cpSync(join(docs, 'examples'), join(out, 'examples'), { recursive: true });
+  const schema = 'chart-spec.schema.json';
+  writeFileSync(join(out, schema), JSON.stringify(JSON.parse(readFileSync(join(docs, schema), 'utf8'))));
+}
+
 const watch = process.argv.includes('--watch');
 const entryPoints = walk(srcRoot);
 /** @type {import('esbuild').BuildOptions} */
 const options = {
-  entryPoints,
+  entryPoints: entryPoints.filter((file) => !SELF_CONTAINED.includes(file)),
   outdir: distRoot,
   outbase: srcRoot,
   format: 'esm',
@@ -100,13 +114,16 @@ const options = {
   ],
 };
 
+/** @type {import('esbuild').BuildOptions} */
+const selfContained = { ...options, entryPoints: SELF_CONTAINED, bundle: true, plugins: [] };
+
 rmSync(distRoot, { recursive: true, force: true });
 if (watch) {
   // Dev loop: JS only (new source files need a restart); run a full build for declarations.
-  const ctx = await context(options);
-  await ctx.watch();
+  for (const config of [selfContained, options]) await (await context(config)).watch();
   console.log('Watching src/ for changes…');
 } else {
+  await build(selfContained);
   await build(options);
   const tsc = spawnSync(
     process.execPath,
@@ -120,5 +137,6 @@ if (watch) {
   if (tsc.error) throw tsc.error;
   if (tsc.status !== 0) process.exit(tsc.status ?? 1);
   for (const file of walkDeclarations(distRoot)) rewriteImports(file);
+  shipDocs();
   console.log(`Built ${entryPoints.length} ESM modules to ${toPosix(relative(root, distRoot))}.`);
 }

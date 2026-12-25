@@ -140,7 +140,7 @@ describe('choropleth explicit featureId joins', () => {
 
     expect(matched?.content.rows[0].value).toBe('10');
     expect(matched?.content.rows[0].swatch).not.toBe(noDataFill);
-    expect(missingFips?.content.rows[0].value).toBe('no data');
+    expect(missingFips?.content.rows[0].value).toBe('No data');
     expect(missingFips?.content.rows[0].swatch).toBe(noDataFill);
     expect(missingFips?.content.rows[0].value).not.toBe('99');
   });
@@ -172,6 +172,70 @@ describe('choropleth explicit featureId joins', () => {
     ];
     const codes = report(spec).diagnostics.filter((d) => d.severity === 'warning').map((d) => d.code);
     expect(codes).not.toContain('label-collision');
+  });
+});
+
+describe('choropleth map and legend', () => {
+  /** Unit squares side by side, joined by name. */
+  const squares = (names: string[], over: Partial<ChoroplethSpec> = {}, color: Partial<ChoroplethSpec['encoding']['color']> = {}): ChoroplethSpec => ({
+    type: 'choropleth',
+    geo: {
+      type: 'FeatureCollection',
+      features: names.map((name, i) => ({
+        type: 'Feature', properties: { name },
+        geometry: { type: 'Polygon', coordinates: [[[i, 0], [i + 1, 0], [i + 1, 1], [i, 1]]] },
+      })),
+    },
+    data: names.map((name, i) => ({ name, v: i * 10 })),
+    encoding: { key: { field: 'name' }, color: { field: 'v', ...color } },
+    projection: 'identity',
+    ...over,
+  });
+  const texts = (spec: ChoroplethSpec): string[] => {
+    const surface = { marks: { ctx: fakeContext().ctx }, overlay: document.createElement('div'), width: 640, height: 400 } as unknown as Surface;
+    drawChoropleth(surface, spec, resolveTheme('light'), { width: 640, height: 400 });
+    return [...surface.overlay.children].map((el) => el.textContent ?? '');
+  };
+
+  it('explains regions without data, and only when there are some', () => {
+    expect(texts(squares(['A', 'B', 'C']))).toEqual(['0', '20']);
+    const partial = squares(['A', 'B', 'C']);
+    expect(texts({ ...partial, data: partial.data!.slice(1) })).toEqual(['10', '20', 'No data']);
+    expect(texts({ ...partial, legend: false })).toEqual([]);
+    expect(texts({ ...partial, bins: [5, 15], legend: { title: 'Index' } })).toEqual(['Index', '5', '15']);
+  });
+
+  it('colors a text field by category with a legend naming each', () => {
+    const parties = squares(['A', 'B', 'C'], { data: [{ name: 'A', v: 'Left' }, { name: 'B', v: 'Right' }] });
+    expect(texts(parties)).toEqual(['Left', 'Right', 'No data']);
+    const hit = findFeature(draw(parties).interaction!, 'B')!;
+    expect(hit.content.rows[0]).toMatchObject({ label: 'v', value: 'Right' });
+  });
+
+  it('picks the region painted on top, even with the tooltip off', () => {
+    const spec = squares(['Country', 'Enclave'], { tooltip: false });
+    spec.geo.features[1].geometry = { type: 'Polygon', coordinates: [[[0.25, 0.25], [0.75, 0.25], [0.75, 0.75], [0.25, 0.75]]] };
+    const { interaction } = draw(spec);
+    const { x, y, width, height } = interaction!.region;
+    expect(interaction!.pick!(x + width / 2, y + height / 2)).toEqual({ kind: 'point', fields: ['name'], tuples: [['Enclave']] });
+  });
+
+  it('draws the usable features of a collection with malformed ones', () => {
+    const spec = squares(['A', 'B']);
+    (spec.geo.features as unknown[]).push(null, { type: 'Feature', geometry: { type: 'Polygon', coordinates: null } }, { type: 'Feature', geometry: { type: 'Polygon', coordinates: [null, [null, [1, 1]]] } });
+    expect(report(spec).evidence?.data).toMatchObject({ representedRows: 2 });
+  });
+
+  it('insets the map and its title by the padding', () => {
+    const { interaction } = draw(squares(['A', 'B'], { padding: { left: 100, right: 40, top: 30, bottom: 50 }, legend: false }));
+    expect(interaction!.region).toEqual({ x: 100, y: 30, width: 500, height: 320 });
+  });
+
+  it('validates steps and the midpoint', () => {
+    const paths = (over: object) => validateSpec({ ...squares(['A']), ...over } as ChoroplethSpec);
+    expect(paths({ bins: 4, scheme: 'redblue', midpoint: 0 }).errors).toEqual([]);
+    for (const bins of [1, 2.5, [], [5, 5], [3, 'x']]) expect(paths({ bins }).errors.map((e) => e.path)).toEqual(['bins']);
+    expect(paths({ midpoint: 0 }).warnings.map((w) => w.path)).toContain('midpoint');
   });
 });
 

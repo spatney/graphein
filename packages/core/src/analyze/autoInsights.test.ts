@@ -34,7 +34,7 @@ describe('autoInsightAnnotations — series', () => {
   it('marks the peak then the trough', () => {
     expect(autoInsightAnnotations(line(true))).toEqual([
       { type: 'point', x: 'Feb', y: 40, label: '\u25B2 40' },
-      { type: 'point', x: 'Jan', y: 10, label: '\u25BC 10' },
+      { type: 'point', x: 'Jan', y: 10, label: '\u25BC 10', labelPosition: 'start' },
     ]);
   });
 
@@ -110,6 +110,16 @@ describe('autoInsightAnnotations — category', () => {
       { type: 'point', x: 'B', y: 50, label: '\u25B2 50' },
       { type: 'point', x: 'C', y: 20, label: '\u25BC 20' },
     ]);
+  });
+
+  it('marks outlying bars on request', () => {
+    const spec = {
+      type: 'bar',
+      data: [10, 11, 12, 13, 90].map((val, i) => ({ cat: 'ABCDE'[i], val })),
+      encoding: { x: { field: 'cat' }, y: { field: 'val' } },
+      insights: { max: false, min: false, outliers: true },
+    } as ChartSpec;
+    expect(autoInsightAnnotations(spec)).toEqual([{ type: 'point', x: 'E', y: 90, label: '90' }]);
   });
 });
 

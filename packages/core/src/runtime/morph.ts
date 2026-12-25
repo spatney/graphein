@@ -17,6 +17,8 @@ import { lineMarkers, type KeyedPoint, type LineGeometry, type SeriesPoints } fr
 import { areaMarkers, type AreaGeometry, type BandPoints, type KeyedAreaPoint } from '../charts/area';
 import type { ScatterGeometry, ScatterPoint } from '../charts/scatter';
 import type { BoxGeometry, BoxMark } from '../charts/box';
+import type { ViolinGeometry, ViolinMark } from '../charts/violin';
+import type { Span } from '../charts/emphasis';
 import { parseColor, rgbaToCss } from '../color';
 import type { Datum } from '../types';
 import { toKey } from '../util/data';
@@ -60,6 +62,7 @@ export function planGeometryMorph(from: CartesianGeometry, to: CartesianGeometry
   if (from.kind === 'area' && to.kind === 'area') return planArea(from, to);
   if (from.kind === 'scatter' && to.kind === 'scatter') return planScatter(from, to);
   if (from.kind === 'box' && to.kind === 'box') return planBoxes(from, to);
+  if (from.kind === 'violin' && to.kind === 'violin') return planViolins(from, to);
   return null;
 }
 
@@ -254,12 +257,19 @@ function vertexTracks<P extends { x: number; key?: string }>(
   return { starts, exits };
 }
 
+/** Selected stretches move to their new range; when the selection clears they stay lit while the rest returns. */
+function spansTrack(from: readonly Span[], to: Span[]): Track<Span[]> {
+  if (from.length !== to.length) return () => (to.length ? to : [...from]);
+  return (t) => to.map(([x0, x1], i) => [lerp(from[i][0], x0, t), lerp(from[i][1], x1, t)]);
+}
+
 function projectLine(onto: readonly KeyedPoint[], x: number): KeyedPoint {
   return { x, y: sampleAt(onto, x, (p) => p.y) };
 }
 
 function lineSeriesTrack(a: SeriesPoints, b: SeriesPoints, geometry: LineGeometry): Track<SeriesPoints> {
   const { starts, exits } = vertexTracks(a.points, b.points, (onto, x) => projectLine(onto, x));
+  const spans = spansTrack(a.spans, b.spans);
   return (t) => {
     let points: KeyedPoint[] = b.points.map((p, i) =>
       finite(p) ? { x: lerp(starts[i].x, p.x, t), y: lerp(starts[i].y, p.y, t), key: p.key } : p,
@@ -269,7 +279,7 @@ function lineSeriesTrack(a: SeriesPoints, b: SeriesPoints, geometry: LineGeometr
         .concat(exits.map(({ a: p, b: q }) => ({ x: lerp(p.x, q.x, t), y: lerp(p.y, q.y, t) })))
         .sort((p, q) => p.x - q.x);
     }
-    return { ...b, points, markers: lineMarkers(geometry.markerMode, points), alpha: lerp(a.alpha, b.alpha, t) };
+    return { ...b, points, markers: lineMarkers(geometry.markerMode, points), alpha: lerp(a.alpha, b.alpha, t), spans: spans(t) };
   };
 }
 
@@ -302,6 +312,7 @@ function projectBand(onto: readonly KeyedAreaPoint[], x: number): KeyedAreaPoint
 
 function bandTrack(a: BandPoints, b: BandPoints): Track<BandPoints> {
   const { starts, exits } = vertexTracks(a.points, b.points, (onto, x) => projectBand(onto, x));
+  const spans = spansTrack(a.spans, b.spans);
   return (t) => {
     let points: KeyedAreaPoint[] = b.points.map((p, i) =>
       finite(p)
@@ -313,7 +324,7 @@ function bandTrack(a: BandPoints, b: BandPoints): Track<BandPoints> {
         .concat(exits.map(({ a: p, b: q }) => ({ x: lerp(p.x, q.x, t), y0: lerp(p.y0, q.y0, t), y1: lerp(p.y1, q.y1, t) })))
         .sort((p, q) => p.x - q.x);
     }
-    return { ...b, points, markers: areaMarkers(points), alpha: lerp(a.alpha, b.alpha, t) };
+    return { ...b, points, markers: areaMarkers(points), alpha: lerp(a.alpha, b.alpha, t), spans: spans(t) };
   };
 }
 
@@ -483,6 +494,54 @@ function planBoxes(from: BoxGeometry, to: BoxGeometry): GeometryMorph | null {
   const tracks = [
     ...from.marks.filter((mark) => !kept.has(mark.key)).map((mark) => boxTrack(mark, flatBox(mark))),
     ...to.marks.map((mark) => boxTrack(before.get(mark.key) ?? flatBox(mark), mark)),
+  ];
+  return { at: (t) => (t >= 1 ? to : { ...to, marks: tracks.map((track) => track(t)) }) };
+}
+
+/* ------------------------------------------------------------------ */
+/* Violins                                                             */
+/* ------------------------------------------------------------------ */
+
+/** A violin folded onto its spine, invisible — where violins unfold from and collapse to. */
+function foldedViolin(mark: ViolinMark): ViolinMark {
+  return { ...mark, profile: mark.profile.map(() => 0), boxW: 0, points: [], alpha: 0 };
+}
+
+/** `profile` read at `count` evenly spaced levels, so two violins can morph sample by sample. */
+function resampled(profile: readonly number[], count: number): number[] {
+  const scale = (profile.length - 1) / Math.max(1, count - 1);
+  return Array.from({ length: count }, (_, k) => {
+    const i = Math.min(profile.length - 2, Math.floor(k * scale));
+    return lerp(profile[i], profile[i + 1], k * scale - i);
+  });
+}
+
+function violinTrack(a: ViolinMark, b: ViolinMark): Track<ViolinMark> {
+  const color = colorTrack(a.color, b.color);
+  // Enough samples for the finer of the two; the last frame is the target itself.
+  const count = Math.max(a.profile.length, b.profile.length, 3);
+  const from = resampled(a.profile, count);
+  const to = resampled(b.profile, count);
+  const levels = ['cx', 'top', 'bottom', 'yQ1', 'yMed', 'yQ3', 'yLo', 'yHi', 'boxW', 'alpha'] as const;
+  return (t) => {
+    const mark: ViolinMark = { ...b, color: color(t), profile: from.map((w, i) => lerp(w, to[i], t)), pointAlpha: t };
+    for (const key of levels) mark[key] = lerp(a[key], b[key], t);
+    return mark;
+  };
+}
+
+/**
+ * Violins keyed by category (and series) reshape in place: their outline, span
+ * and quartiles travel to the new distribution, new violins unfold from their
+ * spine and removed ones fold back onto it.
+ */
+function planViolins(from: ViolinGeometry, to: ViolinGeometry): GeometryMorph | null {
+  if (from.marks.length > MORPH_LIMITS.bars || to.marks.length > MORPH_LIMITS.bars) return null;
+  const before = new Map(from.marks.map((mark) => [mark.key, mark]));
+  const kept = new Set(to.marks.map((mark) => mark.key));
+  const tracks = [
+    ...from.marks.filter((mark) => !kept.has(mark.key)).map((mark) => violinTrack(mark, foldedViolin(mark))),
+    ...to.marks.map((mark) => violinTrack(before.get(mark.key) ?? foldedViolin(mark), mark)),
   ];
   return { at: (t) => (t >= 1 ? to : { ...to, marks: tracks.map((track) => track(t)) }) };
 }

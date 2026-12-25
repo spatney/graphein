@@ -6,9 +6,9 @@ import { CHART_TYPES, type ChartType } from './types';
 import { CHART_DEFINITIONS, chartDefinition, chartTypesWhere } from './chartDefinitions';
 
 const oldCanvasMarkTypes: readonly ChartType[] = [
-  'line', 'area', 'bar', 'scatter', 'box', 'pie', 'heatmap', 'sankey', 'choropleth',
+  'line', 'area', 'bar', 'scatter', 'box', 'pie', 'heatmap', 'sankey', 'network', 'choropleth',
   'combo', 'histogram', 'funnel', 'treemap', 'waterfall', 'calendarHeatmap', 'slope',
-  'dumbbell', 'bullet', 'radar', 'gantt', 'sunburst', 'candlestick', 'bubbleMap', 'radialBar',
+  'dumbbell', 'bullet', 'radar', 'gantt', 'sunburst', 'candlestick', 'bubbleMap', 'radialBar', 'violin',
 ];
 const oldCountUpTypes: readonly ChartType[] = ['kpi'];
 const oldSweepTypes: readonly ChartType[] = ['pie', 'gauge', 'sunburst', 'radialBar'];
@@ -16,12 +16,12 @@ const oldValueChartTypes: readonly ChartType[] = ['kpi', 'gauge', 'bullet'];
 const oldContinuousColorTypes: readonly ChartType[] = ['heatmap', 'choropleth', 'calendarHeatmap', 'bubbleMap'];
 const oldSeriesInsightTypes: readonly ChartType[] = ['line', 'area', 'slope', 'waterfall'];
 const oldCategoryInsightTypes: readonly ChartType[] = ['pie', 'funnel', 'treemap', 'radialBar'];
-const oldFacetableTypes: readonly ChartType[] = ['line', 'area', 'bar', 'scatter'];
-const oldCartesianTypes: readonly ChartType[] = ['line', 'area', 'bar', 'scatter', 'box'];
+const oldFacetableTypes: readonly ChartType[] = ['line', 'area', 'bar', 'scatter', 'box', 'violin'];
+const oldCartesianTypes: readonly ChartType[] = ['line', 'area', 'bar', 'scatter', 'box', 'violin'];
 const oldRequiredEncodingChannels = {
   line: ['x', 'y'], area: ['x', 'y'], bar: ['x', 'y'], scatter: ['x', 'y'], combo: ['x'], histogram: ['x'],
-  pie: ['theta', 'color'], heatmap: ['x', 'y', 'color'], funnel: ['stage', 'value'], box: ['x', 'y'],
-  sankey: ['source', 'target', 'value'], choropleth: ['key', 'color'], treemap: ['category', 'value'],
+  pie: ['theta', 'color'], heatmap: ['x', 'y', 'color'], funnel: ['stage', 'value'], box: ['x', 'y'], violin: ['x', 'y'],
+  sankey: ['source', 'target', 'value'], network: ['source', 'target'], choropleth: ['key', 'color'], treemap: ['category', 'value'],
   calendarHeatmap: ['date', 'color'], waterfall: ['stage', 'value'], slope: ['x', 'y', 'series'],
   dumbbell: ['category', 'value', 'group'], gauge: [], bullet: [], kpi: [], table: [], matrix: [],
   radar: ['category', 'value'], gantt: ['task', 'start', 'end'], sunburst: ['value'],

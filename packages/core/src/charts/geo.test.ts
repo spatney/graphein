@@ -1,23 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import type { GeoFeature } from '../spec/types';
-import {
-  albersParallels,
-  centralMeridian,
-  centralMeridianOf,
-  featureLatitudes,
-  featureProjector,
-  fitBounds,
-  polygonsOf,
-  projector,
-  US_ALBERS,
-  wrapDegrees,
-} from './geo';
-
-const box = (lon0: number, lat0: number, lon1: number, lat1: number): GeoFeature => ({
-  type: 'Feature',
-  properties: {},
-  geometry: { type: 'Polygon', coordinates: [[[lon0, lat0], [lon1, lat0], [lon1, lat1], [lon0, lat1], [lon0, lat0]]] },
-});
+import { albersParallels, fitBounds, LongitudeCoverage, projector, US_ALBERS, wrapDegrees } from './geo';
 
 /** Shoelace area of a closed ring. */
 function ringArea(points: readonly [number, number][]): number {
@@ -37,27 +19,30 @@ function projectedCell(project: (p: [number, number]) => [number, number], lon: 
   return ring;
 }
 
-describe('polygonsOf', () => {
-  it('normalizes Polygon and MultiPolygon geometry and ignores missing geometry', () => {
-    const poly = box(0, 0, 1, 1);
-    expect(polygonsOf(poly)).toHaveLength(1);
-    expect(polygonsOf({ type: 'Feature', geometry: { type: 'MultiPolygon', coordinates: [[[[0, 0], [1, 0], [1, 1]]], [[[2, 2], [3, 2], [3, 3]]]] } })).toHaveLength(2);
-    expect(polygonsOf({ type: 'Feature', geometry: null })).toEqual([]);
-  });
-});
+describe('LongitudeCoverage', () => {
+  const covering = (...spans: [number, number?][]): LongitudeCoverage => {
+    const coverage = new LongitudeCoverage();
+    for (const [from, to] of spans) coverage.add(from, to);
+    return coverage;
+  };
+  const normalized = (lon: number): number => ((((lon + 180) % 360) + 360) % 360) - 180;
 
-describe('central meridian', () => {
-  it('centers on the data, opposite the widest empty longitude gap', () => {
-    const normalized = (lon: number): number => ((((lon + 180) % 360) + 360) % 360) - 180;
-    expect(normalized(centralMeridianOf([-10, 10]))).toBeCloseTo(0, 9);
-    expect(centralMeridianOf([])).toBe(0);
+  it('centers a region opposite the widest gap it leaves', () => {
+    expect(covering().meridian()).toBe(0);
+    expect(normalized(covering([-10], [10]).meridian())).toBeCloseTo(0, 9);
+    expect(normalized(covering([-125, -67]).meridian())).toBeCloseTo(-96, 9);
     // Fiji (178°E) and Samoa (172°W) straddle the antimeridian: the map centers there, not on Greenwich.
-    expect(((centralMeridianOf([178, -172]) % 360) + 360) % 360).toBeCloseTo(183, 6);
+    expect(normalized(covering([178], [-172]).meridian())).toBeCloseTo(-177, 9);
+    // Unwrapped spans that run past ±180 land where they belong.
+    expect(normalized(covering([27, 190]).meridian())).toBeCloseTo(108.5, 9);
   });
 
-  it('reads every ring position of the features', () => {
-    const lon0 = centralMeridian([box(-125, 25, -67, 49)]);
-    expect((((lon0 + 180) % 360) + 360) % 360 - 180).toBeCloseTo(-96, 6);
+  it('keeps Greenwich in the middle of world-wide data, whatever small gap its edges leave', () => {
+    // Long coastline edges cover what lies between their ends.
+    const world = covering([-168, -35], [-20, 60], [60, 179]);
+    expect(world.global).toBe(true);
+    expect(world.meridian()).toBe(0);
+    expect(covering([-125, -67]).global).toBe(false);
   });
 });
 
@@ -93,7 +78,7 @@ describe('Albers equal-area conic', () => {
     expect(cone.parallel2).toBeCloseTo(45, 9);
     expect(cone.origin).toBeCloseTo(37, 9);
     // The conterminous United States (25.1°–49.4°) lands within a degree of the classic 29.5° / 45.5° cone.
-    const us = albersParallels(featureLatitudes([box(-124.7, 25.1, -66.9, 49.4)]));
+    const us = albersParallels([25.1, 49.4]);
     expect(Math.abs(us.parallel1 - US_ALBERS.parallel1)).toBeLessThan(1);
     expect(Math.abs(us.parallel2 - US_ALBERS.parallel2)).toBeLessThan(1);
     expect(albersParallels(null)).toEqual(US_ALBERS);
@@ -155,16 +140,6 @@ describe('Albers equal-area conic', () => {
     const project = projector('albers', 180, albersParallels([50, 72]));
     for (const lat of [-90, 90]) expect(project([0, lat]).every(Number.isFinite)).toBe(true);
     expect(project([-179, 60])[0]).toBeGreaterThan(project([179, 60])[0]);
-  });
-
-  it('fits a map of features: centered on their meridian with a cone shaped to their latitudes', () => {
-    const features = [box(-124.7, 24.5, -66.9, 49.4)];
-    const project = featureProjector('albers', features);
-    const lon0 = centralMeridian(features);
-    const cone = albersParallels(featureLatitudes(features));
-    expect(project([-100, 40])).toEqual(projector('albers', lon0, cone)([-100, 40]));
-    expect(featureProjector('identity', features)([5, 6])).toEqual([5, 6]);
-    expect(featureProjector('mercator', features)([-100, 40])).toEqual(projector('mercator', lon0)([-100, 40]));
   });
 });
 

@@ -15,10 +15,10 @@ import type { RadarSpec } from '../spec/types';
 import type { Datum } from '../types';
 import type { ThemeTokens } from '../theme';
 import { accessor, toKey, toNumber } from '../util/data';
-import { formatNumber, formatValue } from '../format';
-import { ordinalColorScale, parseColor, rgbaToCss } from '../color';
+import { formatNumber, formatValue, word } from '../format';
+import { parseColor, rgbaToCss } from '../color';
 import { resolveSketch, type ResolvedSketch } from '../spec/sketch';
-import { categoryLabel, resolvePalette } from './categories';
+import { categoryColorOf, categoryRecords, isColorMap, resolvePalette } from './categories';
 
 export interface RadarSpoke {
   key: string;
@@ -68,11 +68,9 @@ const NICE_STEPS = [1, 1.5, 2, 2.5, 3, 4, 5, 6, 8, 10];
 const DEFAULT_LEVELS = 4;
 const MAX_LEVELS = 12;
 
-/** Display label for a series or spoke value; blanks read as "(blank)". */
-function labelFor(raw: unknown, key: string): string {
-  if (key === '') return '(blank)';
-  const label = categoryLabel(raw);
-  return label === '' ? '(blank)' : label;
+/** Display labels by key for a category column; blanks read as "(blank)". */
+function labelsOf(data: readonly Datum[], field: string, format: string | undefined): Map<string, string> {
+  return new Map(categoryRecords(data, field, undefined, format).map(({ key, label }) => [key, label || word('(blank)')]));
 }
 
 /** Clean binary noise from a computed ring value (0.30000000000000004 → 0.3). */
@@ -199,7 +197,8 @@ function seriesPalette(spec: RadarSpec, tokens: ThemeTokens): string[] {
   return theme.length ? theme : ['#3b82f6'];
 }
 
-export function buildRadarModel(spec: RadarSpec, tokens: ThemeTokens): RadarModel {
+/** `colorRows` — the unfiltered rows — keep series colors stable while a cross-filter subsets `spec.data`. */
+export function buildRadarModel(spec: RadarSpec, tokens: ThemeTokens, colorRows?: readonly Datum[]): RadarModel {
   const data: Datum[] = Array.isArray(spec.data) ? spec.data : [];
   const encoding = spec.encoding ?? ({} as RadarSpec['encoding']);
   const categoryField = typeof encoding.category?.field === 'string' ? encoding.category.field : '';
@@ -208,7 +207,14 @@ export function buildRadarModel(spec: RadarSpec, tokens: ThemeTokens): RadarMode
   const readCategory = categoryField ? accessor(categoryField) : () => undefined;
   const readValue = valueField ? accessor(valueField) : () => undefined;
   const readSeries = seriesField ? accessor(seriesField) : () => undefined;
-  const colors = ordinalColorScale({ palette: seriesPalette(spec, tokens) });
+  const palette = seriesPalette(spec, tokens);
+  // Rows without a category are never drawn, so their series takes no color either.
+  const placed = (rows: readonly Datum[]) => rows.filter((row) => row && typeof row === 'object' && toKey(readCategory(row)) !== '');
+  const colorOf = seriesField
+    ? categoryColorOf(isColorMap(spec.palette) ? spec.palette : palette, tokens, seriesField, placed(data), colorRows && placed(colorRows))
+    : () => rgbaToCss(parseColor(palette[0])!);
+  const spokeLabels = labelsOf(data, categoryField, encoding.category?.format);
+  const seriesLabels = seriesField ? labelsOf(data, seriesField, encoding.series?.format) : null;
 
   const spokes: RadarSpoke[] = [];
   const spokeIndex = new Map<string, number>();
@@ -227,7 +233,7 @@ export function buildRadarModel(spec: RadarSpec, tokens: ThemeTokens): RadarMode
     if (spoke === undefined) {
       spoke = spokes.length;
       spokeIndex.set(categoryKey, spoke);
-      spokes.push({ key: categoryKey, label: labelFor(rawCategory, categoryKey), raw: rawCategory });
+      spokes.push({ key: categoryKey, label: spokeLabels.get(categoryKey)!, raw: rawCategory });
     }
     const rawSeries = readSeries(row);
     const seriesKey = seriesField ? toKey(rawSeries) : '';
@@ -247,17 +253,15 @@ export function buildRadarModel(spec: RadarSpec, tokens: ThemeTokens): RadarMode
 
   const series: RadarSeries[] = [];
   for (const { key, raw } of seriesOrder) {
-    // Colors follow first-seen order over every row, so filtering keeps identities stable.
-    const color = rgbaToCss(colors.map(key));
     const byspoke = slots.get(key);
     if (!byspoke || byspoke.size === 0) continue;
     const values = spokes.map((_, i) => byspoke.get(i)?.value ?? NaN);
     const rows = spokes.map((_, i) => byspoke.get(i)?.row);
     series.push({
       key,
-      label: seriesField ? labelFor(raw, key) : (encoding.value?.title ?? valueField) || 'value',
+      label: seriesLabels ? seriesLabels.get(key)! : (encoding.value?.title ?? valueField) || 'value',
       raw,
-      color,
+      color: colorOf(key),
       values,
       rows,
       observed: byspoke.size,

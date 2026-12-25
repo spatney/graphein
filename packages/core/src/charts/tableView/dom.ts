@@ -1,4 +1,5 @@
 import { recordDomLabels } from '../../render/labelLedger';
+import type { Surface, SurfaceControl } from '../../render/surface';
 import { measureText } from '../../render/text';
 import {
   BAR_LANE_ALPHA,
@@ -12,13 +13,14 @@ import {
 } from './conditional';
 import { buildSketchDataBar } from './sketchBar';
 import { createSketchGridCanvas, paintSketchGridOverlay } from './sketch';
-import { columnOffsets, layoutColumns, type ColumnLayout } from './layout';
+import { autoFitWidth, columnOffsets, layoutColumns, type ColumnLayout } from './layout';
 import { fontFor, resolveTableStyle, rowBackground, tableStylesheet, type TableStyle } from './style';
 import { sparklinePath } from './sparkline';
 import {
   SKETCH_BORDER_RADIUS,
   cellText,
   clampInt,
+  columnId,
   defaultRowInfo,
   normalizedHeaderRows,
   setStyles,
@@ -29,6 +31,7 @@ import {
   type ViewColumn,
   type ViewRowInfo,
 } from './types';
+import { inLocale, word } from '../../format';
 
 export interface DomTableOptions extends TableViewInput {
   /** The overlay layer that hosts the scroll container. */
@@ -36,19 +39,24 @@ export interface DomTableOptions extends TableViewInput {
   stickyHeader?: boolean;
   onSort?(colIndex: number): void;
   onToggle?(rowIndex: number): void;
-  onRowClick?(rowIndex: number, colIndex: number, event: Event): void;
+  /** Makes rows selectable, by click or keyboard (which always reports column 0). */
+  onRowClick?(rowIndex: number, colIndex: number): void;
   /** Rows the table measures for column widths (all hierarchy rows of a matrix). */
-  measure?: Pick<TableViewInput, 'rowCount' | 'getCell' | 'rowInfo'>;
-  scrollTop?: number;
-  scrollLeft?: number;
-  onScroll?(top: number, left: number): void;
+  measure?(): Pick<TableViewInput, 'rowCount' | 'getCell' | 'rowInfo'>;
+  /** A row's identity, for keeping the focus on it when rows are inserted or reordered. */
+  rowKey?(rowIndex: number): string | undefined;
 }
 
-export interface DomTableView {
+export interface DomTableView extends SurfaceControl {
   readonly host: HTMLDivElement;
   readonly widths: number[];
-  /** Rebind header, rows and footer to new input; column widths stay stable unless `relayout`. */
-  update(next: DomTableOptions, relayout?: boolean): void;
+  /**
+   * Rebind header, rows and footer to new input, keeping the scroll position and focus.
+   * Column widths only change with the columns, the space or the text metrics.
+   */
+  update(next: DomTableOptions): void;
+  /** Scroll there from the next update on. */
+  scrollTo(top: number, left: number): void;
   /** Re-measure the live DOM into the evidence/label ledgers (render report). */
   recordEvidence(): void;
 }
@@ -58,6 +66,10 @@ export const RENDER_ALL_CELLS = 2400;
 export const RENDER_ALL_ROWS = 250;
 const BUFFER_ROWS = 6;
 const DEFAULT_FORMAT_KINDS: readonly RowKind[] = ['leaf'];
+/** Narrowest a column can be dragged, in px. */
+const MIN_COLUMN_WIDTH = 40;
+/** How far an arrow key moves a column edge, in px. */
+const RESIZE_STEP = 10;
 
 let scopeSeq = 0;
 let cachedScrollbarWidth: number | null = null;
@@ -81,9 +93,24 @@ interface RowSlot {
   row: number;
 }
 
-export function mountTable(opts: DomTableOptions): DomTableView {
-  return new TableDom(opts);
+/**
+ * Show `opts` in the table kept on this surface, mounting it on the first draw.
+ * `rewind` returns to the first row, for when the table is about something else now.
+ */
+export function showTable(surface: Surface, type: string, opts: DomTableOptions, rewind = false): DomTableView {
+  const kept = surface.control?.type === type ? surface.control as DomTableView : null;
+  if (!kept) return surface.control = new TableDom(type, opts);
+  if (rewind) kept.scrollTo(0, 0);
+  kept.update(opts);
+  // Titles are redrawn every frame; put them back in front of the table for reading order.
+  while (kept.host.nextSibling) opts.container.insertBefore(kept.host.nextSibling, kept.host);
+  return kept;
 }
+
+/** The focused control of a table, in terms that survive its rows being rebuilt. */
+type FocusTarget =
+  | { part: 'header'; column: string; control: string }
+  | { part: 'row' | 'toggle'; row: number; key?: string };
 
 class TableDom implements DomTableView {
   readonly host: HTMLDivElement;
@@ -92,70 +119,100 @@ class TableDom implements DomTableView {
   private readonly scope = `gtv-${++scopeSeq}`;
   private style!: TableStyle;
   private formatters: Array<ColumnFormatter | null> = [];
-  private layout!: ColumnLayout;
+  private layout?: ColumnLayout;
+  /** Width of a sample string at the last layout: it moves when a web font arrives. */
+  private textProbe = 0;
   private offsets: number[] = [];
   private baseClass: string[] = [];
-  private table!: HTMLTableElement;
-  private tbody!: HTMLTableSectionElement;
-  private topSpacer!: HTMLTableRowElement;
-  private bottomSpacer!: HTMLTableRowElement;
+  private readonly sheet = document.createElement('style');
+  private readonly table = document.createElement('table');
+  private readonly colgroup = document.createElement('colgroup');
+  private readonly tbody = document.createElement('tbody');
+  private readonly topSpacer = spacerRow();
+  private readonly bottomSpacer = spacerRow();
   private pool: RowSlot[] = [];
+  /** Which cells are row headers; rows can only be reused while this stays the same. */
+  private rowShape = '';
+  /** The row that Tab enters and arrow keys move from. */
+  private activeRow = 0;
+  /** Widths the user dragged, with the declared width each one overrides. */
+  private readonly userWidths = new Map<string, { width: number; declared?: number }>();
+  private endResize: (() => void) | null = null;
+  /** Where the user scrolled to, from scroll events: reading it off the element would force a layout. */
+  private scroll = { top: 0, left: 0 };
   private start = 0;
   private end = 0;
   private windowed = false;
   private frame = 0;
-  private mounted = false;
   private headerRowCount = 1;
   private hierarchy = false;
   private bodyFont = '';
   private boldFont = '';
   private readonly textWidths = new Map<string, number>();
   private sketchCanvas: ReturnType<typeof createSketchGridCanvas> | null = null;
+  /** Runs what an event sets off in the locale the table was last drawn in. */
+  private inChart = inLocale((work: () => void) => work());
 
-  constructor(opts: DomTableOptions) {
+  constructor(readonly type: string, opts: DomTableOptions) {
     this.opts = opts;
     this.host = document.createElement('div');
     this.host.className = `graphein-table ${this.scope}`;
+    this.table.append(this.colgroup, this.tbody);
+    this.host.append(this.sheet, this.table);
     opts.container.appendChild(this.host);
     this.host.addEventListener('scroll', () => this.onScroll(), { passive: true });
+    this.tbody.addEventListener('click', (event) => this.inChart(() => this.onBodyClick(event)));
+    this.tbody.addEventListener('keydown', (event) => this.inChart(() => this.onBodyKey(event)));
+    this.tbody.addEventListener('focusin', (event) => this.setActiveRow(rowOf(event.target)));
     this.build(true);
   }
 
-  update(next: DomTableOptions, relayout = false): void {
+  update(next: DomTableOptions): void {
+    const previous = this.opts;
+    const focus = this.focusTarget();
     this.opts = next;
-    this.build(relayout || next.columns.length !== this.widths.length);
+    this.inChart = inLocale((work) => work());
+    this.build(next.columns !== previous.columns || next.tokens !== previous.tokens || next.density !== previous.density ||
+      next.rect.width !== previous.rect.width || next.rect.height !== previous.rect.height);
+    if (focus) this.restoreFocus(focus);
   }
 
-  private build(relayout: boolean): void {
+  scrollTo(top: number, left: number): void {
+    this.host.scrollTop = top;
+    this.host.scrollLeft = left;
+    this.scroll = { top, left };
+  }
+
+  dispose(): void {
+    this.endResize?.();
+    if (this.frame > 0) (typeof cancelAnimationFrame === 'function' ? cancelAnimationFrame : clearTimeout)(this.frame);
+    this.sketchCanvas?.canvas.remove();
+  }
+
+  /** `stale` says the columns or the space changed, so widths have to be laid out again. */
+  private build(stale: boolean): void {
     const o = this.opts;
     this.style = resolveTableStyle(o.tokens, o.density, o.gridlines);
-    const m = this.style.metrics;
     this.bodyFont = fontFor(this.style, this.style.weight.normal);
     this.boldFont = fontFor(this.style, this.style.weight.bold);
+    const probe = measureText('Total 0123456789', this.boldFont).width;
+    const relayout = stale || probe !== this.textProbe;
+    this.textProbe = probe;
     this.formatters = o.formatters ?? o.columns.map((column, i) =>
       buildColumnFormatter(column.conditionalFormat, o.conditionalDomains?.[i] ?? null, o.tokens, this.style.color.background));
     const headerRows = normalizedHeaderRows(o);
     this.headerRowCount = headerRows.length;
-    this.hierarchy = this.hasHierarchy();
-    const contentHeight = headerRows.length * m.headerHeight + o.rowCount * m.rowHeight + (o.footerRow ? m.rowHeight : 0) + 2;
-    const scrollsY = contentHeight > o.rect.height + 1;
-    if (relayout || !this.layout) {
-      const available = Math.max(0, o.rect.width - 2 - (scrollsY ? scrollbarWidth() : 0));
-      const measureInput = o.measure ? { ...o, ...o.measure } : o;
-      this.layout = layoutColumns(measureInput, this.style, this.formatters, available, 'scroll');
-    }
-    this.widths = this.layout.widths;
-    o.widths = this.widths;
-    this.offsets = columnOffsets(this.widths);
+    if (relayout) this.layOutColumns();
+    else o.widths = this.widths;
     this.windowed = o.rowCount > RENDER_ALL_ROWS || o.rowCount * Math.max(1, o.columns.length) > RENDER_ALL_CELLS;
-    const frozen = Math.min(o.frozenColumns ?? 0, o.columns.length);
-    this.baseClass = o.columns.map((column, i) => columnClass(column, i, frozen, this.windowed));
+    this.baseClass = o.columns.map((column, i) => columnClass(column, i, this.frozenCount(), this.windowed));
 
     setStyles(this.host, {
       position: 'absolute',
       left: `${o.rect.x}px`,
       top: `${o.rect.y}px`,
       width: `${Math.max(0, o.rect.width)}px`,
+      maxWidth: `calc(100% - ${o.rect.x}px)`,
       maxHeight: `${Math.max(0, o.rect.height)}px`,
       overflow: 'auto',
       pointerEvents: 'auto',
@@ -166,58 +223,84 @@ class TableDom implements DomTableView {
       overscrollBehavior: 'contain',
     });
 
-    const sheet = document.createElement('style');
-    sheet.textContent = tableStylesheet(this.style, {
-      scope: this.scope,
-      stickyHeader: o.stickyHeader !== false,
-      frozenOffsets: this.offsets.slice(0, frozen),
-      sketch: Boolean(o.sketch),
-    });
-    const table = document.createElement('table');
-    table.setAttribute('role', 'table');
-    table.style.width = `${sumWidths(this.widths)}px`;
-    if (this.windowed) table.setAttribute('aria-rowcount', String(headerRows.length + o.rowCount + (o.footerRow ? 1 : 0)));
-    table.appendChild(this.buildColgroup());
-    table.appendChild(this.buildHeader(headerRows, frozen));
-    this.tbody = document.createElement('tbody');
-    this.topSpacer = spacerRow(o.columns.length);
-    this.bottomSpacer = spacerRow(o.columns.length);
-    this.tbody.addEventListener('click', (event) => this.onBodyClick(event));
-    this.tbody.addEventListener('keydown', (event) => this.onBodyKey(event));
+    this.applyWidths();
+    this.table.setAttribute('role', o.onRowClick ? 'grid' : 'table');
+    if (this.windowed) this.table.setAttribute('aria-rowcount', String(headerRows.length + o.rowCount + (o.footerRow ? 1 : 0)));
+    else this.table.removeAttribute('aria-rowcount');
     this.host.classList.toggle('gtv-pick', Boolean(o.onRowClick));
-    table.appendChild(this.tbody);
+    const rowShape = o.columns.map((column) => (column.rowHeader ? 'h' : 'd')).join('');
+    if (rowShape !== this.rowShape) {
+      this.rowShape = rowShape;
+      this.pool = [];
+      this.tbody.replaceChildren();
+      for (const spacer of [this.topSpacer, this.bottomSpacer]) spacer.cells[0].colSpan = Math.max(1, rowShape.length);
+    }
+    this.table.tHead?.remove();
+    this.table.insertBefore(this.buildHeader(headerRows), this.tbody);
+    this.table.tFoot?.remove();
     const footer = this.buildFooter(headerRows.length);
-    if (footer) table.appendChild(footer);
-    this.table = table;
-    this.pool = [];
-    this.start = 0;
-    this.end = 0;
-    // First mount restores a persisted position; rebuilds keep the live one.
-    const restore = this.mounted
-      ? { top: this.host.scrollTop || 0, left: this.host.scrollLeft || 0 }
-      : { top: o.scrollTop ?? 0, left: o.scrollLeft ?? 0 };
-    this.mounted = true;
-    this.host.replaceChildren(sheet, table);
-    this.renderWindow(true, restore.top);
-    if (this.host.scrollTop !== restore.top) this.host.scrollTop = restore.top;
-    if (this.host.scrollLeft !== restore.left) this.host.scrollLeft = restore.left;
-    this.mountSketch(Math.min(o.rect.height, contentHeight));
-    this.recordEvidence();
+    if (footer) this.table.appendChild(footer);
+    this.activeRow = Math.max(0, Math.min(this.activeRow, o.rowCount - 1));
+    this.renderWindow(true);
+    this.mountSketch(Math.min(o.rect.height, this.contentHeight()));
   }
 
-  private buildColgroup(): HTMLTableColElement {
-    const colgroup = document.createElement('colgroup');
-    for (const width of this.widths) {
+  private frozenCount(): number {
+    return Math.min(this.opts.frozenColumns ?? 0, this.opts.columns.length);
+  }
+
+  private contentHeight(): number {
+    const { rowCount, footerRow } = this.opts;
+    const m = this.style.metrics;
+    return this.headerRowCount * m.headerHeight + rowCount * m.rowHeight + (footerRow ? m.rowHeight : 0) + 2;
+  }
+
+  /** What column widths are measured from; widths the user dragged count as declared. */
+  private measureInput(): TableViewInput {
+    const o = this.opts;
+    const columns = o.columns.map((column, i) => {
+      const dragged = this.userWidths.get(columnId(column, i));
+      return dragged && dragged.declared === column.width ? { ...column, width: dragged.width } : column;
+    });
+    return { ...o, ...o.measure?.(), columns };
+  }
+
+  private layOutColumns(): void {
+    const input = this.measureInput();
+    const scrollsY = this.contentHeight() > this.opts.rect.height + 1;
+    const available = Math.max(0, this.opts.rect.width - 2 - (scrollsY ? scrollbarWidth() : 0));
+    this.layout = layoutColumns(input, this.style, this.formatters, available, 'scroll');
+    this.hierarchy = hasHierarchy(input);
+    this.textWidths.clear();
+    this.setWidths(this.layout.widths);
+  }
+
+  private setWidths(widths: number[]): void {
+    this.widths = widths;
+    this.opts.widths = widths;
+    this.offsets = columnOffsets(widths);
+  }
+
+  private applyWidths(): void {
+    const css = tableStylesheet(this.style, {
+      scope: this.scope,
+      stickyHeader: this.opts.stickyHeader !== false,
+      frozenOffsets: this.offsets.slice(0, this.frozenCount()),
+      sketch: Boolean(this.opts.sketch),
+    });
+    if (this.sheet.textContent !== css) this.sheet.textContent = css;
+    this.table.style.width = `${sumWidths(this.widths)}px`;
+    this.colgroup.replaceChildren(...this.widths.map((width) => {
       const col = document.createElement('col');
       col.style.width = `${width}px`;
-      colgroup.appendChild(col);
-    }
-    return colgroup;
+      return col;
+    }));
   }
 
-  private buildHeader(headerRows: ReturnType<typeof normalizedHeaderRows>, frozen: number): HTMLTableSectionElement {
+  private buildHeader(headerRows: ReturnType<typeof normalizedHeaderRows>): HTMLTableSectionElement {
     const o = this.opts;
     const m = this.style.metrics;
+    const frozen = this.frozenCount();
     const thead = document.createElement('thead');
     headerRows.forEach((row, rowIndex) => {
       const tr = document.createElement('tr');
@@ -250,7 +333,7 @@ class TableDom implements DomTableView {
           const button = document.createElement('button');
           button.type = 'button';
           button.className = 'gtv-sort';
-          button.addEventListener('click', () => o.onSort?.(colIndex));
+          button.addEventListener('click', () => this.inChart(() => o.onSort?.(colIndex)));
           const label = document.createElement('span');
           label.className = 'gtv-lbl';
           label.textContent = cell.title;
@@ -262,6 +345,12 @@ class TableDom implements DomTableView {
           th.appendChild(button);
         } else {
           th.textContent = cell.title;
+        }
+        if (colIndex != null && span === 1) {
+          th.dataset.col = String(colIndex);
+          // Keeps the handle's own label out of the column's name.
+          th.setAttribute('aria-label', cell.title);
+          th.appendChild(this.resizeHandle(colIndex, cell.title));
         }
         tr.appendChild(th);
       }
@@ -289,14 +378,79 @@ class TableDom implements DomTableView {
     return tfoot;
   }
 
+  /** The draggable, focusable right edge of a column header. */
+  private resizeHandle(col: number, title: string): HTMLElement {
+    const handle = document.createElement('div');
+    handle.className = 'gtv-rz';
+    handle.tabIndex = 0;
+    handle.setAttribute('role', 'separator');
+    handle.setAttribute('aria-orientation', 'vertical');
+    handle.setAttribute('aria-label', word('Resize {name}', { name: title }));
+    handle.setAttribute('aria-valuemin', String(MIN_COLUMN_WIDTH));
+    handle.setAttribute('aria-valuenow', String(this.widths[col]));
+    handle.addEventListener('pointerdown', (event) => this.dragColumn(col, event));
+    handle.addEventListener('dblclick', () => this.fitColumn(col));
+    handle.addEventListener('keydown', (event) => {
+      const step = event.key === 'ArrowRight' ? RESIZE_STEP : event.key === 'ArrowLeft' ? -RESIZE_STEP : 0;
+      if (step) this.resizeColumn(col, this.widths[col] + step);
+      else if (event.key === 'Enter') this.fitColumn(col);
+      else return;
+      event.preventDefault();
+    });
+    return handle;
+  }
+
+  private dragColumn(col: number, start: PointerEvent): void {
+    if (start.button !== 0) return;
+    start.preventDefault();
+    this.endResize?.();
+    const id = columnId(this.opts.columns[col], col);
+    const width = this.widths[col];
+    this.host.classList.add('gtv-sizing');
+    const move = (event: PointerEvent): void => {
+      // A redraw during the drag may have moved the column.
+      const current = this.opts.columns.findIndex((column, i) => columnId(column, i) === id);
+      if (current >= 0) this.resizeColumn(current, width + event.clientX - start.clientX);
+    };
+    const end = (): void => {
+      this.endResize = null;
+      this.host.classList.remove('gtv-sizing');
+      window.removeEventListener('pointermove', move);
+      window.removeEventListener('pointerup', end);
+      window.removeEventListener('pointercancel', end);
+    };
+    this.endResize = end;
+    // Listen on the window: a redraw replaces the header the drag started on.
+    window.addEventListener('pointermove', move);
+    window.addEventListener('pointerup', end);
+    window.addEventListener('pointercancel', end);
+  }
+
+  private fitColumn(col: number): void {
+    this.inChart(() => this.resizeColumn(col, autoFitWidth(this.measureInput(), this.style, this.formatters, col)));
+  }
+
+  private resizeColumn(col: number, width: number): void {
+    const widths = this.widths.slice();
+    widths[col] = Math.max(MIN_COLUMN_WIDTH, Math.round(width));
+    // Every column keeps the width it has on screen from now on; only the dragged edge moves.
+    this.opts.columns.forEach((column, i) => this.userWidths.set(columnId(column, i), { width: widths[i], declared: column.width }));
+    this.setWidths(widths);
+    this.applyWidths();
+    this.table.tHead?.querySelector(`th[data-col="${col}"] .gtv-rz`)?.setAttribute('aria-valuenow', String(widths[col]));
+    // Data bars and hover titles depend on the width.
+    this.inChart(() => this.renderWindow(true));
+    this.paintSketch();
+  }
+
   private onScroll(): void {
-    this.opts.onScroll?.(this.host.scrollTop || 0, this.host.scrollLeft || 0);
+    this.scroll = { top: this.host.scrollTop, left: this.host.scrollLeft };
     if (this.frame !== 0) return;
     let ran = false;
     const run = () => {
       ran = true;
       this.frame = 0;
-      this.renderWindow(false);
+      this.inChart(() => this.renderWindow(false));
       this.paintSketch();
     };
     const id = typeof requestAnimationFrame === 'function'
@@ -305,33 +459,104 @@ class TableDom implements DomTableView {
     if (!ran) this.frame = id || -1;
   }
 
-  private visibleRange(scrollTop = this.host.scrollTop || 0): [number, number] {
+  private visibleRange(): [number, number] {
     const o = this.opts;
     if (!this.windowed) return [0, o.rowCount];
     const m = this.style.metrics;
     const header = this.headerRowCount * m.headerHeight;
     // The frame height bounds the viewport; reading the host's own height here would
-    // force a layout mid-rebuild that clamps (and loses) the scroll position.
+    // force a layout mid-rebuild.
     const viewport = o.rect.height;
-    const top = Math.max(0, scrollTop - header);
+    // There may be fewer rows than when the user scrolled; the browser only clamps later.
+    const reachable = Math.max(0, Math.min(this.scroll.top, this.contentHeight() - viewport));
+    const top = Math.max(0, reachable - header);
     const start = Math.max(0, Math.floor(top / m.rowHeight) - BUFFER_ROWS);
     const end = Math.min(o.rowCount, Math.ceil((top + viewport) / m.rowHeight) + BUFFER_ROWS);
     return [start, Math.max(start, end)];
   }
 
-  private renderWindow(force: boolean, scrollTop?: number): void {
-    const [start, end] = this.visibleRange(scrollTop);
+  /** Mount the rows around the viewport, reusing those already there (`force` rebinds them too). */
+  private renderWindow(force: boolean): void {
+    const [start, end] = this.visibleRange();
     if (!force && start === this.start && end === this.end) return;
     this.start = start;
     this.end = end;
-    const count = end - start;
-    while (this.pool.length < count) this.pool.push(this.createRow());
-    while (this.pool.length > count) this.pool.pop()!.tr.remove();
+    const kept = new Map<number, RowSlot>();
+    const free: RowSlot[] = [];
+    for (const slot of this.pool) {
+      if (slot.row >= start && slot.row < end) kept.set(slot.row, slot);
+      else {
+        slot.tr.remove();
+        free.push(slot);
+      }
+    }
     const rh = this.style.metrics.rowHeight;
     const info = this.opts.rowInfo ?? defaultRowInfo;
-    for (let i = 0; i < count; i++) this.bindRow(this.pool[i], start + i, info(start + i));
     this.setSpacer(this.topSpacer, start * rh, true);
     this.setSpacer(this.bottomSpacer, (this.opts.rowCount - end) * rh, false);
+    this.pool = [];
+    // Rows still in view stay where they are in the DOM: moving one would drop its focus.
+    let next: ChildNode | null = this.topSpacer.parentNode ? this.topSpacer.nextSibling : this.tbody.firstChild;
+    for (let row = start; row < end; row++) {
+      const reused = kept.get(row);
+      const slot = reused ?? free.pop() ?? this.createRow();
+      if (slot.tr === next) next = next.nextSibling;
+      else this.tbody.insertBefore(slot.tr, next);
+      if (force || !reused) this.bindRow(slot, row, info(row));
+      this.pool.push(slot);
+    }
+    this.syncTabStop();
+  }
+
+  /** Selectable rows are one Tab stop: the active row, or the nearest one mounted. */
+  private syncTabStop(): void {
+    if (!this.opts.onRowClick) return;
+    const stop = Math.max(this.start, Math.min(this.activeRow, this.end - 1));
+    for (const { tr, row } of this.pool) tr.tabIndex = row === stop ? 0 : -1;
+  }
+
+  private setActiveRow(row: number): void {
+    if (row < 0 || row === this.activeRow) return;
+    this.activeRow = row;
+    this.syncTabStop();
+  }
+
+  /** Move the focus to a row, first scrolling it clear of the sticky header and footer. */
+  private focusRow(row: number): void {
+    const o = this.opts;
+    const m = this.style.metrics;
+    this.activeRow = Math.max(0, Math.min(row, o.rowCount - 1));
+    const top = this.activeRow * m.rowHeight;
+    const viewport = this.host.clientHeight - this.headerRowCount * m.headerHeight - (o.footerRow ? m.rowHeight : 0);
+    const { scrollTop, scrollLeft } = this.host;
+    if (top < scrollTop) this.scrollTo(top, scrollLeft);
+    else if (viewport > 0 && top + m.rowHeight > scrollTop + viewport) this.scrollTo(top + m.rowHeight - viewport, scrollLeft);
+    this.renderWindow(false);
+    this.syncTabStop();
+    this.pool.find((slot) => slot.row === this.activeRow)?.tr.focus({ preventScroll: true });
+  }
+
+  private focusTarget(): FocusTarget | null {
+    const active = document.activeElement;
+    if (!active || !this.host.contains(active)) return null;
+    const col = active.closest('th')?.dataset.col;
+    if (col !== undefined) return { part: 'header', column: columnId(this.opts.columns[Number(col)], Number(col)), control: active.className };
+    const row = rowOf(active);
+    if (row < 0) return null;
+    return { part: active.tagName === 'TR' ? 'row' : 'toggle', row, key: this.opts.rowKey?.(row) };
+  }
+
+  private restoreFocus(target: FocusTarget): void {
+    let element: HTMLElement | null | undefined;
+    if (target.part === 'header') {
+      const col = this.opts.columns.findIndex((column, i) => columnId(column, i) === target.column);
+      element = this.table.tHead?.querySelector<HTMLElement>(`th[data-col="${col}"] .${target.control}`);
+    } else {
+      const slot = this.pool.find(({ row }) => target.key !== undefined && this.opts.rowKey?.(row) === target.key)
+        ?? this.pool.find(({ row }) => row === target.row);
+      element = target.part === 'row' ? slot?.tr : slot?.cells.find((cell) => cell.toggle)?.toggle;
+    }
+    if (element !== document.activeElement) element?.focus({ preventScroll: true });
   }
 
   /** Spacer rows stand in for windowed-out rows and exist only while they have height. */
@@ -340,7 +565,7 @@ class TableDom implements DomTableView {
       tr.remove();
       return;
     }
-    const td = tr.firstElementChild as HTMLElement;
+    const td = tr.cells[0];
     const h = `${height}px`;
     if (td.style.height !== h) td.style.height = h;
     if (tr.parentNode !== this.tbody) {
@@ -351,14 +576,12 @@ class TableDom implements DomTableView {
 
   private createRow(): RowSlot {
     const tr = document.createElement('tr');
-    if (this.opts.onRowClick) tr.tabIndex = 0;
     const cells = this.opts.columns.map((column): CellSlot => {
       const el = document.createElement(column.rowHeader ? 'th' : 'td');
       if (column.rowHeader) (el as HTMLTableCellElement).scope = 'row';
       tr.appendChild(el);
       return { el, kind: 'text', styled: false, titled: false };
     });
-    this.tbody.insertBefore(tr, this.bottomSpacer.parentNode === this.tbody ? this.bottomSpacer : null);
     return { tr, cells, row: -1 };
   }
 
@@ -372,9 +595,17 @@ class TableDom implements DomTableView {
     else if (info.kind === 'grandtotal') cls += ' k-grand';
     else if (o.striped && row % 2 === 1) cls += ' s';
     if (o.highlighted?.(row)) cls += ' hl';
+    const selected = o.selected?.(row) ?? false;
+    if (selected) cls += ' sel';
     if (tr.className !== cls) tr.className = cls;
+    if (o.onRowClick) tr.setAttribute('aria-selected', String(selected));
+    else {
+      tr.removeAttribute('aria-selected');
+      tr.removeAttribute('tabindex');
+    }
     tr.dataset.row = String(row);
     if (this.windowed) tr.setAttribute('aria-rowindex', String(this.headerRowCount + row + 1));
+    else tr.removeAttribute('aria-rowindex');
     for (let col = 0; col < slot.cells.length; col++) this.bindCell(slot.cells[col], row, col, info, o.getCell(row, col));
   }
 
@@ -387,8 +618,11 @@ class TableDom implements DomTableView {
       : (o.formatKinds ?? DEFAULT_FORMAT_KINDS).includes(info.kind) ? this.formatters[col] : null;
     const paint = formatter ? formatter(cell) : null;
     const text = paint?.showValue === false ? '' : cellText(cell, column);
-    const className = this.baseClass[col];
+    const picked = row >= 0 && (o.highlightedCell?.(row, col) ?? false);
+    const className = picked ? `${this.baseClass[col]} hl` : this.baseClass[col];
     if (el.className !== className) el.className = className;
+    if (picked && o.onRowClick) el.setAttribute('aria-selected', 'true');
+    else el.removeAttribute('aria-selected');
     if (slot.styled) {
       el.style.cssText = '';
       slot.styled = false;
@@ -434,24 +668,17 @@ class TableDom implements DomTableView {
     slot.pad!.style.display = expandable || !this.hierarchy ? 'none' : '';
     if (expandable) {
       slot.toggle!.setAttribute('aria-expanded', String(info.expanded !== false));
-      slot.toggle!.setAttribute('aria-label', `${info.expanded !== false ? 'Collapse' : 'Expand'} ${text}`);
+      slot.toggle!.setAttribute('aria-label', word(info.expanded !== false ? 'Collapse {name}' : 'Expand {name}', { name: text }));
     }
     if (slot.val!.textContent !== text) slot.val!.textContent = text;
   }
 
-  private hasHierarchy(): boolean {
-    const info = this.opts.measure?.rowInfo ?? this.opts.rowInfo;
-    if (!info) return false;
-    const count = this.opts.measure?.rowCount ?? this.opts.rowCount;
-    for (let i = 0; i < Math.min(count, 200); i++) if (info(i).expandable) return true;
-    return false;
-  }
 
   private bindBar(slot: CellSlot, paint: CellPaint, text: string, col: number, row: number): void {
     const o = this.opts;
     const bar = paint.bar!;
     const column = o.columns[col];
-    const track = barTrack(this.widths[col] ?? 0, this.style.metrics.paddingX, this.layout.valueWidths[col] ?? 0, column.align, paint.showValue !== false);
+    const track = barTrack(this.widths[col] ?? 0, this.style.metrics.paddingX, this.layout?.valueWidths[col] ?? 0, column.align, paint.showValue !== false);
     const left = track.left + bar.from * track.width;
     const width = Math.max(0, (bar.to - bar.from) * track.width);
     const fill = barFill(bar.color, track.overlay ? BAR_OVERLAY_ALPHA : BAR_LANE_ALPHA);
@@ -554,26 +781,36 @@ class TableDom implements DomTableView {
 
   private onBodyClick(event: MouseEvent): void {
     const target = event.target as Element | null;
-    const tr = target?.closest('tr');
-    const row = tr?.dataset.row == null ? -1 : Number(tr.dataset.row);
-    if (row < 0 || !Number.isFinite(row)) return;
+    const row = rowOf(target);
+    if (row < 0) return;
     if (target?.closest('.gtv-tog')) {
       this.opts.onToggle?.(row);
       return;
     }
-    const cell = target?.closest('td,th') as HTMLTableCellElement | null;
-    if (cell && this.opts.onRowClick) this.opts.onRowClick(row, cell.cellIndex, event);
+    const cell = target?.closest<HTMLTableCellElement>('td,th');
+    if (!cell || !this.opts.onRowClick) return;
+    // Releasing the mouse after dragging over text to copy it isn't a pick.
+    const text = document.getSelection();
+    if (text && !text.isCollapsed && this.host.contains(text.anchorNode)) return;
+    this.setActiveRow(row);
+    this.opts.onRowClick(row, cell.cellIndex);
   }
 
-  /** Selectable rows are focusable; Enter or Space selects like a click. */
+  /** On a selectable row, arrows move between rows and Enter or Space picks like a click. */
   private onBodyKey(event: KeyboardEvent): void {
-    if (event.key !== 'Enter' && event.key !== ' ') return;
-    const tr = event.target as HTMLElement | null;
-    if (!tr || tr.tagName !== 'TR' || !this.opts.onRowClick) return;
-    const row = Number(tr.dataset.row);
-    if (!Number.isFinite(row) || row < 0) return;
+    const { onRowClick, rowCount, rect } = this.opts;
+    if ((event.target as HTMLElement | null)?.tagName !== 'TR' || !onRowClick) return;
+    const row = rowOf(event.target);
+    if (row < 0) return;
+    const page = Math.max(1, Math.floor(rect.height / this.style.metrics.rowHeight) - this.headerRowCount - 1);
+    const moves: Record<string, number | undefined> = {
+      ArrowDown: row + 1, ArrowUp: row - 1, PageDown: row + page, PageUp: row - page, Home: 0, End: rowCount - 1,
+    };
+    const move = moves[event.key];
+    if (move !== undefined) this.focusRow(move);
+    else if (event.key === 'Enter' || event.key === ' ') onRowClick(row, 0);
+    else return;
     event.preventDefault();
-    this.opts.onRowClick(row, 0, event);
   }
 
   private mountSketch(height: number): void {
@@ -604,8 +841,8 @@ class TableDom implements DomTableView {
       hasFooter: Boolean(o.footerRow),
       rowHeaderSpan: o.frozenColumns ?? 0,
       metrics: this.style.metrics,
-      scrollLeft: this.host.scrollLeft || 0,
-      scrollTop: this.host.scrollTop || 0,
+      scrollLeft: this.scroll.left,
+      scrollTop: this.scroll.top,
     });
   }
 
@@ -622,6 +859,9 @@ class TableDom implements DomTableView {
     const headerHeight = this.headerRowCount * m.headerHeight;
     const viewTop = this.host.scrollTop || 0;
     const viewBottom = viewTop + (this.host.clientHeight || o.rect.height);
+    // Rows slide under the sticky header and footer; their text only counts where it can be read.
+    const bodyTop = viewTop + (o.stickyHeader === false ? 0 : headerHeight);
+    const bodyBottom = viewBottom - (o.footerRow ? m.rowHeight : 0);
     const info = o.rowInfo ?? defaultRowInfo;
     for (const slot of this.pool) {
       const row = slot.row;
@@ -644,7 +884,9 @@ class TableDom implements DomTableView {
           ? { x: actual.left - origin.x, y: actual.top - origin.y, width: actual.width, height: actual.height }
           : { x, y: o.rect.y + y - viewTop, width, height: m.rowHeight };
         if (countsAsMark(o, col, cell)) evidence.mark('cell', box.x, box.y, box.width, box.height, color, 1, o.rect, 1, background);
-        if (measured) recordDomLabels(o.labels, el, origin, background, 'data-label', undefined, o.rect);
+        if (measured && y >= bodyTop - 1 && y + m.rowHeight <= bodyBottom + 1) {
+          recordDomLabels(o.labels, el, origin, background, 'data-label', undefined, o.rect);
+        }
         x += width;
       }
     }
@@ -697,14 +939,24 @@ function columnClass(column: ViewColumn, index: number, frozen: number, windowed
   return classes.join(' ');
 }
 
-function spacerRow(columns: number): HTMLTableRowElement {
+function spacerRow(): HTMLTableRowElement {
   const tr = document.createElement('tr');
   tr.className = 'gtv-sp';
   tr.setAttribute('aria-hidden', 'true');
-  const td = document.createElement('td');
-  td.colSpan = Math.max(1, columns);
-  tr.appendChild(td);
+  tr.appendChild(document.createElement('td'));
   return tr;
+}
+
+/** The body row an event happened in, or -1. */
+function rowOf(target: EventTarget | null): number {
+  const row = (target as Element | null)?.closest('tr')?.dataset.row;
+  return row === undefined ? -1 : Number(row);
+}
+
+function hasHierarchy({ rowInfo, rowCount }: TableViewInput): boolean {
+  if (!rowInfo) return false;
+  for (let i = 0; i < Math.min(rowCount, 200); i++) if (rowInfo(i).expandable) return true;
+  return false;
 }
 
 function scrollbarWidth(): number {

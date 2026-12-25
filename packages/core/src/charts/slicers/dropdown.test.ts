@@ -168,6 +168,32 @@ describe('drawDropdown', () => {
     expect(document.body.querySelector('[role="listbox"]')).toBeNull();
   });
 
+  it('keeps the menu open and the keyboard on the trigger through picks and redraws', () => {
+    const spec = { type: 'dropdown', field: 'region', multiple: true, data: rows } as const;
+    const s = surface();
+    document.body.appendChild(s.overlay);
+    const context = ctx();
+    drawDropdown(s, spec, tokens, size, context);
+    const trigger = s.overlay.querySelector('button')!;
+    trigger.click();
+    const [west] = document.querySelectorAll<HTMLInputElement>('[role="listbox"] input');
+    west.focus(); // what clicking its label does
+    west.click();
+    expect(document.activeElement).toBe(trigger);
+
+    const more = [...rows, { region: 'South', sales: 1 }];
+    drawDropdown(s, { ...spec, data: more }, tokens, size, { ...context, sourceData: more });
+    const options = [...document.querySelectorAll('[role="listbox"] [role="option"]')];
+    expect(options.map((option) => option.textContent)).toEqual(['West', 'East', 'North', 'South']);
+    expect(options[0].getAttribute('aria-selected')).toBe('true');
+    expect(document.activeElement).toBe(trigger);
+    trigger.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowDown', bubbles: true }));
+    trigger.dispatchEvent(new KeyboardEvent('keydown', { key: ' ', bubbles: true }));
+    expect(context.store.get('region')).toMatchObject({ values: ['West', 'East'] });
+    trigger.dispatchEvent(new KeyboardEvent('keydown', { key: 'Tab', bubbles: true }));
+    expect(document.querySelector('[role="listbox"]')).toBeNull();
+  });
+
   it('windows high-cardinality menus while preserving option counts for assistive tech', () => {
     const many = Array.from({ length: 500 }, (_, i) => ({ region: `Region ${i}` }));
     const spec = { type: 'dropdown', field: 'region', data: many } as const;

@@ -17,11 +17,12 @@ const instance = render('#chart', {
 });
 ```
 
-- **`type`** is the discriminator. One of 27 chart and slicer types:
+- **`type`** is the discriminator. One of 35 chart and slicer types:
   `line`, `area`, `bar`, `scatter`, `combo`, `histogram`, `pie`, `heatmap`, `funnel`,
   `kpi`, `treemap`, `gauge`, `bullet`, `calendarHeatmap`, `waterfall`, `slope`,
-  `dumbbell`, `table`, `matrix`, `box`, `sankey`, `choropleth`, `dropdown`,
-  `search`, `list`, `range`, `dateRange`.
+  `dumbbell`, `table`, `matrix`, `box`, `violin`, `sankey`, `network`, `choropleth`, `radar`,
+  `gantt`, `sunburst`, `candlestick`, `bubbleMap`, `radialBar`, `dropdown`, `search`,
+  `list`, `range`, `dateRange`.
 - **`data`** is a tidy/row‑oriented array of records (`Array<Record<string, unknown>>`).
   The same long‑format table feeds every chart; you select fields via `encoding`
   (cartesian charts) or via explicit field lists (`table`, `matrix`).
@@ -39,26 +40,29 @@ Runnable JSON for every chart type lives in [`docs/examples/`](./examples).
 - [Annotations (reference lines, bands, zones, points)](#annotations-reference-lines-bands-zones-points)
 - [Self-explaining charts (summaries & auto-insights)](#self-explaining-charts-summaries--auto-insights)
 - [Trendlines (regression overlays)](#trendlines-regression-overlays)
+- [Data labels](#data-labels)
 - [Faceting (small multiples)](#faceting-small-multiples)
 - [Chart types](#chart-types)
   - [line](#line) · [area](#area) · [bar](#bar) · [scatter](#scatter) · [combo](#combo) · [histogram](#histogram) · [pie](#pie)
   - [heatmap](#heatmap) · [kpi](#kpi) · [table](#table) · [matrix](#matrix)
-  - [box](#box) · [funnel](#funnel) · [sankey](#sankey) · [choropleth](#choropleth)
+  - [box](#box) · [violin](#violin) · [funnel](#funnel) · [sankey](#sankey) · [network](#network) · [choropleth](#choropleth)
   - [treemap](#treemap) · [gauge](#gauge) · [bullet](#bullet) · [calendarHeatmap](#calendarheatmap)
   - [waterfall](#waterfall) · [slope](#slope) · [dumbbell](#dumbbell)
   - [radar](#radar) · [gantt](#gantt) · [sunburst](#sunburst) · [candlestick](#candlestick) · [bubbleMap](#bubblemap) · [radialBar](#radialbar)
 - [Slicers](#slicers)
   - [dropdown](#dropdown) · [search](#search) · [list](#list) · [range](#range) · [dateRange](#daterange)
 - [Interactivity (selection · highlight · filter)](#interactivity-selection--highlight--filter)
+  - [Brushing and hovering](#brushing-and-hovering) · [Zooming and panning](#zooming-and-panning)
 - [Dashboards](#dashboards)
 - [Conditional formatting](#conditional-formatting)
 - [Themes](#themes)
 - [Sketch (hand-drawn) mode](#sketchconfig)
 - [Debug mode](#debugconfig)
 - [Format mini‑language](#format-mini-language)
+- [Languages (`locale`)](#languages-locale)
 - [Enumerations](#enumerations)
 - [Runtime API](#runtime-api)
-  - [Validation & linting](#validation--linting) · [Self-repairing specs](#self-repairing-specs) · [Render report](#render-report) · [Performance](#performance) · [Animation](#animation)
+  - [Live data](#live-data) · [Exporting](#exporting) · [Validation & linting](#validation--linting) · [Self-repairing specs](#self-repairing-specs) · [Render report](#render-report) · [Performance](#performance) · [Animation](#animation)
 - [Accessibility](#accessibility)
 
 ---
@@ -70,13 +74,14 @@ Shared by **all** chart types.
 | Field | Type | Default | Notes |
 | --- | --- | --- | --- |
 | `data` | `Datum[]` | — | Row‑oriented records. Required for data-backed charts/tables; optional for literal-value `kpi`, `gauge`, and `bullet` specs. |
-| `transform` | `Transform[]` | — | Declarative pipeline that reshapes `data` **before** charting (aggregate, bin, filter, fold, timeUnit). See [Transforms](#transforms). |
+| `transform` | `Transform[]` | — | Declarative pipeline that reshapes `data` **before** charting: group, filter, compute, sort, rank, pivot, join and more. See [Transforms](#transforms). |
 | `theme` | `'light' \| 'dark' \| ThemeOverride` | `'light'` | Theme name or a partial override (see [Themes](#themes)). |
-| `palette` | `'graphein' \| 'colorblind' \| 'bright' \| 'muted' \| string[]` | theme palette | Categorical series palette selector, or explicit colors cycled across series. |
+| `locale` | `string \| { tag?, words? }` | English | Language of numbers, dates and month names: `'de-DE'`, `'fr'`, `'ja-JP'`. `words` translates what charts write themselves (see [Languages](#languages-locale)). |
+| `palette` | `'graphein' \| 'colorblind' \| 'bright' \| 'muted' \| string[] \| Record<string, string>` | theme palette | Categorical palette name, a list of colors, or a color per value of the field that splits the chart: `{ "Won": "green", "Lost": "#dc2626" }`. Values a map leaves out take theme colors. A palette of 8 or more colors continues with generated hues, so every series keeps its own color; a shorter list repeats. |
 | `dimensions` | `{ width?, height?, autoResize? }` | responsive | Omit `width`/`height` to fill the container and track resizes. |
 | `title` | `string \| TitleConfig` | — | `string`, or `{ text, subtitle?, align? }`. |
 | `description` | `string` | auto | Accessible alt text. Used verbatim as the chart's `aria-label`; auto‑synthesized from type/title/data when omitted (see [Accessibility](#accessibility)). |
-| `legend` | `LegendConfig \| boolean` | auto | `false` hides it; `{ show?, position?, title?, interactive?, param? }`. `interactive:true` lets legend swatch clicks publish visible series as `{ kind:'set', field:<series field>, values:[...] }` (shift/alt-click isolates); `param` defaults to the series field. `position`: `top \| right \| bottom \| left`. |
+| `legend` | `LegendConfig \| boolean` | auto | `false` hides it; `{ show?, position?, title?, interactive?, param? }`. `title` says what the entries are. `interactive:true` lets legend swatch clicks publish visible series as `{ kind:'set', field:<series field>, values:[...] }` (shift/alt-click isolates); `param` defaults to the series field. `position`: `top \| right \| bottom \| left`. |
 | `tooltip` | `TooltipConfig \| boolean` | `true` | `false` (or `{ show: false }`) disables hover tooltips. `{ focus: false }` keeps the tooltip but stops hover from receding the marks that aren't under the pointer (see [Hover & focus](#hover--focus)). |
 | `axes` | `{ x?: AxisConfig, y?: AxisConfig }` | auto | Per‑axis overrides (cartesian charts). |
 | `animation` | `AnimationConfig \| boolean` | on | Brief entrance on first render. `false` disables; `{ enabled?, duration?, easing? }`. Honors `prefers-reduced-motion` (see [Animation](#animation)). |
@@ -85,8 +90,8 @@ Shared by **all** chart types.
 | `sketch` | `boolean \| SketchConfig` | `false` | Render with the hand‑drawn ("sketch") look — wobbly outlines, hachure fills, and a handwriting font (see [`SketchConfig`](#sketchconfig)). |
 | `debug` | `boolean \| DebugConfig` | `false` | Replace the chart with a **debug view** — live preview + resolved spec + data sample + validation + report + summary (see [`DebugConfig`](#debugconfig)). |
 | `params` | `SelectionParam[]` | — | Named selections this visual **publishes** (click/brush/slicer). See [Interactivity](#interactivity-selection--highlight--filter). |
-| `highlight` | `HighlightConfig \| HighlightConfig[]` | — | Emphasize rows matching a param; dim the rest. An array unions sources. |
-| `filter` | `FilterClause[]` | — | Subset rows to those matching **every** clause (a `{ param }` or a literal predicate). |
+| `highlight` | `HighlightConfig \| HighlightConfig[]` | — | Emphasize rows matching a param; dim the rest. An array unions sources. Tables and matrices tint the matches. |
+| `filter` | `FilterClause[]` | — | Subset rows to those matching **every** clause (a `{ param }` or a literal predicate). Params narrow the rows before `transform`; literals apply after it. |
 
 ### `TitleConfig`
 
@@ -103,9 +108,12 @@ Shared by **all** chart types.
 | `grid` | `boolean` | Toggle gridlines for this axis. |
 | `ticks` | `number` | Approximate tick count (a hint, not exact). |
 | `tickValues` | `number[]` | Explicit tick positions. |
-| `format` | `string` | [Format hint](#format-mini-language) for tick labels. |
+| `format` | `string` | [Format hint](#format-mini-language) for tick labels. Defaults to the channel's `format`, without its decimals where every tick is a whole number (`'$,.2f'` reads `'$2,000'` on an axis of thousands). |
 | `labels` | `boolean` | Show/hide tick labels. |
 | `labelAngle` | `number` | X‑axis only. Tick‑label rotation in degrees (`0`/`45`/`90`). Omit for **auto**: dense categorical labels rotate to 45° so all stay visible instead of being thinned. |
+
+`axes.y2` takes the same fields for the right‑hand axis of a [`combo`](#combo). Its gridlines
+are off unless `grid: true`.
 
 ### `SketchConfig`
 
@@ -201,16 +209,17 @@ columns onto visual **channels** through `encoding`.
 | --- | --- | --- |
 | `x` | line, area, bar, scatter, heatmap | Horizontal position. |
 | `y` | line, area, bar, scatter, heatmap | Vertical position. |
-| `y2` | area | Upper bound for ranged/band marks. |
-| `color` | heatmap, pie, choropleth | Continuous color (heatmap/choropleth) or slice color (pie). |
+| `y2` | bar, area | The other end of a range: a bar floats between `y` and `y2`, an area fills between them. |
+| `yMin`, `yMax` | line, area, bar, scatter | Uncertainty around `y`: a shaded band on lines and areas, error bars on bars and points. |
+| `color` | scatter, bar, heatmap, pie, maps, treemap | Names split the data into colored groups; numbers shade the marks along a ramp with a gradient legend. Set `type` to choose (`'nominal'` for numeric codes such as cluster ids). |
 | `size` | scatter | Bubble radius. |
 | `series` | line, area, bar, box | Splits data into multiple series (multi‑line, grouped/stacked bars, stacked areas, grouped boxes). |
 | `theta` | pie | Angular measure (the slice value). |
-| `source` | sankey | Link source node (one row per link). |
-| `target` | sankey | Link target node. |
-| `value` | sankey | Flow magnitude (ribbon/node thickness). |
+| `source` | sankey, network | Link source node (one row per link). |
+| `target` | sankey, network | Link target node. |
+| `value` | sankey, network | Flow magnitude (ribbon/node thickness), or link weight (line width). |
 | `key` | choropleth | Joins a data row to a map feature. |
-| `label` | any | Text/label channel. |
+| `label` | line, area, bar, scatter, bubbleMap | A column that names each mark. Printed beside it (see [Data labels](#data-labels)) and shown as the tooltip title of a point. |
 
 ### `FieldDef`
 
@@ -218,7 +227,7 @@ columns onto visual **channels** through `encoding`.
 | --- | --- | --- |
 | `field` | `string` | **Required.** Column name. Dotted paths (`a.b`) read nested values. |
 | `type` | `FieldType` | `quantitative \| temporal \| ordinal \| nominal`. Inferred from the data when omitted. |
-| `aggregate` | `AggOp` | Aggregation when grouping (e.g. `sum` of `sales`). See [enums](#enumerations). |
+| `aggregate` | `AggOp` | Combine rows into one mark for each combination of the channels without an `aggregate`. See [Aggregating on a channel](#aggregating-on-a-channel). |
 | `title` | `string` | Axis/legend title override. |
 | `format` | `string` | [Format hint](#format-mini-language) for labels/tooltips. |
 | `scale` | `ScaleConfig` | Per‑channel scale overrides (see below). |
@@ -231,6 +240,8 @@ columns onto visual **channels** through `encoding`.
 > `Z`/offset parse in local time; `YYYY` is local Jan 1. Date-only range bounds
 > cover whole local periods, so `max:"2024-01-31"` includes all of Jan 31.
 > Strict calendar validation rejects impossible dates such as `"2024-02-30"`.
+> A *number* in a temporal field is epoch milliseconds, so the year `2024` typed
+> `temporal` lands in January 1970. Type year numbers `quantitative` or pass `"2024"`.
 
 ---
 
@@ -240,14 +251,25 @@ columns onto visual **channels** through `encoding`.
 
 | Field | Type | Applies to | Notes |
 | --- | --- | --- | --- |
-| `type` | `'linear' \| 'log' \| 'time' \| 'band' \| 'point'` | x/y | Override the inferred scale type. |
-| `domain` | `[number, number] \| string[]` | x/y/color | Explicit domain; numbers for continuous, strings for categorical. |
-| `nice` | `boolean` | continuous | Round the domain to nice tick values. |
+| `type` | `'linear' \| 'log' \| 'sqrt' \| 'pow' \| 'symlog' \| 'time' \| 'band' \| 'point'` | x/y | Override the inferred scale type. |
+| `domain` | `[number, number] \| string[]` | x/y/color | Explicit domain: `[min, max]` for a continuous channel, or a list of category names (any length) that sets their order and leaves out the rest. A descending pair such as `[100, 0]` draws the axis reversed. |
+| `nice` | `boolean` | continuous | Round the domain to nice tick values. On by default for numbers; opt in for `log` and time. |
 | `zero` | `boolean` | continuous | Force the domain to include 0. |
 | `clamp` | `boolean` | continuous | Clamp out‑of‑domain values into range. |
 | `padding` | `number` (0..1) | band/point | Inter‑category padding. |
-| `base` | `number` | log | Log base. |
+| `base` | `number` | `log` | Log base (default 10). |
+| `exponent` | `number` | `pow` | Power applied to the values (default 1; `sqrt` is 0.5). |
+| `constant` | `number` | `symlog` | Where the scale turns from linear to logarithmic (default 1). Raise it to keep more of the range around zero linear. |
 | `reverse` | `boolean` | any | Reverse the output range. |
+
+Choosing a type: `log` for positive values over several orders of magnitude,
+`symlog` for the same with zeros or negative values, `sqrt` to soften large values
+such as populations. On a log axis bars start a little below the smallest value, so
+the smallest bar stays visible. Tick values never fall outside an explicit domain,
+and are never closer together than `format` can show (`d` gives whole numbers).
+
+The same scales are available in code:
+`continuousScale({ type, domain, range, base?, exponent?, constant?, clamp?, reverse? })`.
 
 ---
 
@@ -273,30 +295,50 @@ do the shaping. Encodings may reference columns the pipeline produces.
 
 Steps run in array order. Each step carries **exactly one** operator key. The
 pipeline is pure (it never mutates `data`) and is also exported standalone as
-`applyTransforms(transforms, data)`. It runs **before** any selection cross‑filter.
+`applyTransforms(transforms, data)`. Every `field` accepts a dotted path (`metrics.sales`).
+Selections narrow the source rows **before** it runs, so a cross‑filtered chart
+re‑aggregates what is left (its groups keep their unfiltered order). A selection on a
+column only the pipeline produces, and every literal `filter` clause, applies to its
+output instead.
 
 | Operator | Shape | Notes |
 | --- | --- | --- |
 | `aggregate` | `{ aggregate: AggregateOp[], groupby?: string[] }` | Group rows and summarize. Omit `groupby` to collapse to one row. |
-| `bin` | `{ bin: string, as: string \| [string,string], maxbins?, step?, extent?, nice? }` | Bucket a numeric field. `as` as a `[start,end]` pair captures both edges (drives the histogram). |
 | `filter` | `{ filter: FilterPredicate }` | Keep rows matching a JSON predicate. |
-| `fold` | `{ fold: string[], as?: [string,string] }` | Wide → long: gather columns into key/value rows (`as` defaults to `['key','value']`). |
-| `timeUnit` | `{ timeUnit: TimeUnit, field: string, as: string }` | Truncate a timestamp to a calendar unit start (writes a `Date`). |
 | `calculate` | `{ calculate: string, as: string }` | Derive a column from a safe expression (see [`calculate`](#calculate-expressions)). |
+| `timeUnit` | `{ timeUnit: TimeUnit, field: string, as: string, utc? }` | Reduce a timestamp to a calendar period, or to a repeating unit such as the weekday. |
+| `bin` | `{ bin: string, as: string \| [string,string], maxbins?, step?, extent?, nice? }` | Bucket a numeric field. `as` as a `[start,end]` pair captures both edges (drives the histogram). |
+| `sort` | `{ sort: { field, order? } \| [...] }` | Order the rows, and with them the categories on an axis. |
+| `limit` | `{ limit: number, groupby? }` | Keep the first rows, overall or per group. |
+| `top` | `{ top: number, field, by?, op?, other?, groupby? }` | Largest categories, with the rest rolled into "Other". |
+| `window` | `{ window: WindowOp[], groupby?, sort? }` | Running totals, moving averages, ranks, changes, shares. |
+| `fold` | `{ fold: string[], as?: [string,string] }` | Wide → long: gather columns into key/value rows (`as` defaults to `['key','value']`). |
+| `pivot` | `{ pivot: string, value: string, groupby: string[], op? }` | Long → wide: one column per value of `pivot`. |
+| `lookup` | `{ lookup: string, from: { data, key, fields }, as? }` | Copy columns from a second table by key. |
+| `impute` | `{ impute: string, key: string, groupby?, method?, value? }` | Fill missing combinations and values. |
+| `density` | `{ density: string, groupby?, bandwidth?, extent?, steps?, as? }` | Smooth distribution curve (kernel density). |
+| `parse` | `{ parse: { [column]: ParseKind } }` | Read text as numbers or dates, in place. |
 
 ### `AggregateOp`
 
 | Field | Type | Notes |
 | --- | --- | --- |
-| `op` | `AggOp` | `sum \| mean \| avg \| min \| max \| count \| countDistinct \| median \| first \| last`. |
+| `op` | `AggOp` | `sum`, `mean`/`avg`, `median`, `mode`, `min`, `max`, `range`, `count`, `countDistinct`, `first`, `last`, `stdev`, `variance`, `p10`, `p25`, `p75`, `p90`, `p95`, `p99`. |
 | `field` | `string` | Source column. Omit only for `count`. |
 | `as` | `string` | Output column. |
 
+Missing values are skipped. `first`, `last`, `min`, `max` and `mode` return the value
+itself, so they also work on text and dates. `stdev` and `variance` are sample
+statistics (n − 1) and need two values; percentiles interpolate linearly.
+
 ### `FilterPredicate`
 
-A leaf predicate tests one `field`; `and` / `or` / `not` compose them. Comparisons
-coerce numerically (numbers first, then dates), so temporal bounds work as ISO
-strings.
+A leaf predicate tests one `field`; `and` / `or` / `not` compose them. Two numbers
+(or numeric strings) compare as numbers, anything else as dates, so temporal bounds
+work as ISO strings. A date-only bound names its whole period: `lte: "2024-03"` keeps
+all of March, `gt: "2024-03"` starts in April, and `range: ["2024-01", "2024-03"]` is
+the full first quarter. Against dates, a bare `2024` is that year. `equals`, `ne` and
+`oneOf` match a `Date` and the equivalent string. Either end of `range` may be `null`.
 
 - Leaf on a `field`: one of `equals`, `ne`, `oneOf`, `range: [lo,hi]`, `contains`,
   `gt`, `gte`, `lt`, `lte`, or `valid: boolean` (drops null/NaN when `true`).
@@ -311,12 +353,97 @@ strings.
 
 ### `TimeUnit`
 
-`year · quarter · month · week · day · hour · minute · second`. Truncates to the
-start of the unit so rows aggregate by period without manual date math:
+`year · quarter · month · week · day · hour · minute · second` truncate to the start
+of the period (a `Date`), so rows aggregate by period without manual date math:
 
 ```json
 { "timeUnit": "month", "field": "date", "as": "month" }
 ```
+
+Repeating units compare periods with each other: `weekday` ("Mon"), `monthName`
+("Jan"), `quarterName` ("Q1"), `dayOfMonth` (1–31) and `hourOfDay` (0–23). They also
+put the rows in calendar order, so an axis reads Mon … Sun rather than A–Z:
+
+```json
+[ { "timeUnit": "weekday", "field": "date", "as": "day" },
+  { "aggregate": [ { "op": "mean", "field": "visits", "as": "visits" } ], "groupby": ["day"] } ]
+```
+
+Timestamps are read in the viewer's time zone. `utc: true` reads them in UTC, so the
+buckets are the same everywhere; strings without a zone are unaffected.
+
+### `sort`, `limit` and `top`
+
+```json
+[ { "sort": { "field": "sales", "order": "descending" } }, { "limit": 10 } ]
+```
+
+`order` is `ascending` (default) or `descending`. Numbers and dates sort by value,
+month and weekday names in calendar order, other text naturally ("Item 2" before
+"Item 10"). Missing values go last either way; ties keep their order.
+
+`limit` cuts rows. To keep a chart readable without losing the total, use `top`:
+
+```json
+{ "top": 5, "field": "country", "by": "sales" }
+```
+
+It aggregates `by` with `op` (default `sum`; without `by` it counts rows into
+`count`), keeps the largest categories and combines the others into one `Other` row,
+which comes last. `other: "Rest"` renames that row and `other: false` drops it. With
+`groupby`, categories are ranked over all groups and reported in each.
+
+### `window`
+
+Adds columns computed along the rows of each `groupby` group in `sort` order. Rows are
+neither removed nor reordered, and later operations can use earlier results.
+
+```json
+{ "window": [ { "op": "movingAverage", "field": "visits", "frame": 7, "as": "avg7" } ],
+  "groupby": ["site"], "sort": { "field": "date" } }
+```
+
+| `op` | Result |
+| --- | --- |
+| `cumsum` | Running total. |
+| `movingAverage` | Mean over `frame`: that many trailing rows, or `[before, after]`. Shorter at the edges. |
+| `rank`, `denseRank` | 1 for the largest `field` (without one, the first by `sort`). Ties share a rank; `denseRank` leaves no gaps. |
+| `rowNumber` | Position, starting at 1. |
+| `lag`, `lead` | Value `offset` rows before / after (default 1). |
+| `delta`, `pctChange` | Change since `offset` rows before; `pctChange` is a fraction (0.1 is +10%). |
+| `share` | Fraction of the group total. |
+
+### `pivot`, `lookup` and `impute`
+
+- **`pivot`** is the inverse of `fold`: `{ "pivot": "year", "value": "sales", "groupby": ["region"] }`
+  gives one row per region with a column per year, `null` where nothing matched.
+- **`lookup`** joins a second table: `{ "lookup": "code", "from": { "data": [...], "key": "id", "fields": ["name"] } }`
+  copies `name` from the first row whose `id` equals `code`. Unmatched rows stay, with `null`.
+- **`impute`** gives every `groupby` group a row for each `key` value in the data and
+  fills `impute` where it is missing: with `value`, or by `method` `previous`, `linear`
+  (interpolated) or `mean`. Use it so a stacked area or a line has no accidental gaps.
+
+### `density`
+
+`{ "density": "ms", "groupby": ["team"] }` replaces the rows with points of a smooth
+curve per group, in columns `value` and `density` (rename with `as`). Draw them with an
+`area` or `line`. Each curve has area 1. `bandwidth` controls the smoothness.
+
+### `parse`
+
+`{ "parse": { "price": "number", "day": "dayFirst" } }` replaces the text in each column with
+what it says. Put it first: selections then compare numbers and dates, not text.
+
+| Kind | Reads |
+| --- | --- |
+| `number` | `$1,200` · `12%` (0.12) · `1.2M` · `(45)` (−45) · `45 kg` · `1'200.50` |
+| `decimalComma` | The same with a decimal comma: `1.234,50 €` · `1 234,5` |
+| `date` | Any date a temporal field reads, Unix seconds or milliseconds, `20240131`, spreadsheet day numbers |
+| `dayFirst` | `31/01/2024` · `31-01-24` |
+
+`N/A`, `-` and similar become `null`. Text that does not read that way stays as it is and is
+reported, as is a value in another unit than the rest of its column (`2 GB` among `MB`). Codes
+such as `007` are not numbers.
 
 ### `calculate` expressions
 
@@ -338,19 +465,47 @@ Supported:
 - **Member access:** `datum.field` and `datum['field']` (prototype keys are blocked).
 - **Functions:** `abs round floor ceil trunc sign sqrt exp log log10 log2 pow min
   max number isFinite isNaN str lower upper trim length substring replace contains
-  startsWith endsWith concat coalesce if year month day hours minutes`. No
-  `now()`/`random()` — transforms stay deterministic.
+  startsWith endsWith concat coalesce if year quarter month day weekday hours minutes
+  dateDiff dateAdd format`. No `now()`/`random()` — transforms stay deterministic.
+- **Dates:** `dateDiff(from, to, unit?)` measures `to − from` in `unit`s (default
+  `'day'`), fractional up to weeks and in whole elapsed months, quarters or years.
+  `dateAdd(date, n, unit)` clamps to the end of the month (Jan 31 + 1 month is Feb 29).
+  `weekday` is 1 for Monday to 7 for Sunday. `format(value, '%b %Y')` takes any
+  [format hint](#format-mini-language). A date joined to text reads `2024-05-03`.
 - **Limits:** expressions may be at most 10,000 characters and 100 nested levels.
   Unknown functions and wrong arity are validation errors, not render-time throws.
 
-> **Note:** Aggregation is chart-specific. KPI/gauge/bullet ValueRefs aggregate
-> values (sum by default); matrix uses `values[].op`; pie honors
-> `encoding.theta.aggregate` (sum by default), and funnel sums each stage.
-> Cartesian channels plot rows as supplied: use an explicit `transform`
-> `aggregate` step when you want one row per mark.
+### Aggregating on a channel
 
-Validation also shape-checks every present encoding channel, FieldDef, scale and
-ValueRef; unknown nested property names are warnings with did-you-mean guidance.
+Charts draw one mark per row unless a channel says how to combine them:
+
+```jsonc
+"encoding": {
+  "x": { "field": "region" },
+  "y": { "field": "sales", "aggregate": "sum" },     // one bar per region
+  "series": { "field": "channel" }                   // … and channel
+}
+```
+
+Rows that agree on every channel without an `aggregate`, and on the facet, become one
+mark. This happens last, after `transform` and filters, so a dashboard slicer on a column
+the chart doesn't show still narrows what is counted. Several channels can aggregate, each
+in its own way: `yMin` and `yMax` with `p10` and `p90` draw a band around a median, and
+`open`/`high`/`low`/`close` with `first`/`max`/`min`/`last` build candles from trades. An
+untitled axis is named after the operation ("Average sales").
+
+- Pie, funnel, treemap, sunburst, radialBar, network and calendarHeatmap combine repeated
+  keys anyway and sum by default; `aggregate` picks another operation.
+- Histogram, box and violin charts describe raw rows and ignore it.
+- A combo applies it when every layer sets one and none is split into `series`.
+- KPI, gauge and bullet values aggregate through their `ValueRef`, matrices through
+  `values[].op`.
+
+Use a `transform` instead when you also need to sort, rank or derive columns from the result.
+
+Validation follows the columns through the pipeline: a field that an earlier step
+removed is reported with the columns that remain. See [Validation](#validation--linting)
+for how unknown properties are handled.
 `filter` leaves may contain only one comparison operator (use `range` or compose
 with `and`), bin params require integer `maxbins >= 1`, finite positive `step`, and
 finite increasing `extent`, and ValueRef aggregates for `kpi`/`gauge`/`bullet` use
@@ -363,7 +518,7 @@ throwing. Repair JSON Patches follow RFC 6901/6902 index rules, reject
 
 ## Annotations (reference lines, bands, zones, points)
 
-Cartesian charts (`line`, `area`, `bar`, `scatter`, `box`) accept an optional
+Cartesian charts (`line`, `area`, `bar`, `scatter`, `box`, `violin`, `combo`, `histogram`) accept an optional
 `annotations: Annotation[]` — reference lines, shaded bands, threshold zones, and labeled
 points drawn over the plot. They're declarative data (no callbacks) and ship as overlay
 marks plus an HTML label layer, so an agent can call out a target, SLA, safe range, or a
@@ -387,6 +542,7 @@ specific data point in one field.
 | --- | --- | --- | --- |
 | `type` | `'line' \| 'band' \| 'zone' \| 'point'` | inferred | Omit to infer: `line` when `value` is set, `band` when `from`/`to` are set. `zone` is a semantic alias for a threshold band; `point` marks a single `(x, y)` coordinate. |
 | `axis` | `'x' \| 'y'` | `'y'` | `y` draws a horizontal line / full‑width band; `x` draws a vertical line / full‑height band. |
+| `scale` | `'left' \| 'right'` | `'left'` | Which value axis a `y` value is measured on in a dual‑axis `combo`. |
 | `value` | `number \| string \| Date` | — | Reference value for a `line` (matches the chosen axis). |
 | `from`, `to` | `number \| string \| Date` | — | Span extents for a `band`/`zone`. |
 | `x`, `y` | `number \| string \| Date` | — | Data coordinates for a `point` callout (matching the x/y axes). |
@@ -397,6 +553,10 @@ specific data point in one field.
 | `strokeDash` | `number[]` | dashed | Dash pattern; `[]` is solid. |
 | `fillOpacity` | `number` | `0.12` | Band/zone fill opacity (0..1). |
 | `labelPosition` | `'start' \| 'middle' \| 'end'` | `'end'` | Where the label anchors along a line/band. |
+
+The axis makes room for reference marks that lie beyond the data, so a target nobody has
+reached yet is still visible. A band that runs far past the data (`from: 80, to: 100000`)
+only adds a glimpse of where it starts. An explicit `scale.domain` is never widened.
 
 Validation rules: a `line` needs `value`; a `band`/`zone` needs both `from` and `to`;
 `value` and `from`/`to` are mutually exclusive; values must be scalars (number, string,
@@ -412,7 +572,8 @@ out — deterministically, with no LLM. Two surfaces share one pure analysis cor
 
 **`summarize(spec): string`** — a one-line natural-language summary of what the numbers say
 (trend + net change, the largest/smallest category and its share, scatter correlation, a
-value vs. its target). It doubles as alt-text and is attached to every render report:
+value vs. its target). It describes what is drawn: rows after `transform` and literal
+`filter` clauses, in x-axis order. It doubles as alt-text and is attached to every render report:
 
 ```ts
 import { summarize, render } from 'graphein';
@@ -447,16 +608,21 @@ series. Auto-insight annotations merge with any explicit `annotations` you provi
 
 ## Trendlines (regression overlays)
 
-`trendline: boolean | TrendlineConfig` — overlay a **linear line of best fit** on a
-`scatter`, `line`, or `area` chart. The library computes the ordinary-least-squares
-regression from the plotted rows, so an agent never derives slope/intercept coordinates by
-hand — it just declares intent. A trendline needs a **continuous or temporal x-axis**;
-asking for one on a categorical/band chart (e.g. `bar`) is a no-op warning.
+`trendline: boolean | TrendlineConfig` — overlay a **curve of best fit** on a `scatter`,
+`line`, or `area` chart, optionally with a confidence band and a forecast. The library
+computes the fit from the plotted rows, so an agent never derives coefficients or
+coordinates by hand — it just declares intent. A trendline needs a **continuous or
+temporal x-axis**; asking for one on a categorical/band chart (e.g. `bar`) is a no-op
+warning.
 
 ```ts
-{ type: 'scatter', data: rows, encoding: { /* … */ }, trendline: true }            // one fit
+{ type: 'scatter', data: rows, encoding: { /* … */ }, trendline: true }            // one linear fit
 { type: 'scatter', data: rows, encoding: { /* … */, color: { field: 'group' } },
   trendline: { label: true } }                                                      // a fit per group + R²
+{ type: 'line', data: monthly, encoding: { /* … */ },
+  trendline: { forecast: 6, confidence: true } }                                    // six months ahead, 95% band
+{ type: 'line', data: daily, encoding: { /* … */ },
+  trendline: { method: 'movingAverage', window: 28 } }
 ```
 
 When the chart splits into multiple series (a `color`/`series` channel), Graphein fits one
@@ -468,15 +634,50 @@ end and stack apart when several fits end close together.
 
 | `TrendlineConfig` | Type | Default | Notes |
 | --- | --- | --- | --- |
-| `method` | `'linear'` | `'linear'` | Fit method (ordinary least squares). |
+| `method` | `'linear' \| 'polynomial' \| 'exponential' \| 'logarithmic' \| 'power' \| 'loess' \| 'movingAverage'` | `'linear'` | The first five are least-squares regressions. `loess` (local regression) and `movingAverage` follow the data without assuming a formula. |
+| `degree` | `number` | `2` | Degree of a `polynomial`, 2 to 6. |
+| `span` | `number` | `0.3` | Share of the rows each `loess` point is fitted to. Lower follows the data more closely. |
+| `window` | `number` | `7` | Rows a `movingAverage` covers: each one and those before it. |
+| `confidence` | `boolean \| number` | — | Shade the confidence interval of the fitted curve: `true` for 95%, or a level such as `0.9`. Regressions only. |
+| `forecast` | `number` | — | Extend the curve this many steps past the data; a step is the typical gap between x values. The axes grow to fit. Regressions only. |
 | `groupBy` | `boolean` | auto | Fit per series group. Defaults `true` when the chart has multiple series, else one overall fit. |
-| `label` | `boolean` | `false` | Draw an `R²=…` label at the end of each line. |
+| `label` | `boolean` | `false` | Label the end of each curve with its `R²` (a moving average states its window). |
 | `color` | `string` | series color | Override the line color (drawn opaque; the default color is slightly translucent). |
 | `strokeWidth` | `number` | `1.5` | Line width in px. |
 | `strokeDash` | `number[]` | `[6, 4]` (dashed) | Dash pattern; `[]` draws a solid line. |
 
 `trendline: true` is shorthand for `{ method: 'linear' }`. The overlay is purely derived —
-no rows are added to your data, keeping the spec declarative and validatable.
+no rows are added to your data, keeping the spec declarative and validatable. Rows a
+logarithm can't take (zero or negative values) are left out of `exponential`,
+`logarithmic` and `power` fits.
+
+---
+
+## Data labels
+
+`labels: boolean | DataLabels` — print values on the marks of a `bar`, `line`, `area` or
+`scatter`. Labels that would collide or not fit are left out and counted in the render
+report, and the axes keep room for the ones past the outermost marks, so `labels: true` is
+safe on any data.
+
+```ts
+{ type: 'bar', data, encoding, labels: true }                                       // the value past each bar's end
+{ type: 'bar', data, encoding, stack: true, labels: { totals: true } }              // segments, and each stack's total
+{ type: 'line', data, encoding, labels: { points: 'last', content: 'series' } }     // name lines directly, no legend
+{ type: 'scatter', data, encoding: { x, y, label: { field: 'country' } } }          // name the points
+```
+
+| `DataLabels` | Type | Default | Notes |
+| --- | --- | --- | --- |
+| `show` | `boolean` | `true` | Master toggle. |
+| `content` | `'value' \| 'percent' \| 'series' \| 'series-value'` | `'value'` | `percent` is the share of the stack (the default when `stack` is `'normalize'`), or of the series when bars aren't stacked. An `encoding.label` column takes precedence. |
+| `points` | `'all' \| 'last' \| 'ends' \| 'extremes'` | `'all'` | Which points of each line or area to label. `last` with a series name replaces the legend. |
+| `placement` | `'auto' \| 'inside' \| 'outside'` | `'auto'` | Bars: past the end when there is room, inside otherwise. Stacked segments are always labelled inside. |
+| `format` | `string` | the `y` format | [Number format](#format-mini-language) for values. Without one, crowded columns shorten together (`420k`). |
+| `totals` | `boolean` | `false` | Print each stack's total past its end. |
+
+Naming a column with `encoding.label` switches labels on by itself; `labels: false` turns
+them off again.
 
 ---
 
@@ -485,7 +686,7 @@ no rows are added to your data, keeping the spec declarative and validatable.
 `facet: FacetConfig` — split a chart into a **trellis grid of panels**, one per distinct
 value of a field, all sharing **identical x/y/color scales** so the panels are directly
 comparable. A single field reference yields a whole comparison grid, which is why faceting
-is so agent-friendly. Supported on `line`, `area`, `bar`, and `scatter`.
+is so agent-friendly. Supported on `line`, `area`, `bar`, `scatter`, `box` and `violin`.
 
 ```ts
 { type: 'line', data: rows,
@@ -495,21 +696,31 @@ is so agent-friendly. Supported on `line`, `area`, `bar`, and `scatter`.
 
 | `FacetConfig` | Type | Default | Notes |
 | --- | --- | --- | --- |
-| `field` | `string` | — (required) | The field whose distinct values become one panel each. |
+| `field` | `string` | — (required) | The field whose distinct values become one panel each. Rows without a value share a last “(blank)” panel. |
 | `columns` | `number` | ≈ √n | Automatic choice adapts to space; explicit column requests are not reduced just to make the layout fit. |
-| `sort` | `'ascending' \| 'descending' \| 'none'` | `'ascending'` | Order the panels by their facet value. |
+| `sort` | `'ascending' \| 'descending' \| 'none'` | `'ascending'` | Order the panels by their facet value: numbers by size, dates and month or weekday names by calendar, everything else alphabetically (`Store 2` before `Store 10`). `none` keeps the data's order. |
+| `format` | `string` | — | Number or date format for the panel captions, e.g. `'%b %Y'`. |
+| `axes` | `'outer' \| 'all'` | `'outer'` | Which panels label their axes. Only the left and bottom ones by default, which leaves every plot more room. |
+| `yScale` | `'shared' \| 'independent'` | `'shared'` | `'independent'` gives each panel its own labelled y-domain, to compare shapes when panels hold different measures or very different sizes. |
 
-Every panel reuses **one shared set of scales** derived from the full dataset: the y-domain
-spans the global extent (not each panel's local max), the x categories/domain are the union
-across panels, and a series keeps its color in every panel — even when a panel's subset is
-missing some categories or series. Multi-series facets render a single **shared legend** in
-the header. Faceting is static (no per-panel interaction) in this release, and renders
-identically headless via [`@graphein/node`](#render-report).
-Compact facets retain panel captions and marks. Default axes or an automatically
-enabled legend may be omitted to preserve usable panel space, with explicit
-suppression warnings in the report; explicit column and axis settings remain
-authoritative. Enlarge the host or consciously change those settings when the
-remaining information does not fit.
+Every panel reuses **one shared set of scales**: the y‑domain spans what the panels reach
+between them (for stacked charts the tallest panel's stacks, not all panels piled up), the x
+categories/domain are the union across panels, equal `size` values draw equal bubbles, and a
+series keeps its color in every panel — even when a panel's subset is missing some categories
+or series. The plots are all the same size and line up. A single **shared legend** (series, or
+the ramp of a numeric `color`) and the axis titles are drawn once, around the grid. Facets
+render identically headless via [`@graphein/node`](#render-report).
+
+**Panels are interactive** like the charts they are. Hovering names the panel in the tooltip
+(“West · Mar 2024”) and focuses marks in it, while a `line` or `area` echoes its crosshair at
+the same x in every other panel. A click publishes the mark's fields **plus the facet field**,
+so other views filter to exactly that mark; `highlight`, `filter`, and an interactive legend
+apply to all panels at once.
+
+In a small container panels drop their default axes (and an automatic legend) but keep their
+captions and marks. What is left out is reported as
+suppressed; explicit column, axis and legend settings remain authoritative. Enlarge the host
+or consciously change those settings when the remaining information does not fit.
 
 ---
 
@@ -522,23 +733,25 @@ remaining information does not fit.
 | `area` | Area chart | Part-to-whole or filled trend over time | `x`, `y` |
 | `bar` | Bar chart | Compare categories | `x`, `y` |
 | `scatter` | Scatter plot | Correlation or distribution across two measures | `x`, `y` |
-| `combo` | Combo chart | Two measures or mark types on a shared axis | `x` |
+| `combo` | Combo chart | Two measures or mark types on a shared axis | `x`, `layers[].mark`, `layers[].encoding.y` |
 | `histogram` | Histogram | Distribution of one quantitative measure | `x` |
 | `pie` | Pie chart | Composition of a total | `theta`, `color` |
 | `heatmap` | Heatmap | Density across two categories | `x`, `y`, `color` |
 | `funnel` | Funnel chart | Conversion through stages | `stage`, `value` |
-| `kpi` | KPI card | Single headline value or compact scorecard | — |
+| `kpi` | KPI card | Single headline value or compact scorecard | `value` |
 | `treemap` | Treemap | Hierarchical or categorical part-to-whole | `category`, `value` |
-| `gauge` | Gauge | Single value against a scale | — |
-| `bullet` | Bullet graph | Compact KPI versus a target | — |
+| `gauge` | Gauge | Single value against a scale | `value`, `max` |
+| `bullet` | Bullet graph | Compact KPI versus a target | `value` |
 | `calendarHeatmap` | Calendar heatmap | Daily values over a year | `date`, `color` |
 | `waterfall` | Waterfall chart | Running total or bridge of signed deltas | `stage`, `value` |
 | `slope` | Slope chart | Before/after change across series | `x`, `y`, `series` |
 | `dumbbell` | Dumbbell plot | Gap between two groups by category | `category`, `value`, `group` |
 | `table` | Data table | Tabular detail | — |
-| `matrix` | Pivot matrix | Pivot or cross-tab summary | — |
+| `matrix` | Pivot matrix | Pivot or cross-tab summary | `rows`, `values` |
 | `box` | Box plot | Spread and distribution by group | `x`, `y` |
+| `violin` | Violin plot | Shape of a distribution by group | `x`, `y` |
 | `sankey` | Sankey diagram | Flows between nodes | `source`, `target`, `value` |
+| `network` | Network diagram | Connections between nodes | `source`, `target` |
 | `choropleth` | Choropleth map | Values over map regions | `geo`, `key`, `color`, `featureId` |
 | `radar` | Radar chart | Compare several measures across series | `category`, `value` |
 | `gantt` | Gantt chart | Schedule of tasks over time | `task`, `start`, `end` |
@@ -566,8 +779,14 @@ the chart does not bridge across those observations as though they were valid.
 | `curve` | `CurveType` | `linear \| monotone \| step \| stepBefore \| stepAfter \| catmullRom`. |
 | `points` | `boolean` | Draw point markers. |
 | `area` | `boolean` | Fill under the line. |
-| `trendline` | `boolean \| TrendlineConfig` | Overlay a linear [line of best fit](#trendlines-regression-overlays). |
+| `encoding.yMin`, `encoding.yMax` | `FieldDef` | Shade the uncertainty around the line, such as a forecast interval. |
+| `labels` | `boolean \| DataLabels` | Print values or series names at the points. See [Data labels](#data-labels). |
+| `trendline` | `boolean \| TrendlineConfig` | Overlay a [fit, forecast or moving average](#trendlines-regression-overlays). |
+| `zoom` | `boolean \| ZoomConfig` | Let readers [zoom and pan](#zooming-and-panning) the x-axis. |
 | `facet` | `FacetConfig` | Split into a [trellis grid of small multiples](#faceting-small-multiples). |
+
+A temporal axis with only a few dates ticks those dates; longer series get calendar ticks
+inside the data's range. A quantitative x column that holds whole years reads as years.
 
 → [`examples/line.json`](./examples/line.json)
 
@@ -580,10 +799,12 @@ from area regions.
 
 | Field | Type | Notes |
 | --- | --- | --- |
-| `encoding` | requires `x`, `y`; optional `series` | — |
+| `encoding` | requires `x`, `y`; optional `series`, `y2`, `yMin`, `yMax` | `y2` fills between two columns instead of down to zero; `yMin`/`yMax` shade uncertainty. |
 | `curve` | `CurveType` | Same options as `line`. |
-| `stack` | `boolean` | Stack series (totals). Non‑stacked areas overlap with translucency. |
-| `trendline` | `boolean \| TrendlineConfig` | Overlay a linear [line of best fit](#trendlines-regression-overlays). |
+| `stack` | `boolean \| 'normalize'` | Stack series (totals), or stack each one's share of 100%. Non‑stacked areas overlap with translucency. |
+| `labels` | `boolean \| DataLabels` | Print values or series names. See [Data labels](#data-labels). |
+| `trendline` | `boolean \| TrendlineConfig` | Overlay a [fit, forecast or moving average](#trendlines-regression-overlays). |
+| `zoom` | `boolean \| ZoomConfig` | Let readers [zoom and pan](#zooming-and-panning) the x-axis. |
 | `facet` | `FacetConfig` | Split into a [trellis grid of small multiples](#faceting-small-multiples). |
 
 → [`examples/area-stacked.json`](./examples/area-stacked.json)
@@ -594,10 +815,13 @@ Columns/bars with grouped or stacked series and rounded corners.
 
 | Field | Type | Notes |
 | --- | --- | --- |
-| `encoding` | requires `x`, `y`; optional `series` | — |
+| `encoding` | requires `x`, `y`; optional `series`, `color`, `y2`, `yMin`, `yMax` | A numeric `color` shades each bar by a second measure (when there is no `series`). `y2` floats each bar between two columns; `yMin`/`yMax` draw error bars. When `series` or `color` only says which group a category belongs to (or repeats its name), bars keep their full width. |
 | `orientation` | `'vertical' \| 'horizontal'` | Default `vertical`. `'horizontal'` lists categories down the left gutter and grows value bars rightward from a left baseline (value axis along the bottom) — ideal for long category names or ranked lists. Works with `stack`/`group`, `cornerRadius`, `insights`, and annotations. |
-| `stack` | `boolean` | Stack series. |
+| `stack` | `boolean \| 'normalize'` | Stack series, or stack each one's share of 100%. Tooltips give both the value and its share. |
 | `group` | `boolean` | Side‑by‑side groups. Default when `series` is present and not stacked. |
+| `sort` | `'ascending' \| 'descending' \| 'none'` | Order categories by their total (default: the order of the data). An explicit `encoding.x.scale.domain` wins. |
+| `scheme`, `midpoint` | `string`, `number` | The ramp for a numeric `color`: a sequential scheme (default `teal`), or a diverging one centered on `midpoint`. |
+| `labels` | `boolean \| DataLabels` | Print each bar's value. See [Data labels](#data-labels). |
 | `cornerRadius` | `number` | Bar corner radius in px. |
 | `facet` | `FacetConfig` | Split into a [trellis grid of small multiples](#faceting-small-multiples). |
 
@@ -609,8 +833,11 @@ Points/bubbles with optional size and color grouping. Hover focuses the nearest 
 
 | Field | Type | Notes |
 | --- | --- | --- |
-| `encoding` | requires `x`, `y`; optional `size`, `series` | `size` drives bubble radius; `series` colors groups. |
-| `trendline` | `boolean \| TrendlineConfig` | Overlay a linear [line of best fit](#trendlines-regression-overlays) (per group when `series`/`color` is set). |
+| `encoding` | requires `x`, `y`; optional `size`, `color`, `series`, `label`, `yMin`, `yMax` | `size` drives bubble radius; `color` splits the points by name or shades them by number; `label` names the points; `yMin`/`yMax` draw error bars. |
+| `scheme`, `midpoint` | `string`, `number` | The ramp for a numeric `color`: a sequential scheme (default `teal`), or a diverging one centered on `midpoint`. |
+| `labels` | `boolean \| DataLabels` | On by default with a `label` column. The largest or most isolated points are labelled first. |
+| `trendline` | `boolean \| TrendlineConfig` | Overlay a [curve of best fit](#trendlines-regression-overlays) (per group when `series`/`color` is set). |
+| `zoom` | `boolean \| ZoomConfig` | Let readers [zoom and pan](#zooming-and-panning) the x-axis. |
 | `facet` | `FacetConfig` | Split into a [trellis grid of small multiples](#faceting-small-multiples). |
 
 → [`examples/scatter.json`](./examples/scatter.json)
@@ -621,26 +848,45 @@ Dual-axis / layered cartesian chart — the canonical BI **bar + line**. Each en
 `layers` is a mark (`bar`/`line`/`area`/`scatter`) plotting its own `y` measure over the
 shared `encoding.x`. A layer can read against the primary (`left`) or a secondary
 (`right`) y-axis, each with an independent scale. Multiple `bar` layers group side-by-side;
-line/area/point layers align to category centres. The legend shows one entry per layer.
+line/area/point layers align to category centres. The legend shows one entry per layer, or
+per value of a layer's `series`.
 
 | Field | Type | Notes |
 | --- | --- | --- |
-| `encoding` | requires `x` | The shared category/time axis. Bars force a categorical x. |
+| `encoding` | requires `x` | The shared category/time axis. Bars force a categorical x, where numbers and dates run in ascending order (use `type: 'nominal'` to keep the data's). Without bars, dates and ISO strings get a real time axis. |
 | `layers` | `ComboLayer[]` (≥1) | One mark + measure per layer (see below). |
+| `axes.y2` | `AxisConfig` | The right axis: `show`, `labels`, `title`, `format`, `ticks`, `tickValues`, and `grid` (off by default). |
+| `annotations` | `Annotation[]` | [Reference lines, bands, zones and points](#annotations-reference-lines-bands-zones-points). A `y` value is measured on the left axis unless the annotation sets `scale: 'right'`. |
 
 **`ComboLayer`**
 
 | Field | Type | Notes |
 | --- | --- | --- |
 | `mark` | `'line' \| 'bar' \| 'area' \| 'scatter'` | The mark drawn for this layer. |
-| `encoding` | requires `y` | The measure (a `FieldDef`, with optional per-layer `format`) plotted on `y`. |
+| `encoding` | requires `y`; optional `series` | `y` is the measure (a `FieldDef`, with optional per-layer `format`). `series` splits the layer into one colour per value; layers split by the same field share colours. |
+| `stack` | `boolean` | Stack a `bar` or `area` layer's `series` instead of placing them side by side (default `false`). |
 | `axis` | `'left' \| 'right'` | Which y-axis to measure against (default `left`). Add a `right` layer for dual-axis. |
 | `curve` | `CurveType` | Interpolation for `line`/`area` layers. |
 | `points` | `boolean` | Show point markers (line/area). |
 | `area` | `boolean` | Fill under a `line` layer. |
 | `cornerRadius` | `number` | Bar corner radius. |
 | `name` | `string` | Legend label (defaults to the y field's title/name). |
-| `color` | `string` | Override the layer colour (else the theme palette). |
+| `color` | `string` | Override the layer colour (else the palette). Ignored when the layer has a `series`. |
+
+Stacked columns with a line on the right axis:
+
+```jsonc
+{
+  "type": "combo",
+  "encoding": { "x": { "field": "month" } },
+  "layers": [
+    { "mark": "bar", "stack": true, "encoding": { "y": { "field": "revenue" }, "series": { "field": "region" } } },
+    { "mark": "line", "axis": "right", "encoding": { "y": { "field": "margin", "format": ".0%" } } }
+  ],
+  "axes": { "y2": { "title": "Margin" } },
+  "annotations": [{ "value": 0.3, "scale": "right", "label": "Target margin" }]
+}
+```
 
 > Dual-axis charts can imply correlations that aren't real — the linter emits an
 > advisory `combo-dual-axis` (info) when both axes are used. Reserve a secondary axis for
@@ -653,22 +899,26 @@ line/area/point layers align to category centres. The legend shows one entry per
 Distribution of a single quantitative field. Binning happens **inside** the chart
 (reusing the `bin` transform), so you pass raw observations — no manual pre-binning. Bars
 are gapless on a continuous x-axis; height is the per-bin count, or a probability density
-when `density:true`.
+when `density:true`. Clicking a bar selects its half-open range `[lower, upper)` (the last
+bar includes its upper edge), exactly the rows it counts.
 
 | Field | Type | Notes |
 | --- | --- | --- |
-| `encoding` | requires `x` | `x` is the quantitative field to bin (carries the axis title/format). |
+| `encoding` | requires `x`; optional `series` | `x` is the quantitative field to bin (carries the axis title/format). `series` compares groups over the same bins: translucent bars over each other, or stacked with `stack`. |
 | `bin` | `HistogramBin` | `{ maxbins?, step?, extent?, nice? }` — default ~10 nice bins. |
-| `density` | `boolean` | Normalize heights to a probability density (area sums to 1). Default `false` (raw counts). |
-| `color` | `string` | Bar colour (defaults to the first theme palette colour). |
+| `density` | `boolean` | Normalize heights to a probability density (area sums to 1). Overlaid series are each normalized on their own; a stack as a whole. Default `false` (raw counts). |
+| `cumulative` | `boolean` | Accumulate from left to right: each bar covers every observation up to its upper edge. With `density`, heights are shares ending at 100%. Default `false`. |
+| `stack` | `boolean` | Stack the `series` in each bin instead of overlaying them (default `false`). |
+| `annotations` | `Annotation[]` | [Reference lines, bands and points](#annotations-reference-lines-bands-zones-points); `axis: 'x'` marks a value of the binned field (a mean, a limit). |
+| `color` | `string` | Bar colour (defaults to the first palette colour). Ignored when there is a `series`. |
 | `cornerRadius` | `number` | Bar corner radius. |
 
 **`HistogramBin`**
 
 | Field | Type | Notes |
 | --- | --- | --- |
-| `maxbins` | `number` | Target bin count (approximate — a "nice" step is chosen). Default `10`. |
-| `step` | `number` | Explicit bin width (overrides `maxbins`). |
+| `maxbins` | `number` | Target bin count (approximate — a "nice" step is chosen). Default `10`, at most `10000`. |
+| `step` | `number` | Explicit bin width (overrides `maxbins`). A histogram draws at most 2,000 bars: a smaller step is widened to a multiple of itself, reported as `bins-widened`. |
 | `extent` | `[number, number]` | Restrict binning to `[min, max]`; values outside are dropped. |
 | `nice` | `boolean` | Snap bin edges to round numbers (default `true`). |
 
@@ -680,8 +930,9 @@ Pie or donut with value/percent labels and slice‑lift hover.
 
 | Field | Type | Notes |
 | --- | --- | --- |
-| `encoding` | requires `theta`, `color` | `theta` = value, `color` = slice category. |
+| `encoding` | requires `theta`, `color` | `theta` = value, `color` = slice category. Rows of one category combine with `theta.aggregate` (default `sum`); `count` and `countDistinct` also accept text fields. |
 | `donut` | `boolean \| number` | `true` for a default donut, or a `0..1` inner‑radius ratio. |
+| `sort` | `'ascending' \| 'descending' \| 'data'` | Slice order clockwise from the top, by value. `data` (default) keeps the order categories first appear. Colours follow the category either way. |
 | `labels` | `boolean \| PieLabels` | `true`/`false` toggles labels; pass a `PieLabels` object for callout control (default `true` ⇒ auto). |
 
 **`PieLabels`** — auto inside/outside callouts with leader lines:
@@ -689,7 +940,7 @@ Pie or donut with value/percent labels and slice‑lift hover.
 | Field | Type | Notes |
 | --- | --- | --- |
 | `show` | `boolean` | Master toggle (default `true`). |
-| `placement` | `'inside' \| 'outside' \| 'auto'` | `auto` (default) keeps a label inside when the text fits, otherwise an outside callout with a leader line. |
+| `placement` | `'inside' \| 'outside' \| 'auto'` | `auto` (default) keeps a label inside when the text fits, otherwise an outside callout with a leader line. In a narrow chart callouts lose their pills, or put names above values, so that the pie keeps its size. |
 | `content` | `'percent' \| 'value' \| 'category' \| 'category-percent' \| 'category-value'` | What each label says (default: `percent` inside, `category-percent` for outside callouts). |
 | `minShare` | `number` | Hide labels for slices below this share of the total, `0..1` (default `0.01`). |
 | `connector` | `'slice' \| 'muted'` | Leader-line colour for outside callouts (default `slice`). |
@@ -698,12 +949,32 @@ Pie or donut with value/percent labels and slice‑lift hover.
 
 ### heatmap
 
-Dense category × category grid colored by a measure.
+Dense category × category grid colored by a measure. Numbers and dates on `x`/`y` run in
+ascending order; names keep the data's order. When rows repeat a cell the last one shows.
 
 | Field | Type | Notes |
 | --- | --- | --- |
 | `encoding` | requires `x`, `y`, `color` | `x`/`y` are categories; `color` is the numeric measure. |
-| `scheme` | `string` | Sequential ramp: `blues`, `teal`, `viridis`, `magma`, `greys`. |
+| `encoding.x.scale` / `encoding.y.scale` | `ScaleConfig` | `domain` lists the categories to show, in order (one without data keeps an empty row or column); on a numeric or date axis two values are bounds. `reverse: true` flips the order. |
+| `encoding.color.scale` | `ScaleConfig` | `domain: [min, max]` pins the ends of the ramp, so several heatmaps share one meaning of color; values beyond an end keep its color. |
+| `scheme` | `string` | Sequential ramp (`teal` by default, `blues`, `viridis`, `magma`, `greys`) or a diverging one (`redblue`, `bluered`, `spectral`) for values that matter in two directions. |
+| `midpoint` | `number` | The value a diverging scheme gives its neutral middle. Defaults to `0` when the values span zero, else the middle of their range. Both sides reach equally far unless `color.scale.domain` pins them. |
+| `labels` | `boolean \| { format? }` | Print each value in its cell, in an ink that contrasts with it. Values that don't fit are left out and counted in the report. `format` defaults to the color encoding's. Default `false`. |
+| `legend` | `boolean \| LegendConfig` | `false` removes the color ramp and gives its room to the cells; `title` names it, else `encoding.color.title` does unless the chart's title says it already; `position: 'top'` puts it above (it is always horizontal). |
+| `axes` | `AxesConfig` | `show`, `labels`, `title` and `format` for `x` and `y`, and `x.labelAngle`. Column names that don't fit rotate to 45°; numbers and dates are thinned instead. |
+
+```jsonc
+// A correlation matrix: a fixed −1…1 scale around zero, with the numbers in the cells
+{
+  "type": "heatmap",
+  "encoding": {
+    "x": { "field": "a" }, "y": { "field": "b" },
+    "color": { "field": "r", "scale": { "domain": [-1, 1] } }
+  },
+  "scheme": "redblue",
+  "labels": { "format": ".2f" }
+}
+```
 
 → [`examples/heatmap.json`](./examples/heatmap.json)
 
@@ -721,6 +992,7 @@ stack of comparison rows (`BU ▼ -2% : -268`).
 | `label` | `string` | Caption shown with the value. |
 | `format` | `string` | [Format hint](#format-mini-language) for the value. |
 | `delta` | `number \| { field, aggregate? }` | Drives the primary ▲/▼ indicator under the value (e.g. `0.124` → +12.4%). |
+| `deltaFormat` | `string` | [Format hint](#format-mini-language) for the delta. By default it follows `format` when that is a percent format or the delta is larger than 1 in magnitude, and otherwise reads as a signed percent with one decimal. |
 | `sparkline` | `boolean \| { field?, markers? }` | Inline trend from a numeric field (`true` uses the value's field). `markers` toggles the min/max/last dots (default `true`). |
 | `comparisons` | `KpiComparison[]` | Named comparison rows beneath a divider (vs. budget, prior year, MoM …). See below. |
 | `align` | `'start' \| 'center' \| 'end'` | Horizontal alignment of value + label. Default `'center'`. |
@@ -731,7 +1003,8 @@ stack of comparison rows (`BU ▼ -2% : -268`).
 **`KpiComparison`** — one row: `{ label, delta, amount?, format?, amountFormat?, invert? }`.
 The sign of `delta` drives the ▲/▼ glyph and its green/red color; `amount` shows the
 absolute change after the percentage (`BU ▼ -2% : -268`). `format`/`amountFormat` are
-[format hints](#format-mini-language) (default: signed percent, then the KPI's `format`);
+[format hints](#format-mini-language): `format` defaults by the same rule as `deltaFormat`
+(percentages with up to one decimal), `amountFormat` to the KPI's `format`.
 `invert: true` flips the color so a *decrease* reads as good.
 
 > **Degrades to a card:** with only a `value` (+ optional `label`), the KPI renders as a
@@ -753,13 +1026,14 @@ horizontally instead, and a static export drops trailing columns with a
 | Field | Type | Notes |
 | --- | --- | --- |
 | `columns` | `TableColumn[]` | Explicit columns; inferred from `data` keys when omitted. |
-| `sort` | `{ field, order? }` | `order`: `asc \| desc`. Header clicks toggle sort; missing values always sort last. |
+| `sort` | `{ field, order? }` | `order`: `asc \| desc`. `field` may be a hidden or unlisted column. Header clicks toggle sort; missing values always sort last. |
 | `density` | `'comfortable' \| 'standard' \| 'compact'` | Row/header spacing preset. |
 | `totals` | `boolean \| { label? }` | Adds a sticky footer row; additive measures default to `sum`. |
 | `striped` | `boolean` | Zebra striping (off by default — flat aesthetic). |
 | `stickyHeader` | `boolean` | Sticky header (default `true`). |
 | `gridlines` | `'horizontal' \| 'vertical' \| 'both' \| 'none'` | Cell rules (default `'horizontal'` row separators). |
 | `frozenColumns` | `number` | Leading columns pinned while the table scrolls horizontally (default `0`). |
+| `selectBy` | `string \| string[]` | Column(s) that identify a clicked row, displayed or not. See below for the defaults. |
 
 **`TableColumn`**
 
@@ -770,7 +1044,7 @@ horizontally instead, and a static export drops trailing columns with a
 | `type` | `FieldType` | Affects default alignment/formatting. Quantitative columns right-align with tabular figures. |
 | `format` | `string` | [Format hint](#format-mini-language). |
 | `align` | `'left' \| 'center' \| 'right'` | Cell/text alignment. |
-| `width` | `number` | Fixed column width in px (otherwise sized to the header and content). |
+| `width` | `number` | Column width in px (otherwise sized to the header and content). Users can still resize it. |
 | `conditionalFormat` | `ConditionalFormat` | In‑cell bar, color scale, icons, or rules. |
 | `prefix` / `suffix` | `string` | Display text around formatted numeric values (for example `$`, `%`). |
 | `negativeStyle` | `'sign' \| 'parens' \| 'red' \| 'parens-red'` | Negative number display. |
@@ -781,10 +1055,18 @@ horizontally instead, and a static export drops trailing columns with a
 | `total` | `AggOp \| false` | Footer aggregation when `totals` is enabled. Defaults to `sum` for numeric columns, except percent-formatted ratios (format `%`, or suffix `%`), which stay blank unless set (for example `mean`). |
 | `sparkline` | `boolean \| { type?, color?, domain? }` | Draw the cell's array of numbers as an inline `'line'` (default), `'area'`, or `'bar'` sparkline. `domain:'row'` (default) scales each row to its own range; `'column'` shares one scale so rows compare. |
 
-With a `params` selection, clicking a row (or pressing Enter/Space on a focused row)
-publishes a point selection on `params[0].select.fields`, defaulting to the
-non-numeric columns; selected rows are tinted. A table that consumes a `highlight`
-tints the matching rows.
+**Selecting rows.** With a `params` selection, clicking a row publishes a point selection
+on the param's `select.fields`, else on `selectBy`, else on every non-numeric column. In a
+dashboard with `interactions:'auto'`, tables are cross-filter sources without any `params`:
+a click selects by `selectBy`, defaulting to the first visible nominal, ordinal or temporal
+column. All rows sharing the picked value stay tinted, and clicking one again clears it.
+From the keyboard, Tab enters the rows, arrows / Page Up / Page Down / Home / End move
+between them, and Enter or Space picks. A table that consumes a `highlight` tints the
+matching rows.
+
+**Resizing columns.** Drag a header's right edge, or focus it and use the arrow keys;
+double-click (or Enter) fits the column to its content. Widths last until the chart is
+destroyed or the spec declares a different `width` for that column. Matrices work the same.
 
 → [`examples/table.json`](./examples/table.json)
 
@@ -806,10 +1088,19 @@ grand-total row is pinned to the bottom and the grand-total column is always las
 | `subtotalPosition` | `'top' \| 'bottom'` | Row subtotals on the group's own row (`'top'`, default) or in a closing "… Total" row. |
 | `grandTotals` | `boolean` | Overall totals row (pinned to the bottom) and column (last). |
 | `expandDepth` | `number` | Row levels initially expanded; omit to expand all, `0` to show collapsed top-level groups. |
-| `rowSort` | `{ by:'value'\|'label', valueIndex?, order? }` | Order sibling groups at every level (default label ascending, natural order). |
-| `columnSort` | `{ by:'value'\|'label', valueIndex?, order? }` | Sort leaf columns within each column group by label or aggregated measure. |
+| `rowSort` | `MatrixSort` | Order of the row groups, within their parent at every level. |
+| `columnSort` | `MatrixSort` | Order of the column groups, likewise; the grand total stays last. |
 | `density` | `'comfortable' \| 'standard' \| 'compact'` | Row/header spacing preset. |
 | `gridlines` | `'horizontal' \| 'vertical' \| 'both' \| 'none'` | Cell rules (default `'horizontal'`); column groups always get separators. |
+
+**`MatrixSort`** — `{ by?, valueIndex?, order?, values? }`
+
+| Field | Type | Notes |
+| --- | --- | --- |
+| `by` | `'label' \| 'value' \| 'data'` | `'label'` (default): numbers by size, dates and month or weekday names (`Jan`, `March 2024`, `Tue`; weeks start on Sunday) by calendar, other text alphabetically. `'value'`: by an aggregated measure. `'data'`: in the order the rows first mention the groups. |
+| `valueIndex` | `number` | Which of `values` to compare for `by:'value'` (default `0`). |
+| `order` | `'asc' \| 'desc'` | Default `'asc'`. |
+| `values` | `(string \| number)[]` | Groups to put first, in exactly this order, e.g. `["High", "Medium", "Low"]`. The rest follow by `by` and `order`. |
 
 **`MatrixValueDef`**
 
@@ -826,7 +1117,9 @@ grand-total row is pinned to the bottom and the grand-total column is always las
 
 In a dashboard with `interactions:'auto'`, a matrix is a cross-filter source: clicking
 a row publishes its group path (outer groups select fewer fields), and clicking a
-value cell adds the column path. The selected group and its descendants are tinted.
+value cell adds the column path. The selected group and its descendants are tinted. A
+`highlight` works on the same fields: a region tints its group, a quarter that column's
+cells, and a field the matrix doesn't group by tints nothing.
 
 → [`examples/matrix.json`](./examples/matrix.json)
 
@@ -839,9 +1132,33 @@ quartiles, median, whiskers, and outliers.
 | --- | --- | --- |
 | `encoding` | requires `x`, `y`; optional `series` | `x` is the category; `y` holds the **raw observations** (many rows per category) — Graphein computes the quartiles. `series` draws grouped boxes side‑by‑side. |
 | `whisker` | `'tukey' \| 'minMax'` | `tukey` (default): whiskers reach the furthest points within 1.5×IQR of the quartiles; points beyond are outliers. `minMax`: whiskers span the full range (no outliers). |
-| `outliers` | `boolean` | Draw outlier points beyond the whiskers (tukey only; default `true`). |
+| `outliers` | `boolean` | Draw outlier points beyond the whiskers (tukey only; default `true`). With `false` the value axis fits the whiskers instead of leaving room for points it doesn't draw. |
+| `facet` | `FacetConfig` | Split into a [trellis grid of small multiples](#faceting-small-multiples). |
 
 → [`examples/box.json`](./examples/box.json)
+
+### violin
+
+The **shape** of a distribution per category: a kernel density estimate mirrored around the
+category's center, with a small box plot inside. Reach for it when a [`box`](#box) would hide
+something — two peaks, a long tail, a gap — and there are roughly 20 or more observations
+per group.
+
+| Field | Type | Notes |
+| --- | --- | --- |
+| `encoding` | requires `x`, `y`; optional `series` | `x` is the category; `y` holds the **raw observations** (many rows per category). `series` draws violins side by side within each category. |
+| `inner` | `'box' \| 'quartiles' \| 'none'` | What to draw inside: `box` (default) = quartile box, median and 1.5×IQR whiskers; `quartiles` = lines across the shape, the median solid; `none` = the outline only. |
+| `bandwidth` | `number` | Smoothing width in units of `y`. Smaller shows more detail, larger a smoother shape. Defaults per violin to Silverman's rule of thumb. |
+| `points` | `boolean` | Also dot in the observations, spread across the shape (at most 1,000 per violin). Default `false`. |
+| `annotations` | `Annotation[]` | [Reference lines, bands and points](#annotations-reference-lines-bands-zones-points). |
+
+Every violin in a chart encloses the **same area**, so widths compare across categories
+whatever their size; the hover shows each group's `n`. The shape stops at the smallest and
+largest observation rather than smoothing past them, a log axis smooths in log space, and a
+group without spread draws as a level line. Hover, selection, highlight and update morphs
+work as they do for `box`.
+
+→ [`examples/violin.json`](./examples/violin.json)
 
 ### funnel
 
@@ -871,25 +1188,82 @@ color to its target's.
 | `nodePadding` | `number` | Vertical gap between stacked nodes in px (default `14`). |
 | `nodeValues` | `boolean` | Show each node's total beside its label (default `true`). |
 
+Links that would close a cycle, self‑links and nonpositive values cannot be laid out as flow;
+they are left out and reported. When cycles matter, use a [`network`](#network). Clicking a
+flow selects its `source` + `target`; clicking a node selects every flow through it.
+
 → [`examples/sankey.json`](./examples/sankey.json)
+
+### network
+
+Node‑link diagram: **how things are connected** — services that call each other, accounts
+that trade, people who work together. Each data row is one **link**, and nodes are the
+distinct `source`/`target` values. Cycles, links in both directions and self‑links are all
+fine. Renders to canvas (headless‑safe).
+
+```json
+{
+  "type": "network",
+  "data": [
+    { "person": "Ana", "colleague": "Ben", "projects": 5, "team": "Design" },
+    { "person": "Ben", "colleague": "Dev", "projects": 2, "team": "Design" },
+    { "person": "Dev", "team": "Engineering" }
+  ],
+  "encoding": {
+    "source": { "field": "person" },
+    "target": { "field": "colleague" },
+    "value": { "field": "projects" },
+    "group": { "field": "team" }
+  }
+}
+```
+
+| Field | Type | Notes |
+| --- | --- | --- |
+| `encoding` | requires `source`, `target` | One row per link. Rows for the same pair merge into one link that adds up their values. A row with only one of the two adds that node without a link. |
+| `encoding.value` | `FieldDef` | Positive link weight, shown as line width; heavier links also draw their nodes closer together. Every row counts 1 when omitted; rows with other values are left out and reported. |
+| `encoding.group` | `FieldDef` | Node category, shown as color with a legend. **A node takes the value from the first row that names it as `source` and has one.** Nodes that no row gives a value stay gray (“Ungrouped”) — to color a node that is only ever a target, add a row with it as the `source` and no `target`, as `Dev` above. |
+| `layout` | `'force' \| 'circular'` | `force` (default) places linked nodes near each other, so clusters show, with separate parts packed side by side. `circular` sets nodes around a ring, group by group. |
+| `directed` | `boolean` | Draw arrowheads and keep A → B apart from B → A (default `false`: the same link). |
+| `nodeSize` | `'degree' \| 'value' \| 'fixed'` | What a node's area stands for: its number of links (default), the total `value` of its links, or nothing. |
+| `labels` | `boolean` | Name the nodes, largest first, as far as there is room (default `true`); the rest are reported as omitted optional labels and named on hover. |
+
+The layout is **deterministic** — no randomness, so the same rows give the same picture in
+every browser and on a server — and its work is bounded: 1,000 nodes with 3,000 links take
+well under 150 ms on a laptop. Up to about a hundred nodes can be read one by one; beyond that a network
+shows clusters and hubs. Filter or aggregate it when single links matter.
+
+Hovering a node lights up its links and neighbours and lists the strongest; hovering a link
+shows its weight. Clicking publishes a point selection on `source` + `target`: one pair for a
+link, every pair it is part of for a node. Updates carry nodes and links to their new places.
+
+→ [`examples/network.json`](./examples/network.json)
 
 ### choropleth
 
-Thematic map: GeoJSON regions filled by a sequential color scale, with a value
-legend and per‑region hover. Data rows join to features by a key.
+Thematic map: GeoJSON regions filled by a number on a color ramp (or in steps), or by a
+category, with a legend and per‑region hover. Data rows join to features by a key.
 
 | Field | Type | Notes |
 | --- | --- | --- |
 | `geo` | `GeoFeatureCollection` | **Required.** GeoJSON `FeatureCollection` of `Polygon`/`MultiPolygon` features. |
-| `encoding` | requires `key`, `color` | `key` joins each row to a feature; `color` is the numeric value driving the fill. |
+| `encoding` | requires `key`, `color` | `key` joins each row to a feature; `color` is what fills it. A numeric field runs along the ramp; a field without numbers, or one with `type: 'nominal'`/`'ordinal'`, gets a `palette` color per category and a categorical legend. |
+| `encoding.color.scale` | `ScaleConfig` | `domain: [low, high]` pins the ends of the ramp (values beyond take the end colors), so maps stay comparable; `type: 'log'` suits values spanning magnitudes; `reverse` flips the ramp. |
+| `scheme` | `string` | Sequential ramp: `teal` (default), `blues`, `viridis`, `magma`, `greys`; or diverging: `redblue`, `bluered`, `spectral`. |
+| `midpoint` | `number` | Value at the neutral middle of a diverging `scheme`. Defaults to 0 when the values span zero, else the middle of their range. Equal distances from it look equally strong, unless `scale.domain` pins the ends. |
+| `bins` | `number \| number[]` | Color in steps instead of a continuous ramp, with a stepped legend. A count (2–20) asks for about that many classes with round limits; an array gives the limits: `[10, 50, 100]` makes four classes, and a value on a limit belongs to the class above it. |
 | `featureId` | `string` | Where to read a feature's join id: a property name (e.g. `'name'` → `feature.properties.name`), or `'id'` for the top‑level `feature.id`. Defaults to `feature.id` → `properties.id` → `properties.name`. |
 | `projection` | `MapProjection` | `mercator` (default), `equirectangular`, `albers` (an equal‑area conic whose standard parallels are fitted to the features' latitudes — the familiar United States shape), or `identity` (coordinates are already planar `[x, y]`). |
-| `scheme` | `string` | Sequential ramp: `blues`, `teal`, `viridis`, `magma`, `greys`. |
 
-The map auto‑fits its container. Antimeridian‑crossing geometry (e.g. Alaska's
-Aleutians) is handled by choosing a central meridian from the widest longitude
-gap. For composite layouts like Alaska/Hawaii insets, pre‑project the geometry to
-planar coordinates and use `projection: 'identity'`.
+Regions without a value are filled neutrally, and the legend explains them with a “No data”
+entry. The map auto‑fits its container and keeps Greenwich in the middle, unless the geometry
+leaves a wide gap there and sits astride the antimeridian (Fiji, New Zealand, Russia), when it
+centers on the data instead; outlines that cross the map's edge are cut there. A world map in
+`mercator` shows latitudes −60° to 84°, as the poles would otherwise dwarf every country — use
+`equirectangular` to include Antarctica. Detailed files are fine: outlines are simplified to
+what the screen can show and remembered per `geo` object, so pass the same object on updates
+rather than a copy. For composite layouts like Alaska/Hawaii insets, pre‑project the geometry
+to planar coordinates and use `projection: 'identity'`.
 
 → [`examples/choropleth.json`](./examples/choropleth.json)
 
@@ -902,11 +1276,11 @@ tiles, each with a header label.
 
 | Field | Type | Notes |
 | --- | --- | --- |
-| `encoding` | requires `category`, `value` | `category` labels/identifies each leaf tile; `value` is the numeric field sizing its area (summed per leaf). |
+| `encoding` | requires `category`, `value` | `category` labels/identifies each leaf tile; `value` is the numeric field sizing its area (summed per leaf, negative rows included; a leaf whose total is not positive has no area). |
 | `encoding.group` | `FieldDef` | Optional parent grouping → nested parent tiles (one level deep), each with a header label. |
-| `encoding.color` | `FieldDef` | Optional field driving tile color — numeric ⇒ sequential `scheme`, otherwise the categorical palette. Without it, tiles color by group (else category). |
-| `scheme` | `string` | Sequential ramp name when `color` is numeric (default `teal`). |
-| `labels` | `boolean` | Show the value beneath each tile label (default `true`). |
+| `encoding.color` | `FieldDef` | Optional field driving tile color — numeric ⇒ along `scheme` (`scale.domain` pins its ends), otherwise the categorical palette; `type: 'nominal'` treats numeric codes as categories. Without it, tiles color by group (else category). |
+| `scheme` | `string` | Sequential or diverging ramp name when `color` is numeric (default `teal`). |
+| `labels` | `boolean` | Show the value beneath each tile's name (default `true`). Names are drawn wherever they fit. |
 
 → [`examples/treemap.json`](./examples/treemap.json)
 
@@ -949,7 +1323,7 @@ fields (optionally aggregated) — ideal as a dashboard tile. Renders to canvas
 | `value` | `ValueRef` | The featured measure (literal or `{ field, aggregate? }`). |
 | `target` | `ValueRef` | Comparative marker drawn as a vertical tick. |
 | `ranges` | `number[]` | Qualitative range boundaries on the scale (e.g. `[600000, 800000, 1000000]`). |
-| `min` / `max` | `number` | Scale bounds (`min` default `0`; `max` derived from value/target/ranges when omitted). |
+| `min` / `max` | `number` | Scale bounds. `min` defaults to `0`, or to the lowest of value, target and ranges when that is negative; the bar then grows from zero either way. `max` is derived from value/target/ranges when omitted. |
 | `label` | `string` | Caption to the left of the bar (defaults to the title or value field). |
 | `format` | `string` | Number format for the value + axis ticks. |
 
@@ -959,12 +1333,20 @@ fields (optionally aggregated) — ideal as a dashboard tile. Renders to canvas
 
 A GitHub‑contributions‑style grid: one cell per day colored by a value on a sequential
 scale, with weekday rows and month labels. Pass tidy `{ date, value }` rows — dates may
-be `Date` objects or ISO strings (both coerce for the `temporal` field).
+be `Date` objects or ISO strings (both coerce for the `temporal` field). Rows on the same
+local day add up, and clicking a day selects all of them.
+
+Up to a year of days is one strip. A longer range **stacks one block per calendar year**,
+labeled with its year; cells shrink as years are added, and every day stays on the canvas.
+Quiet years are drawn too, except runs of more than five without data (usually a stray or
+placeholder date), which are skipped.
 
 | Field | Type | Notes |
 | --- | --- | --- |
 | `encoding` | requires `date`, `color` | `date` → one cell per day; `color` is the numeric value driving the cell fill. |
-| `scheme` | `string` | Sequential ramp name for the value scale (default `teal`). |
+| `encoding.color.scale` | `ScaleConfig` | `domain: [min, max]` pins the ends of the ramp. |
+| `scheme` | `string` | Sequential or diverging ramp name for the value scale (default `teal`). |
+| `legend` | `boolean \| LegendConfig` | Off by default. `true` draws the color ramp below the days (`position: 'top'` above them), named by `title`. |
 
 → [`examples/calendar-heatmap.json`](./examples/calendar-heatmap.json)
 
@@ -985,6 +1367,8 @@ unrepresented rows. Unknown deltas are never silently treated as zero.
 | Field | Type | Notes |
 | --- | --- | --- |
 | `encoding` | requires `stage`, `value` | `stage` → one bar per row (in data order); `value` is the **signed** change at that stage. |
+| `encoding.value.scale` | `ScaleConfig` | `domain: [min, max]` zooms the level axis, e.g. to compare small steps between large totals. Bars are clipped to it, so a total no longer starts at zero. |
+| `axes` | `AxesConfig` | `y.tickValues` and `y.ticks` set the level ticks, `x.labelAngle` the stage labels' rotation. |
 | `totals` | `string[]` | Stage labels to draw as absolute running‑total bars from zero. |
 | `showTotal` | `boolean` | Append a final bar summing every step (default `false`). |
 | `totalLabel` | `string` | Label for the appended total bar (default `'Total'`). |
@@ -1008,6 +1392,10 @@ rows (one per series per x position). Renders to canvas (headless‑safe).
 | `labels` | `boolean` | Direct labels (series name + value) at each line's ends (default `true`). |
 | `format` | `string` | Number format for the value labels and y‑axis. |
 
+The value axis stays hidden while labels name the values; `axes.y.show: true` (or any
+`axes.y.tickValues`) brings it in. `encoding.y.scale` sets its `domain`, `zero`, `reverse` and
+`type: 'log'`, and `axes.x.labelAngle` turns long position names.
+
 → [`examples/slope.json`](./examples/slope.json)
 
 ### dumbbell
@@ -1023,6 +1411,11 @@ after, male vs. female) reads directly. Categories run down the y‑axis. Pass t
 | `sort` | `'ascending' \| 'descending' \| 'gap'` | Order the category rows (default: data order). `gap` sorts by dot spread. |
 | `labels` | `boolean` | Value labels beside the dots (default `false`). |
 | `format` | `string` | Number format for the value labels and x‑axis. |
+
+`axes.x` configures the value axis along the bottom (`title`, `format`, `ticks`, `tickValues`,
+`grid`, `show`) and `axes.y` the categories (`title`, `labels`, `show`; `grid: true` draws a
+guide through each row). `encoding.value.scale` sets the value axis' `domain`, `zero`, `reverse`
+and `type: 'log'`.
 
 → [`examples/dumbbell.json`](./examples/dumbbell.json)
 
@@ -1122,20 +1515,26 @@ slot per row, for a gap‑free trading‑session axis (pair it with a date `form
 `'%b %e'`); quantitative uses a linear axis. Bodies take ~70% of the smallest spacing between
 periods (`encoding.x.scale.padding` sets the open share, default 0.3), from 1px up to 22px.
 The price axis fits the data with a little padding — it is **not** forced to include zero.
+`encoding.close.scale` changes that: `domain: [low, high]` pins it, `zero: true` extends it, and
+`type: 'log'` gives equal percentage moves equal heights (prices at or below zero are then not
+drawn, and reported).
 
 Each row is one candle: repeated periods are drawn separately, never merged. A row whose
 period or any price is missing or non‑finite is not drawn and is reported as unrepresented;
 an inconsistent row (say `high` below `open`) is drawn to its true extremes and its raw values
 appear in the tooltip — nothing is corrected or invented. Hover shows open/high/low/close and
-the change (absolute and %); clicking publishes a point selection on `x`. The legend is off by
-default (`legend: true` adds Up / Down).
+the change (absolute and %), plus volume and averages when they are drawn; clicking publishes a
+point selection on `x`. The legend names moving averages; `legend: true` adds Up / Down.
 
 | Field | Type | Notes |
 | --- | --- | --- |
 | `encoding` | requires `x`, `open`, `high`, `low`, `close` | `x` → the period (usually a date); one candle per row. |
+| `encoding.volume` | `FieldDef` | Traded volume: a pane of bars under the prices, a fifth of the plot tall, on the same periods, in each candle's color and with its own small axis. Periods without a (nonnegative) volume have no bar. `title` captions the pane (default “Volume”) and `format` its labels. |
+| `movingAverages` | `number[]` | Simple moving averages of the close, by how many periods each spans, e.g. `[20, 50]`. A line starts once that many periods are available; colors come from the `palette`. |
 | `style` | `'candle'` \| `'ohlc'` | Filled candle bodies (default) or OHLC bars with open/close ticks. |
 | `increaseColor` / `decreaseColor` | `string` | Colors for periods that closed up (close ≥ open) / down (default theme positive / negative). |
 | `format` | `string` | Number format for prices — y‑axis labels and tooltip (`axes.y.format` overrides the axis). |
+| `zoom` | `boolean` \| `ZoomConfig` | Zoom and pan through the periods; the price axis follows the ones in view. See [Zooming](#zooming-and-panning). |
 | `annotations` | `Annotation[]` | Price levels (`axis: 'y'`, e.g. support/resistance bands) or dated events (`axis: 'x'`). |
 
 → [`examples/candlestick.json`](./examples/candlestick.json)
@@ -1152,11 +1551,11 @@ sits in the emptiest corner when there is room. Renders to canvas (headless‑sa
 | Field | Type | Notes |
 | --- | --- | --- |
 | `encoding` | requires `longitude`, `latitude` | Degrees (−180…180 / −90…90; any finite pair under `identity`). Rows with missing, non‑finite or out‑of‑range coordinates are omitted and counted in the render report — names are never geocoded. |
-| `encoding.size` | `FieldDef` | Bubble area ∝ this nonnegative measure; the largest bubble gets `maxRadius` and zero is a small dot. Non‑finite sizes are omitted; a negative size keeps only its location (a hollow ring). Omit for equal‑size dots. |
-| `encoding.color` | `FieldDef` | Numeric ⇒ sequential `scheme` with a ramp legend; otherwise the categorical `palette` with a legend. |
+| `encoding.size` | `FieldDef` | Bubble area ∝ this nonnegative measure; the largest bubble gets `maxRadius` and zero is a small dot. `scale.domain: [0, max]` pins the value `maxRadius` stands for, so maps stay comparable. Non‑finite sizes are omitted; a negative size keeps only its location (a hollow ring). Omit for equal‑size dots. |
+| `encoding.color` | `FieldDef` | Numeric ⇒ sequential or diverging `scheme` with a ramp legend, whose ends `scale.domain` pins (`scale.type: 'log'` and `reverse` work too) and a “No data” entry for bubbles without a value; otherwise the categorical `palette` with a legend. |
 | `encoding.label` | `FieldDef` | Names a bubble in tooltips, on labeled bubbles and in click selections; also keys update morphs. |
 | `geo` | `GeoFeatureCollection` | Optional basemap (`Polygon`/`MultiPolygon`), drawn as quiet land; the projection fits it and bubbles off the map are omitted and counted. Basemap positions outside ±90° latitude or ±360° longitude are ignored (0–360° basemaps work). |
-| `projection` | `MapProjection` | `mercator` (default), `equirectangular`, `albers` (equal‑area conic fitted to the map's latitudes — the familiar United States shape), or `identity` (planar `[x, y]`). |
+| `projection` | `MapProjection` | `mercator` (default), `equirectangular`, `albers` (equal‑area conic fitted to the map's latitudes — the familiar United States shape), or `identity` (planar `[x, y]`). World basemaps are cut and centered as in a [`choropleth`](#choropleth), but reach on toward a pole where there are bubbles. |
 | `scheme` | `string` | Sequential ramp for a numeric `color` (default `teal`). |
 | `maxRadius` | `number` | Largest bubble radius in px (default ≈6% of the map's shorter side, 4–40px). |
 | `labels` | `boolean` | Label the largest bubbles where they fit without covering other bubbles or labels (default `false`); the rest are reported as omitted optional labels. |
@@ -1214,9 +1613,15 @@ plus their own.
 | `field` | `string` | **required** | Column the slicer reads options/bounds from and filters on. |
 | `param` | `string` | `field` | Param name to publish to (the wire other visuals consume). |
 | `label` | `string` | `title`/`field` | Label shown above the control. |
-| `as` | `'filter' \| 'highlight'` | `'filter'` | How consumers react. |
+| `as` | `'filter' \| 'highlight'` | `'filter'` | How views linked by a dashboard react: subset rows, or emphasize matches. |
+| `cascade` | `boolean` | `false` | Offer only what the **other** active slicers leave (options, or bounds). The slicer's own selection never narrows it. Standalone, it cascades through its own `filter` clauses. |
 
 Plus all [`BaseSpec`](#common-fields-basespec) chrome (`theme`, `title`, `sketch`, …).
+
+Slicers always show the current value of their param, wherever it was set, and keep focus,
+caret, scroll position and an open menu through updates. A selected value the data no
+longer contains stays listed and checked, so an active filter can always be undone. In a
+card one short row high, the label moves from above the control to beside it.
 
 ### dropdown
 
@@ -1229,8 +1634,8 @@ Choose one (single) or several (multi) of a field's distinct values. Emits a `se
 
 ### search
 
-A debounced, case‑insensitive substring filter over a text field. Emits a `text`
-selection (`contains`).
+A debounced substring filter over a text field, insensitive to case and accents ("zoe"
+finds "Zoë"). Emits a `text` selection (`contains`).
 
 | Field | Type | Notes |
 | --- | --- | --- |
@@ -1262,7 +1667,7 @@ A temporal min/max range over a date field, with relative presets. Emits a `rang
 
 | Field | Type | Notes |
 | --- | --- | --- |
-| `presets` | `boolean` | Show relative presets (last 7/30/90 days, all). Default `true`. |
+| `presets` | `boolean` | Show relative presets (last 7/30/90 days, counting the latest date in the data; all) where the height allows. Default `true`. |
 | `format` | `string` | Date [format hint](#format-mini-language) for value labels. |
 
 → [`examples/slicer-dropdown.json`](./examples/slicer-dropdown.json)
@@ -1285,12 +1690,19 @@ user clicks a mark, brushes, or changes a slicer:
   "select": {
     "type": "point",        // 'point' (discrete picks) | 'interval' (a range)
     "on": "click",          // 'click' (default) | 'hover'
-    "fields": ["region"],   // identity fields; default = the chart's key channel
+    "fields": ["region"],   // identity fields; default = the chart's key channel(s)
     "toggle": true,         // click to add/remove (default true for click)
     "empty": "all"          // empty selection ⇒ match all (default) | none
-  }
+  },
+  "value": { "kind": "set", "field": "region", "values": ["West"] }   // optional start value
 }]
 ```
+
+`fields` decides what a click means. Fewer fields than the chart encodes widen it (a point
+of the West line selects all of West); a field the chart doesn't encode is read from the
+rows under the mark. One click updates every `point` param of a chart. With `empty:"none"`,
+views filtered by the param stay empty until something is picked. `value` applies once:
+clearing it sticks, also through later updates.
 
 **Consume — `highlight` & `filter`.** `highlight: { param }` emphasizes rows matching a
 param and dims the rest (per‑mark, ~22% dim alpha); an array unions several sources.
@@ -1303,7 +1715,7 @@ named param or a literal predicate:
 | equals | `{ "field": "region", "equals": "West" }` | `field === value`. |
 | oneOf | `{ "field": "region", "oneOf": ["West","East"] }` | Membership. |
 | range | `{ "field": "sales", "range": [100, 500] }` | Inclusive numeric/temporal span. |
-| contains | `{ "field": "product", "contains": "wid" }` | Case‑insensitive substring. |
+| contains | `{ "field": "product", "contains": "wid" }` | Substring, insensitive to case and accents. |
 
 **Resolved value shapes** (`SelectionValue` — what `getSelection` returns and
 `setSelection` accepts):
@@ -1312,7 +1724,7 @@ named param or a literal predicate:
 | --- | --- | --- |
 | `point` | `{ kind, fields, tuples }` | clicking marks |
 | `set` | `{ kind, field, values }` | `dropdown`, `list` |
-| `range` | `{ kind, field, min?, max? }` | `range`, `dateRange`, brushing |
+| `range` | `{ kind, field, min?, max?, maxExclusive? }` | `range`, `dateRange`, brushing, clicking a `histogram` bar (`maxExclusive: true` leaves `max` itself out, since it belongs to the next bar) |
 | `text` | `{ kind, field, query }` | `search` |
 
 To link **independently rendered** charts, pass a shared store:
@@ -1323,6 +1735,52 @@ const store = createSelectionStore();
 render('#a', specA, { store });   // a publishes `params`
 render('#b', specB, { store });   // b consumes via `highlight`/`filter`
 ```
+
+### Brushing and hovering
+
+What `params[0].select` says decides how a chart is selected on:
+
+- **`type: 'point'`** — click a mark. With `on: 'hover'`, the mark under the pointer is
+  selected while it stays there, which suits highlighting the same thing in other charts.
+- **`type: 'interval'`** (`line`, `area`, `bar`, `box`, `violin`, `scatter`, `combo`, `histogram`,
+  `candlestick`) — drag across the plot. On a
+  continuous axis the result is a `range` of the x field; over categories it is a `set` of
+  those the brush covers, and on a histogram a range of whole bins. Drag the brush to move
+  it, its edges to resize it, and click to clear it. Name the y field in `fields` to brush
+  along the value axis instead.
+
+Linked charts follow while the brush moves:
+
+```ts
+render('#timeline', { type: 'area', data, encoding,
+  params: [{ name: 'window', select: { type: 'interval' } }] }, { store });
+render('#by-region', { type: 'bar', data, encoding: { /* … */ }, filter: [{ param: 'window' }] }, { store });
+```
+
+### Zooming and panning
+
+`zoom: boolean | ZoomConfig` lets readers explore a `line`, `area`, `scatter` or
+`candlestick` along a continuous x-axis (or a candlestick's evenly spaced sessions): scroll or pinch to zoom at the pointer, drag to pan (Shift+drag when the
+chart also has a brush), double-click or "Reset zoom" to see everything again. Zooming in
+brings back full detail from a decimated series. Once fully zoomed out, scrolling moves the
+page as usual.
+
+| `ZoomConfig` | Type | Default | Notes |
+| --- | --- | --- | --- |
+| `fitY` | `boolean` | `false` (`true` for `candlestick`) | Rescale the y-axis to the rows in view. |
+| `wheel` | `boolean` | `true` | Zoom on scroll. Pinching always works. |
+| `param` | `string` | — | Publish the visible range as a selection, and follow it. |
+
+With a `param`, charts zoom together, and a brush publishing the same param makes an
+overview with a detail view. Either side moves the other:
+
+```ts
+render('#overview', { type: 'area', data, encoding, params: [{ name: 'window', select: { type: 'interval' } }] }, { store });
+render('#detail', { type: 'line', data, encoding, zoom: { param: 'window', fitY: true } }, { store });
+```
+
+`chart.zoomTo([from, to])` does the same from code; `chart.zoomTo(null)` shows everything.
+Reports count rows out of view as `evidence.data.deferredRows`, not as missing.
 
 ---
 
@@ -1337,12 +1795,16 @@ views out on a responsive grid, and **auto‑wires** cross‑interaction. Valida
 | --- | --- | --- | --- |
 | `type` | `'dashboard'` | — | Discriminator. |
 | `data` | `Datum[]` | — | Shared dataset; views without their own `data` inherit it. |
+| `transform` | `Transform[]` | — | [Steps](#transforms) applied to the shared `data` before any view reads it. |
 | `views` | `DashboardView[]` | **required** | The placed charts/slicers. |
 | `layout` | `DashboardLayout` | see below | Grid sizing + responsive behavior. |
 | `interactions` | `'auto' \| 'none' \| InteractionLink[]` | `'auto'` | Cross‑interaction policy. |
 | `params` | `SelectionParam[]` | — | Dashboard‑level selections (e.g. seeded initial values). |
+| `filterBar` | `boolean` | `false` | Row under the header with a removable chip per active selection ("Region: West, East", "Sales: 10 – 50") and "Clear all". Hidden while nothing is selected. Static exports list the selections they were seeded with. |
 | `subtitle` | `string` | — | Muted line shown under the title in the page header. |
-| `theme` `title` `background` `dimensions` | — | — | Page chrome; `theme` cascades to every view. |
+| `dimensions` | `Dimensions` | container width, content height | Page size. With a `height`, a taller page scrolls inside it. |
+| `theme` `title` `background` | — | — | Page chrome; `theme` cascades to every view. |
+| `locale` | `string \| { tag?, words? }` | English | Language of every view without its own, and of the filter bar. |
 
 **`DashboardLayout`** — `{ cols?, rowHeight?, gap?, breakpoints?, navigators?, sections?, preset?, maxWidth?, density?, padding? }`:
 
@@ -1381,7 +1843,7 @@ per‑type defaults).
 | --- | --- | --- | --- |
 | `title` / `subtitle` | `string` | — | Card header drawn by the dashboard. When present, Graphein suppresses the inner chart `title` to avoid duplicate headings. |
 | `frame` | `boolean` | `true` | Draw the framed card chrome. Set `false` for frameless tiles. |
-| `background` | `string` | theme surface | Card background override. |
+| `background` | `string` | theme surface | Card background, also behind the chart. When the inherited theme's text would be hard to read on it, the card switches to the theme's dark (or light) counterpart. A view's own `spec.theme` styles its card too. |
 | `accent` | `string` | — | Solid left accent bar color. |
 | `padding` | `'none' \| 'standard'` | `'standard'` | Use `'none'` for flush tables/maps. |
 | `responsive` | `{ maxWidth, w?, h?, hidden? }[]` | — | Per-view span overrides at section/dashboard widths; smallest matching `maxWidth` wins. |
@@ -1393,8 +1855,15 @@ per‑type defaults).
   field is subset by the slicer (a KPI, a table, a chart that inherits the dashboard
   data). A filter on a column a view's data doesn't contain is **ignored for that view**,
   not blanked — so a pre‑aggregated view only reacts to the dimensions it carries.
-- **Chart clicks cross‑filter** — clicking a mark subsets rows in every other view
-  (like a slicer); the clicked chart dims its own unpicked marks instead of hiding them.
+  A slicer with `as:'highlight'` highlights instead, and one with `cascade:true` is itself
+  narrowed by the other slicers.
+- **Clicks cross‑filter** — clicking a chart mark, a table row or a matrix cell subsets
+  rows in every other view (like a slicer); the clicked view emphasizes its own pick
+  instead of hiding the rest. Every chart type takes part except the single values `kpi`,
+  `gauge` and `bullet`, and small multiples (`facet`).
+- **Interactive legends cross‑filter** — hiding a series hides its rows page‑wide.
+- **Nothing filters itself** — a view ignores filters on a param it publishes, so whatever
+  undoes the selection stays in reach.
 
 **Explicit links** replace auto‑wiring with an array of `InteractionLink`:
 
@@ -1402,8 +1871,11 @@ per‑type defaults).
 | --- | --- | --- |
 | `source` | `string` | View id whose selection drives the interaction. |
 | `target` | `string \| string[] \| '*'` | Target view id(s), or `'*'` for every other view. |
-| `as` | `'highlight' \| 'filter' \| 'none'` | How targets react (defaults by source type). |
-| `fields` | `string[]` | Identity fields to match on; defaults to the source's key field(s). |
+| `as` | `'highlight' \| 'filter' \| 'none'` | How targets react. Default: a slicer's own `as`, `'highlight'` for clicks, `'filter'` for an interactive legend. |
+| `fields` | `string[]` | Fields a click selects by; defaults to the source's key field(s). May name columns the source doesn't encode. |
+
+`validateSpec` warns about links that can't do anything: a source with nothing to click, a
+view filtering itself, or a slicer target without `cascade`.
 
 ```jsonc
 "interactions": [
@@ -1414,8 +1886,10 @@ per‑type defaults).
 
 `renderDashboard(target, spec, options?)` returns a **`DashboardInstance`**:
 `update(next)`, `resize()`, `destroy()`, `spec`, plus the
-[selection API](#runtime-api) (`getSelection` / `setSelection` / `clearSelection` /
-`on('selectionchange', …)` / `off`) and `views` (the wired view specs).
+[selection API](#selections--dashboards) (`getSelection` / `setSelection` / `clearSelection` /
+`on('selectionchange', …)` / `off`) and `views` (the mounted chart instances, in view order).
+Updates that change only data, wording or view specs keep the mounted views. Views in a
+collapsed section, or hidden at the current width, don't draw until they are shown.
 
 → [`examples/dashboard.json`](./examples/dashboard.json)
 
@@ -1490,17 +1964,23 @@ an explicit `string[]`) instead of overriding theme tokens.
 `font.family` does not require copying the rest of that token group. Shared compact
 chart chrome tightens spacing/allocation while retaining font sizes.
 
+**Colors** may be written as any CSS name (`steelblue`), hex, `rgb()`, `hsl()`, `oklch()`
+or `oklab()`, with commas or spaces, `/ alpha`, and angles in `deg`, `rad`, `grad` or
+`turn`. Validation warns about a color it cannot read.
+
 ---
 
 ## Format mini‑language
 
 A small, dependency‑free subset of d3‑format (numbers) plus strftime‑style dates.
-Automatic numeric formatting preserves tiny nonzero values, using scientific
-notation when needed, and keeps exponent digits intact. Explicit formats remain
-authoritative. An explicit numeric format also applies to numeric strings; without
+Without a format, quantities get thousands separators and keep the decimals they are
+written with, up to four; computed values stop at five digits. Labels, headline values and
+summaries round further (`27.35`, `260,750`), and the numbers of a table column share their
+decimals. Tiny nonzero values stay visible, in scientific notation when needed. Explicit
+formats remain authoritative. An explicit numeric format also applies to numeric strings; without
 a format, strings (including leading-zero identifiers) remain unchanged.
 
-**Numbers** — grammar `[$][,][.precision][type]`:
+**Numbers** — grammar `[sign][currency][,][.precision][~][type][unit]`:
 
 | Hint | Input | Output |
 | --- | --- | --- |
@@ -1508,15 +1988,77 @@ a format, strings (including leading-zero identifiers) remain unchanged.
 | `.1f` | `3.14159` | `3.1` |
 | `.0%` | `0.42` | `42%` |
 | `$,.0f` | `5230` | `$5,230` |
+| `€,.2f` | `5230` | `€5,230.00` |
+| `+.1f` | `2.5` | `+2.5` |
+| `(,.0f` | `-1200` | `(1,200)` |
+| `.2~f` | `1.5` | `1.5` |
 | `.1s` | `1200` | `1.2k` |
 | `.2e` | `12300` | `1.23e+4` |
 | `.3g` | `12345` | `12300` |
+| `.1f ms` | `12.34` | `12.3 ms` |
+| `.1fx` | `2.5` | `2.5x` |
+| `$,.0fK` | `1145` | `$1,145K` |
 
-**Dates** — a hint containing `%` is treated as a date pattern. Tokens:
-`%Y` (2024), `%y` (24), `%m` (01), `%d` (01), `%e` (1), `%B`/`%b` (January/Jan),
-`%A`/`%a` (Monday/Mon), `%H` (00‑23), `%I` (01‑12), `%M`, `%S`, `%L` (ms),
-`%p` (AM/PM), `%j` (day of year), `%%` (literal `%`). Example: `%b %e, %Y` →
-`Jan 2, 2024`.
+- **sign**: `+` marks values that are not negative; `(` puts negatives in parentheses.
+- **currency**: any currency symbol, with letters if needed (`US$`, `R$`).
+- **type**: `d` whole number, `f` fixed, `%` percent, `s` SI suffix, `e` scientific,
+  `g` significant digits. `~` drops trailing zeros.
+- **unit**: text after the type is kept as it is. It labels the number and does not scale it:
+  `.0fK` is for values already in thousands, `.0s` turns 1145 into `1k`.
+  `%` as a type multiplies by 100; as a unit (`.1f%`) it only labels the number.
+
+Spreadsheet pictures work too: `0`, `0.00`, `#,##0`, `$0,0.00`, `0.0%`, `0.0a`, `#,##0 "kg"`.
+
+**Dates** — a hint with `%` followed by a letter is a date pattern. Tokens:
+`%Y` (2024), `%y` (24), `%q` (quarter, 1–4), `%m` (01), `%d` (01), `%e` (1),
+`%B`/`%b` (January/Jan), `%A`/`%a` (Monday/Mon), `%u` (1–7 from Monday), `%V` (ISO
+week), `%j` (day of year), `%H` (00‑23), `%I` (01‑12), `%M`, `%S`, `%L` (ms),
+`%p` (AM/PM), `%F` (2024-01-02), `%T` (14:30:00), `%%` (literal `%`). `-` drops the
+padding: `%-d`, `%-m`, `%-I`. Example: `%b %e, %Y` → `Jan 2, 2024`. A four-digit number
+formatted with `%Y` is a year.
+
+A format applies to category labels as well: `%b %Y` turns the category `"2024-01"` into
+`Jan 2024`. Validation warns about a hint that is neither form.
+
+---
+
+## Languages (`locale`)
+
+Charts speak English unless `locale` names another language by its tag. Formats stay the
+same; the language decides how they read:
+
+```json
+{ "type": "bar", "locale": "de-DE", "encoding": { "x": { "field": "month", "format": "%b %Y" }, "y": { "field": "revenue", "format": "€,.2f" } } }
+```
+
+| | Omitted | `de-DE` | `fr-FR` | `ja-JP` |
+| --- | --- | --- | --- | --- |
+| `€,.2f` | `€1,234.50` | `1.234,50 €` | `1 234,50 €` | `€1,234.50` |
+| `.1%` | `42.6%` | `42,6 %` | `42,6 %` | `42.6%` |
+| `.1s` | `12.3M` | `12,3 Mio.` | `12,3 M` | `1234.6万` |
+| `%b %e, %Y` | `Jan 5, 2024` | `5. Jan. 2024` | `5 janv. 2024` | `2024年1月5日` |
+| `%A` | `Friday` | `Freitag` | `vendredi` | `金曜日` |
+
+- It applies to everything a chart formats: axes, labels, tooltips, tables, slicers and
+  automatic dates. Text also sorts by the language's alphabet.
+- A date pattern with a month or weekday name takes the language's order. An all-numeric
+  one (`%d/%m/%Y`) is written exactly as given.
+- `timeUnit` names (`monthName`, `weekday`) are produced in the language, so a literal
+  `filter` on them has to use it too.
+- The language data is the browser's or Node's own (`Intl`), so nothing is downloaded.
+- `summarize()` and the automatic alt text stay in English, numbers included. Set
+  `description` to replace the alt text.
+
+`words` translates what charts write themselves, by its English text. Keep the `{…}`
+placeholders. Titles, labels and data are yours, so write those in the language directly.
+
+```json
+{ "locale": { "tag": "de-DE", "words": { "Total": "Gesamt", "No data": "Keine Daten", "+{n} more": "+{n} weitere" } } }
+```
+
+<!-- generated:built-in-words:start -->
+`No data` · `No values` · `No positive values` · `(blank)` · `true` · `false` · `{n} rows` · `+{n} more` · `+{n} more rows` · `+{n} more columns` · `Total` · `Grand Total` · `Value` · `Count` · `Density` · `Share` · `Change` · `Rows` · `% of total` · `% of max` · `% of {name}` · `vs previous` · `vs first` · `Running total` · `Actual` · `Target` · `Prior period` · `Gap` · `Location` · `{n}-point average` · `Max` · `Q3` · `Median` · `Q1` · `Min` · `Outliers` · `Date` · `Start` · `End` · `Duration` · `Progress` · `Open` · `High` · `Low` · `Close` · `Volume` · `Up` · `Down` · `In` · `Out` · `{in} in, {out} out` · `Links` · `Linked to` · `Ungrouped` · `All` · `Any` · `From` · `To` · `Last {n}d` · `{n} selected` · `No matches` · `Filter…` · `Search {name}…` · `Select all` · `Clear` · `Clear all` · `Reset zoom` · `Clear selection` · `Active filters` · `Remove filter {name}` · `Filter {name} options` · `Expand {name}` · `Collapse {name}` · `Resize {name}`
+<!-- generated:built-in-words:end -->
 
 ---
 
@@ -1524,14 +2066,16 @@ a format, strings (including leading-zero identifiers) remain unchanged.
 
 | Name | Values |
 | --- | --- |
-| `ChartType` | `line`, `area`, `bar`, `scatter`, `combo`, `histogram`, `pie`, `funnel`, `heatmap`, `kpi`, `treemap`, `gauge`, `bullet`, `calendarHeatmap`, `waterfall`, `slope`, `dumbbell`, `table`, `matrix`, `box`, `sankey`, `choropleth`, `radar`, `gantt`, `sunburst`, `candlestick`, `bubbleMap`, `radialBar`, `dropdown`, `search`, `list`, `range`, `dateRange` |
+| `ChartType` | `line`, `area`, `bar`, `scatter`, `combo`, `histogram`, `pie`, `funnel`, `heatmap`, `kpi`, `treemap`, `gauge`, `bullet`, `calendarHeatmap`, `waterfall`, `slope`, `dumbbell`, `table`, `matrix`, `box`, `violin`, `sankey`, `network`, `choropleth`, `radar`, `gantt`, `sunburst`, `candlestick`, `bubbleMap`, `radialBar`, `dropdown`, `search`, `list`, `range`, `dateRange` |
 | `SlicerType` | `dropdown`, `search`, `list`, `range`, `dateRange` |
 | `SelectionKind` | `point`, `set`, `range`, `text` |
 | `FieldType` | `quantitative`, `temporal`, `ordinal`, `nominal` |
-| `AggOp` | `sum`, `mean`, `avg`, `min`, `max`, `count`, `countDistinct`, `median`, `first`, `last` |
+| `AggOp` | `sum`, `mean`, `avg`, `min`, `max`, `range`, `count`, `countDistinct`, `median`, `mode`, `stdev`, `variance`, `p10`, `p25`, `p75`, `p90`, `p95`, `p99`, `first`, `last` |
+| `TimeUnit` | `year`, `quarter`, `month`, `week`, `day`, `hour`, `minute`, `second`, `quarterName`, `monthName`, `weekday`, `dayOfMonth`, `hourOfDay` |
+| `ScaleType` | `linear`, `log`, `sqrt`, `pow`, `symlog`, `time`, `band`, `point` |
 | `CurveType` | `linear`, `monotone`, `step`, `stepBefore`, `stepAfter`, `catmullRom` |
 | `MapProjection` | `mercator`, `equirectangular`, `albers`, `identity` |
-| Sequential schemes | `blues`, `teal`, `viridis`, `magma`, `greys` |
+| Sequential schemes | `blues`, `teal`, `viridis`, `magma`, `greys`. On a dark theme, those that run from light to dark turn around, so that more always stands out more. |
 | Diverging schemes | `redBlue`, `spectral`, `blueRed` |
 | `LegendPosition` | `top`, `right`, `bottom`, `left` |
 
@@ -1544,6 +2088,10 @@ import { render } from 'graphein';
 
 const chart = render(target, spec); // target: HTMLElement | CSS selector string
 chart.update(nextSpec);             // re-render with new data/config
+chart.append(rows, { maxRows });    // add rows from a live feed
+chart.zoomTo([from, to]);           // show part of a zoomable x-axis (null for all of it)
+chart.toSVG(); chart.toCSV();       // the chart as an SVG document, its rows as CSV
+await chart.toPNG({ scale: 2 });    // the chart as a PNG Blob
 chart.resize(width?, height?);      // re-measure (or force explicit dims) and redraw
 chart.destroy();                    // tear down DOM, observers, listeners
 chart.spec;                         // the currently rendered spec (readonly)
@@ -1554,6 +2102,34 @@ default), the chart tracks its container via `ResizeObserver`. When a render
 settles, Graphein sets `data-graphein-ready="true"` on the surface root and increments
 `window.__GRAPHEIN_READY` — handy for screenshot/automation tooling to wait on.
 
+### Live data
+
+`chart.append(rows, { maxRows })` adds rows to the end of the data. Calls in quick
+succession are drawn together once per frame, so it is safe to append every message as it
+arrives; `maxRows` keeps the latest rows and drops older ones. A slow feed glides to each
+new state, a fast one redraws directly. A chart zoomed to the end of its axis keeps
+following the newest rows, and one zoomed elsewhere holds still.
+
+```ts
+socket.onmessage = (event) => chart.append(JSON.parse(event.data), { maxRows: 5000 });
+```
+
+### Exporting
+
+| Call | Gives | Needs |
+| --- | --- | --- |
+| `chart.toSVG({ width?, height?, idPrefix? })` | SVG document of the chart as it is now, with its selections and zoom | a mounted chart |
+| `chart.toPNG({ width?, height?, scale? })` | `Promise<Blob>` of the same picture | a mounted chart |
+| `chart.toCSV()` | The rows on screen, after transforms and filters | a mounted chart |
+| `renderToSVG(spec, { width?, height?, idPrefix? })` | `{ svg, report }` for any chart or dashboard | nothing: no DOM, no canvas |
+| `toCSV(rows, columns?)` | Any rows as CSV (RFC 4180) | nothing |
+
+SVG keeps text as text in the theme's font family, and is titled and described for
+assistive technology. Fonts are not embedded. Set `idPrefix` when several SVGs are inlined
+on one page. `@graphein/node` has its own `renderToSVG`, which measures with real fonts so
+the layout matches its PNGs, and `@graphein/react/static` has `<StaticChart>` for server
+components.
+
 ### Validation & linting
 
 ```ts
@@ -1563,10 +2139,10 @@ const { valid, errors, warnings } = validateSpec(spec);
 ```
 
 `validateSpec(spec)` returns `{ valid, errors, warnings }`. Each item is a
-`ValidationError` `{ path, message, rule?, severity?, fix?, suggestion? }`:
+`ValidationError` `{ path, message, rule?, severity?, fix?, fixLevel?, suggestion? }`:
 
-- **`errors`** are structural problems (missing channel, bad enum, unknown field).
-  Fix every one — `valid` is `false` while any remain.
+- **`errors`** are structural problems (missing channel, unknown option value, wrong
+  type of value). Fix every one — `valid` is `false` while any remain.
 - **`warnings`** include **dataviz lint** findings: best-practice advice that never
   blocks rendering. Lint findings carry a stable `rule` id and a `severity`
   (`'warning'` | `'info'`) so you can recognize or suppress a specific one.
@@ -1574,19 +2150,36 @@ const { valid, errors, warnings } = validateSpec(spec);
   or enum value, a temporal-looking field typed as a category), the error carries
   a list of **JSON Patch** (RFC 6902) ops that resolve it. Apply them directly
   instead of regenerating, or let [`repairSpec`](#self-repairing-specs) do it.
+  `fixLevel: 'data'` marks a fix that reads intent from the data; only
+  `repairSpec(spec, { level: 'data' })` applies it.
 - **`suggestion`** — `{ kind, candidates }` "did you mean" hints (nearest first)
-  for an unrecognized `type`, enum, or field name. Suggestions are advisory; only
-  the unambiguous ones also come with a `fix`.
+  for an unrecognized `type`, enum, property, or field name. Suggestions are advisory;
+  only the unambiguous ones also come with a `fix`.
+
+**Unknown properties are warnings.** They have no effect, so a misspelled or borrowed
+option would otherwise be lost without a trace. Every object in a spec is checked
+against the TypeScript types, and names from other libraries are translated:
+`stacked` → `stack`, `horizontal: true` → `orientation: 'horizontal'`, `smooth` →
+`curve: 'monotone'`, `colour` → `color`, `groupBy` → `groupby`, top-level `x`/`y` →
+`encoding`, `width`/`height` → `dimensions`, `xAxis` → `axes.x`, axis `min`/`max` →
+`scale.domain`. The same goes for values (`desc` → `descending`, `std` → `stdev`) and
+chart types (`column` → `bar`, `donut` → `pie` with `donut: true`, `map` → `choropleth`
+or `bubbleMap`). A bare field name (`"x": "month"`) is an error whose fix writes the
+definition.
 
 `lintSpec(spec)` runs just the lint rules (also reachable via `validateSpec`
 warnings). Current rules:
 
 | `rule` | Fires when |
 | --- | --- |
-| `temporal-typed-as-categorical` | a date‑like field is typed `nominal`/`ordinal` (set `type:"temporal"`). |
+| `temporal-typed-as-categorical` | a date‑like field on a line, area or scatter axis is typed `nominal`/`ordinal` (set `type:"temporal"`). |
+| `year-typed-as-temporal` | a field of year numbers is typed `temporal`, which reads them as milliseconds since 1970. |
+| `aggregate-ignored` | a channel has `aggregate` on a histogram, box or violin chart, or on only some layers of a combo. |
 | `pie-too-many-slices` | a pie/donut has more than 7 slices. |
 | `too-many-series` | a `series`/`color` field has more than 12 distinct values. |
 | `bar-nonzero-baseline` | a bar's `y` scale disables zero (`zero:false`) or starts above 0. |
+| `waterfall-total-differs` | a stage in `totals` has a value of its own that the steps before it don't add up to. |
+| `network-ungrouped-nodes` | a network has a `group`, and nodes that are only ever a `target` get none. |
 | `log-nonpositive-data` | a `log` axis covers data with values ≤ 0. |
 | `high-cardinality-axis` | a discrete `x`/`y` axis has more than 50 categories. |
 
@@ -1616,11 +2209,59 @@ correcting `type` changes which channels are required). It only applies fixes th
 validator is confident about; genuinely ambiguous problems (a missing channel
 with no obvious field, a far-from-anything type) are left in `remaining` for you
 to resolve. This turns the common agent mistakes — a typo'd chart type, a
-misspelled aggregate `op`, a date field typed `nominal` — into a one-step
-correction rather than a full regenerate.
+misspelled aggregate `op`, an option name from another library — into a one-step
+correction rather than a full regenerate. Fixes for warnings count too, so `draft()`
+repairs a valid spec that carries a misnamed option.
+
+A correction is only automatic when it cannot plausibly be something else: names must
+share their first letter and any digits and have no equally close rival, and a known
+meaning always beats a similar spelling. `repairSpec(spec, { level: 'data' })` also uses
+the rows: it corrects field names and adds a missing `type` or `encoding`, each only
+when the data leaves one choice.
 
 You can also apply fixes yourself with the exported JSON Patch helpers
 `applyPatch(doc, ops)` and `toPointer(dottedPath)`.
+
+### Specs from other libraries
+
+A spec written for Vega-Lite, Chart.js, Plotly, ECharts or Highcharts is recognized by
+its shape. `validateSpec` reports it as a single error at path `''`. `repairSpec`,
+`draft` and the MCP tools translate it first, also as a view of a dashboard, and record
+that as one `replace` whose rationale names what was lost. `translateSpec` does only that:
+
+```ts
+import { translateSpec } from 'graphein';
+
+const translation = translateSpec({
+  mark: 'bar', data: { values: rows },
+  encoding: { y: { field: 'region', sort: '-x' }, x: { aggregate: 'sum', field: 'sales' }, tooltip: { field: 'cost' } },
+});
+// from    → 'Vega-Lite'
+// spec    → { type: 'bar', data: rows, orientation: 'horizontal', sort: 'descending',
+//             encoding: { x: { field: 'region' }, y: { field: 'sales', aggregate: 'sum' } } }
+// dropped → ['encoding.tooltip'], settings without a counterpart by their path in the original
+```
+
+It returns `null` for anything else, and when there is nothing in a spec that Graphein can
+draw. The input is never changed and no function in it is ever called.
+
+| Library | Translated | Not translated |
+| --- | --- | --- |
+| **Vega-Lite** | All marks except `geoshape` and `image`; selections, transforms and expressions; layers as one chart with labels, annotations, bands or a trendline, or as a `combo`; facets; concatenated and repeated views as a dashboard | Rows behind `data.url` (`data` stays empty), `sample`, tooltips, `shape`, `strokeDash`, `config` |
+| **Chart.js** (2 and later) | Every built-in chart type, mixed ones as a `combo`; scales, titles, legend; lines and boxes of the annotation plugin | Fills between lines, tooltip callbacks |
+| **Plotly** | Figures and single traces: `bar`, `scatter` (lines, areas, bands), `pie`, `histogram`, `box`, `violin`, `heatmap`, `candlestick`, `ohlc`, `sankey`, `treemap`, `sunburst`, `funnel`, `waterfall`, `indicator`, `table`, polar charts, points on maps; shapes and annotations; subplots as a dashboard | 3D, parallel coordinates and regions without `geojson`; sliders, menus, frames |
+| **ECharts** | `line`, `bar`, `scatter`, `pie`, `radar`, `heatmap` (also on a calendar), `candlestick`, `boxplot`, `funnel`, `gauge`, `sankey`, `graph`, `treemap`, `sunburst`, `themeRiver`; `dataset`, mark lines and areas | `map`, `parallel`, `tree`, `custom`; most `visualMap`s of lines and bars |
+| **Highcharts** | Line, area, column, bar, scatter, bubble, range, pie, heatmap, treemap, sunburst, sankey, network, funnel, gauge, waterfall, box plot, polar, X-range and stock series; plot lines and bands | Word clouds, Venn diagrams, maps, drilldown |
+
+Stacking, orientation, order, scale types and limits, titles and units carry over. Where a
+library has another default than Graphein, the result states it: Vega-Lite stacks colored
+bars and sorts categories by name; Plotly and ECharts list horizontal bars from the bottom.
+Rows come out tidy: one series is a column with its name, several share a `series` column.
+Colors stay where every series has its own, or where they set some bars apart. A formatter
+becomes a format when all it adds is a unit, such as `'{value} °C'` or `v => '$' + v`.
+
+A Graphein spec with mistakes is never taken for one of these. One with `mark` in place of
+`type`, for example, gets that fixed.
 
 ### Data profiles and recommendation evidence
 
@@ -1668,12 +2309,18 @@ evidence (selected columns, sampling, optional encoding/intent/size), and altern
 A high score or valid spec does not resolve an ambiguous identifier/date, aggregation
 choice, sparse key, or missing geometry.
 
+Column names and values decide the ranking: open/high/low/close columns suggest a
+`candlestick`, a task with start and end dates a `gantt`, longitude and latitude a
+`bubbleMap`, a column of years a `line`. Identifiers are never used as measures.
+`intent` moves a family to the top: `trend` line and area, `comparison` bar,
+`distribution` histogram and box, `relationship` scatter, `composition` pie, treemap
+and stacked area.
+
 Each `listChartTypes()` entry includes `capabilities`:
 `fieldRoles`, `requirements`, `cardinality`, `aggregation`, and `features`.
 The catalog covers standalone charts and slicers; dashboards compose these entries.
-`aggregation` identifies actual renderer behavior (`mode`, `by`, optional
-`defaultOp` / `operationPath`, and `caveats`), rather than implying all
-`FieldDef.aggregate` declarations are consumed by all charts.
+`aggregation` says how a type treats repeated keys (`mode`, `by`, `defaultOp`), where
+to choose the operation (`operationPath`), and what to watch for (`caveats`).
 
 ### Drafting and bounded presentation quality
 
@@ -1719,8 +2366,9 @@ labels, data/transforms, encodings, types, domains, and all other paths are bloc
 Every candidate validates before rendering. Comparison uses diagnostic severities
 and counts, measured marks/rows/labels/geometry, coverage, plot area, and child
 reports where available; a warning count reduction alone is not enough.
-The current plot-area guard is intentionally conservative: rotations/legend moves
-that consume additional plot space may be rejected even when some labels improve.
+A candidate may cost up to 20% of the plot area, which moving a legend or tilting
+labels needs. Fixes for warnings are judged first and on their own; optional (`info`)
+ones are tried afterwards if a pass remains, and otherwise listed in `rejected`.
 Inexact diagnostic lower bounds (`details.exact:false`), such as a bounded
 collision scan, cannot certify an automatic improvement merely by getting smaller.
 Unavailable optional row counts are never treated as zero. Newly available counts
@@ -1807,8 +2455,8 @@ Inspect these fields rather than assuming input rows equal visible data:
   not that every mark is unoccluded or distinguishable.
 - `data:{inputRows,representation,representedRows?,omittedRows?,reducedRows?,deferredRows?}`
   separates row representation, existing aggregation, draw-side reduction, and
-  rows retained behind intentional browser scrolling/windowing. Deferred rows
-  are not discarded observations. Complete row-mode accounting distinguishes
+  rows retained behind intentional browser scrolling/windowing, or counted in the last
+  line of a static table ("+12 more"). Deferred rows are not discarded observations. Complete row-mode accounting distinguishes
   represented, omitted, and deferred rows; literal-mode values deliberately need
   not consume supplied rows. Unavailable source-row accounting is unknown, not
   evidence of zero omissions.
@@ -1825,6 +2473,9 @@ Inspect these fields rather than assuming input rows equal visible data:
   nominal backdrop, not a pixel-level account of overlapping marks. Samples with
   `intentionalDim:true` retain their actual opacity but are not treated as contrast
   defects caused by deliberate cross-highlighting.
+- `binning:{requested,drawn,step}` appears on a `histogram` whose bins were too fine to
+  draw: the bin count asked for, the count drawn, and the widened step. The report adds
+  a `bins-widened` info diagnostic with the same numbers.
 - `backingStore:{requestedDpr,effectiveDpr,pixelWidth,pixelHeight,clamped}` appears
   when a renderer can report canvas allocation. If `clamped` is true, the report
   includes `backing-store-clamped` info because Graphein lowered DPR to keep the
@@ -1847,10 +2498,13 @@ that static-output limitation rather than counting off-page marks as visible.
 <!-- generated:diagnostics:start -->
 | `code` | Severity | Meaning | What to do |
 | --- | --- | --- | --- |
+| `aggregation-choice` | warning | A recommendation adds up or averages a measure, which only its meaning can justify. | Confirm the aggregation, or change `aggregate` to one that fits the measure. |
 | `ambiguous-type` | info | A profiled field has mixed evidence and no single type dominates. | Choose the field type explicitly in the encoding or clean the source values. |
 | `annotation-clipped` | warning | Point annotation markers or labels overflow the plot. | Increase the chart size, shorten labels, or remove optional annotation labels/insights. |
 | `axis-label-overlap` | warning | Not every x-axis category label can be shown readably. | Widen the chart, rotate labels, facet, filter, or aggregate the long tail. |
 | `backing-store-clamped` | info | The requested canvas DPR was lowered to keep the backing store within safe limits. | Reduce the chart dimensions or requested DPR if you require the exact raster scale. |
+| `bins-widened` | info | A histogram step or maxbins needed more bars than it can draw, so bins were widened. | Set a wider bin.step, fewer maxbins, or a narrower bin.extent if the exact bins matter. |
+| `chart-type-unavailable` | error | The page has no renderer for this chart type, so it draws a note instead. | Fix `type`, or pass its renderer to `createRender()` when using `graphein/slim`. |
 | `dashboard-placement-adjusted` | warning | A dashboard view could not keep its requested grid placement. | Review the view span, row pin, and dashboard column count. |
 | `degenerate-axis` | warning / info | An axis collapsed to one value or too few ticks. | Check constant data, explicit domains, or use a mark type that better suits a single value. |
 | `duplicate-keys` | info | Profiled rows contain repeated keys for a candidate encoding. | Decide whether to aggregate, preserve repeated rows, or add a series/detail field. |
@@ -1858,7 +2512,7 @@ that static-output limitation rather than counting off-page marks as visible.
 | `empty-data` | warning | No rows remain to render. | Check data, transforms, filters, and selection state. |
 | `empty-plot` | error / warning | The plotting area collapsed or every series resolved to zero rows. | Increase size, reduce chrome, or fix encoding field names. |
 | `empty-view` | error | A dashboard child view collapsed to an unusable size. | Increase the view span/page size or reduce card chrome. |
-| `flow-cycle` | warning | A recommended Sankey contains feedback/cyclic flow that cannot be fully laid out. | Remove feedback links, split the flow into stages, or expect omitted links. |
+| `flow-cycle` | warning | A recommended Sankey contains feedback/cyclic flow that cannot be fully laid out. | Use a network chart, remove feedback links, split the flow into stages, or expect omitted links. |
 | `font-fallback` | warning | A requested Node font could not be registered. | Supply a readable font file registered under the family used by the theme. |
 | `invalid-label-geometry` | error | A label reached reporting with non-finite or invalid bounds. | Fix invalid data/geometry or report a renderer bug with the spec. |
 | `invalid-mark-geometry` | error | A logical mark reached drawing with non-finite or negative geometry. | Check invalid values, scale domains, and renderer evidence. |
@@ -1872,6 +2526,7 @@ that static-output limitation rather than counting off-page marks as visible.
 | `low-contrast-mark` | warning | Recorded mark paints have low contrast against their backgrounds. | Choose palette/background changes explicitly. |
 | `low-contrast-text` | warning | Recorded text fails the 4.5:1 contrast target. | Adjust theme text colors or background. |
 | `marks-clipped` | warning | Data falls outside an explicit value-axis range and is clipped. | Drop or widen the manual scale domain after reviewing the semantic impact. |
+| `missing-glyphs` | warning | No font available to Node has some of the characters to draw, so they appear as empty boxes. | Install a font for that script, such as Noto Sans CJK, or pass one with the `fonts` option. |
 | `missing-maximum` | warning | A bounded value chart recommendation lacks a finite maximum. | Supply a meaningful max/range rather than inferring one from the data alone. |
 | `missing-values` | info | A profiled field has missing values. | Decide whether missingness is acceptable, should be filtered, or needs imputation outside the spec. |
 | `no-visible-marks` | warning | Rows or literal values exist, but no visible finite logical marks were observed. | Inspect encoded values, chart size, explicit domains, and render evidence. |
@@ -1879,13 +2534,15 @@ that static-output limitation rather than counting off-page marks as visible.
 | `render-evidence-incomplete` | warning | Renderer evidence is incomplete. | Do not infer visual success from row counts; inspect available evidence and renderer coverage. |
 | `sampled-data` | info | Profiling sampled a large dataset. | Treat profile counts as sample evidence unless you profile the full data yourself. |
 | `scatter-quantized` | info | Dense scatter rendering reduced drawn points for performance. | Filter, aggregate, resize, or accept quantization while using full data for interaction. |
+| `shared-unit` | warning | A recommended chart puts several columns on one axis. | Confirm they are measured in the same unit; otherwise compare fewer of them, or use a combo. |
 | `signed-composition` | warning | A composition recommendation found negative or mixed-sign values. | Use a signed chart type or explicitly transform values before part-to-whole charts. |
 | `sparse-combinations` | info | Profiled categorical combinations are sparse. | Decide whether absent combinations are meaningful gaps or just missing rows. |
 | `structured-values` | warning | A profiled field contains arrays/objects. | Flatten or stringify the values deliberately before encoding. |
 | `text-clipped` | info / warning | Text was shortened to fit; severe truncation is a warning. | Widen the chart, shorten source labels, or move space-consuming chrome. |
 | `text-occluded` | warning | Text extends past the visible boundary. | Increase chart size or reduce competing chrome. |
+| `text-values` | info | A profiled column holds numbers or dates written as text. | Add the `parse` transform the message names, or send plain values. |
 | `too-many-categories` | info | A categorical axis has more bands than are individually readable. | Aggregate, filter to top-N, or choose a different visual. |
-| `too-many-colors` | info | Too many series share one discrete color scale. | Facet, filter/group the long tail, or use the colorblind palette. |
+| `too-many-colors` | info | Series share a color, or there are more of them than readers can tell apart. | Facet, filter, or group the long tail with a "top" transform; drop an explicit palette that repeats. |
 | `truncated-baseline` | warning | A bar value axis starts above zero. | Remove the truncated domain unless the semantic distortion is intentional and disclosed. |
 | `unrepresented-data` | warning | Some effective rows were omitted rather than represented. | Inspect missing values, joins, unsupported values, and duplicate positions. |
 | `view-clipped` | warning | A headless dashboard view extends beyond the static viewport. | Increase the page size or reduce/reflow dashboard content for static output. |
@@ -1912,6 +2569,7 @@ import { renderDashboard, render, createSelectionStore } from 'graphein';
 const d = renderDashboard(target, dashboardSpec);
 d.getSelection(name?);                 // current SelectionValue (or a map when name omitted)
 d.setSelection('region', value);       // drive a param programmatically
+d.setSelection({ region: ['West'], sales: [10, 50], product: null }); // several at once
 d.clearSelection(name?);               // clear one / all params
 const off = d.on('selectionchange', (name, value) => {/* … */});
 off();                                 // or d.off('selectionchange', fn)
@@ -1919,25 +2577,43 @@ d.update(next); d.resize(); d.destroy(); d.spec; d.views; d.store;
 
 // Linking standalone charts: share one store across render() calls.
 const store = createSelectionStore();
-const a = render('#a', specA, { store, onSelectionChange: (n, v) => {} });
+const a = render('#a', specA, { store });
+a.on('selectionchange', (name, value) => {/* … */});
 ```
 
-`render(target, spec, options?)` accepts `{ store?, onSelectionChange? }` (both
-optional, backward compatible). In `@graphein/react`, `<Dashboard spec onSelectionChange? />`,
-`<Chart spec store? onSelectionChange? />`, and `useSelection(target, name?) → [value, setValue]`
-mirror this surface.
+`setSelection` with an object sets several params as one change and leaves the others
+alone. Each entry is a `SelectionValue`, `null` to clear, or a bare array: the values to
+select, `[min, max]` for a `range` / `dateRange` slicer, or `[query]` for a `search` slicer.
+Bare values apply to the first field the param is keyed by, else to a field of that name.
+
+`render(target, spec, options?)` accepts `{ store?, synchronous?, frame?, inspect? }`;
+subscribe to selections with `on('selectionchange', …)`. In `@graphein/react`,
+`<Dashboard spec store? onSelectionChange? />`, `<Chart spec store? onSelectionChange? />`,
+and `useSelection(source, name) → [value, setValue]` mirror this surface.
 
 ### Performance
 
 - **LTTB decimation** downsamples very large line/area series to roughly one point
-  per pixel for drawing, while hit‑testing/tooltips keep full resolution. A 50k‑point
-  series renders crisply and pans smoothly.
+  per pixel of the part in view, while hit‑testing/tooltips keep full resolution.
+  Zooming in brings the detail back.
+- **Typed columns:** each series is parsed once into numeric arrays that domains,
+  layout and hover share, and redraws of unchanged data (resizing, zooming,
+  highlighting) reuse them. A million-row line mounts in under 100 ms and redraws in
+  about half that on a laptop.
+- **Dense marks:** a scatter with more points than its plot can hold draws smaller,
+  fainter points and at most one per pixel; a heatmap with cells under 6px drops
+  their gaps and outlines.
 - **Layered canvases:** hover/crosshair and hover focus paint only an interaction
   layer, never the marks layer — so interaction never triggers a full redraw.
 - **Virtualized tables** window rows so `table`/`matrix` stay responsive at large
   row counts: scrolling rebinds a small pool of recycled rows (static styling lives
   in one scoped stylesheet), sorting compares precomputed typed keys, and a matrix
   builds its row/column hierarchy in the same single pass that aggregates the cube.
+  Rows, sort order, totals and cube are reused until the data, the config or an
+  `update()` changes them.
+
+`npm run bench` measures mounting, redrawing and hovering in Chromium; add
+`-- --against <dist>` to compare two builds.
 
 ### Animation
 
@@ -1958,6 +2634,7 @@ pixel‑identical to a static draw**:
   from the minimum to the value).
 - **KPI numbers count up** from 0 to the value (the box is sized from the final
   number, so the layout never reflows mid‑count).
+- **Networks** pop their nodes in, hubs first, while the links between them fade up.
 - **Funnel, sankey, choropleth, heatmap, treemap, tables** fade and rise in subtly.
 - **Reference lines, bands, and trendlines draw in after the data**: once the marks
   have mostly arrived, rules draw across the plot, bands open out from their middle,
@@ -1985,7 +2662,7 @@ marks from what is on screen to the new data** instead of redrawing:
 - **Pie / donut slices** re‑balance their angles; entering slices open from zero and
   leaving slices close.
 - **Waterfall, funnel, histogram, and bullet bars, treemap tiles, heatmap and
-  calendar cells, sankey nodes and links, slope and dumbbell points, choropleth
+  calendar cells, sankey and network nodes and links, slope and dumbbell points, choropleth
   regions, and combo layers** travel to their new positions, sizes, and colors
   (marks are matched by their stage, category, cell, node, or series); new marks
   grow or fade in, removed ones collapse or fade out, and value labels count to
@@ -2051,8 +2728,8 @@ strength.
 - **Bars** focus the hovered category (every series in it); **multi‑series lines,
   areas, and scatters** focus the series nearest the pointer (for stacked areas, the
   band under it); **funnel stages, waterfall steps, pie slices, and sankey flows**
-  focus the hovered mark (a pie slice also lifts out, and a sankey node lights up
-  every flow through it).
+  focus the hovered mark (a pie slice also lifts out, and a sankey or network node
+  lights up everything linked to it).
 - The **crosshair and focus markers glide** between x positions instead of jumping,
   and focus fades in and out as the pointer arrives and leaves.
 - The **tooltip glides** between anchors and eases in and out.
@@ -2078,3 +2755,10 @@ Every rendered chart is wrapped as an accessible **figure**:
   so no fallback is added for those.
 - All titles, axis labels, and legends are real DOM text (not canvas pixels), so
   they're selectable and readable by assistive tech.
+- **Every hoverable chart works from the keyboard.** <kbd>Tab</kbd> reaches it. Arrows step
+  through its marks with the same tooltip and highlight as the pointer, and each one is
+  announced through a live region; <kbd>↑</kbd>/<kbd>↓</kbd> move between series at the same
+  x. <kbd>Home</kbd>/<kbd>End</kbd> jump to the first and last, <kbd>Enter</kbd> or
+  <kbd>Space</kbd> selects like a click, and <kbd>Esc</kbd> lets go, then clears the
+  selection. Zoomable charts take <kbd>+</kbd>, <kbd>-</kbd>, <kbd>0</kbd> and
+  <kbd>Shift</kbd>+arrows.

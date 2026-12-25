@@ -59,6 +59,14 @@ describe('draft', () => {
     expect(result.errors).toEqual([]);
   });
 
+  it('repairs a misnamed option of an otherwise valid spec', () => {
+    const result = draft({ type: 'bar', stacked: true, data: [{ category: 'A', value: 1 }], encoding: { x: { field: 'category' }, y: { field: 'value' } } });
+    expect(result.spec).toMatchObject({ stack: true });
+    expect(result.spec).not.toHaveProperty('stacked');
+    expect(result.repairs.length).toBeGreaterThan(0);
+    expect(result.warnings).toEqual([]);
+  });
+
   it('returns unrepairable structural errors and does not render', () => {
     const explodingTarget = {
       get marks(): CanvasRenderingContext2D {

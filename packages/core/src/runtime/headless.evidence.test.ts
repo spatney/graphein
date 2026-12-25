@@ -104,14 +104,18 @@ describe('renderer-supplied evidence coverage', () => {
     expect(histogram.report.evidence?.data.representedRows).toBe(4);
   });
 
-  it('counts table body cells and reports static omissions, not fake row marks', () => {
+  it('counts table body cells, and rows that a static table only counts are left out, not lost', () => {
     const spec: ChartSpec = { type: 'table', columns: [{ field: 'x' }, { field: 'v' }],
       data: [{ x: 'A', v: 1 }, { x: 'B', v: 2 }] };
     const table = draw(spec);
     expect(table.report.evidence?.marks.byKind.cell?.drawn).toBe(4);
     const small = draw({ ...spec, data: Array.from({ length: 20 }, (_, i) => ({ x: String(i), v: i })) }, 240, 160);
-    expect(small.report.evidence?.data.omittedRows).toBeGreaterThan(0);
-    expect(small.report.diagnostics.some((d) => d.code === 'labels-suppressed' && d.details?.reason === 'static-viewport')).toBe(true);
+    expect(small.report.evidence?.data).toMatchObject({ omittedRows: 0, deferredRows: 20 - small.report.evidence!.data.representedRows! });
+    expect(small.report.diagnostics).toEqual([expect.objectContaining({ code: 'labels-suppressed', severity: 'info', details: expect.objectContaining({ reason: 'static-viewport' }) })]);
+    // Too short to say how many rows are missing.
+    const tiny = draw({ ...spec, data: Array.from({ length: 20 }, (_, i) => ({ x: String(i), v: i })) }, 240, 90);
+    expect(tiny.report.evidence?.data.omittedRows).toBeGreaterThan(0);
+    expect(tiny.report.ok).toBe(false);
   });
 
   it('does not turn dropdown source rows into visible options', () => {

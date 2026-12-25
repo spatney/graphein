@@ -1,0 +1,36 @@
+{
+  "type": "line",
+  "title": {
+    "text": "Monthly orders",
+    "subtitle": "With the trend carried three months ahead"
+  },
+  "data": [
+    { "month": "2024-01", "orders": 812 }, { "month": "2024-02", "orders": 841 },
+    { "month": "2024-03", "orders": 838 }, { "month": "2024-04", "orders": 902 },
+    { "month": "2024-05", "orders": 887 }, { "month": "2024-06", "orders": 951 },
+    { "month": "2024-07", "orders": 1004 }, { "month": "2024-08", "orders": 978 },
+    { "month": "2024-09", "orders": 1043 }, { "month": "2024-10", "orders": 1090 },
+    { "month": "2024-11", "orders": 1071 }, { "month": "2024-12", "orders": 1138 },
+    { "month": "2025-01", "orders": 1162 }, { "month": "2025-02", "orders": 1149 },
+    { "month": "2025-03", "orders": 1217 }, { "month": "2025-04", "orders": 1248 }
+  ],
+  "encoding": {
+    "x": {
+      "field": "month",
+      "type": "temporal"
+    },
+    "y": {
+      "field": "orders",
+      "title": "Orders",
+      "format": ",d"
+    }
+  },
+  "trendline": {
+    "method": "linear",
+    "confidence": true,
+    "forecast": 3
+  },
+  "labels": {
+    "points": "extremes"
+  }
+}

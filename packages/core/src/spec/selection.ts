@@ -26,6 +26,8 @@ export interface SelectionDef {
   /**
    * Data fields that identify the selection. Defaults to the chart's key channel
    * (e.g. the `x`/`series` field for cartesian charts, the `field` of a slicer).
+   * Listing fewer fields widens the pick to every row sharing them; a field the
+   * chart doesn't encode is read from the rows under the clicked mark.
    */
   fields?: string[];
   /**
@@ -36,7 +38,8 @@ export interface SelectionDef {
   /**
    * What an *empty* selection means for consumers: `'all'` (the default) treats
    * "nothing selected" as "match everything" (no dimming / no filtering);
-   * `'none'` treats it as "match nothing".
+   * `'none'` treats it as "match nothing", so a view filtered by it stays empty
+   * until something is picked.
    */
   empty?: 'all' | 'none';
 }
@@ -46,7 +49,7 @@ export interface SelectionParam {
   /** Unique name within a chart or dashboard. */
   name: string;
   select: SelectionDef;
-  /** Optional initial value. */
+  /** Initial value. Applied once: clearing it sticks, also through later updates. */
   value?: SelectionValue;
 }
 
@@ -65,15 +68,20 @@ export interface SetSelection {
   values: unknown[];
 }
 
-/** A continuous span over `field` (numeric or temporal). Bounds are inclusive. */
+/** A continuous span over `field` (numeric or temporal). Bounds are inclusive unless `maxExclusive` is set. */
 export interface RangeSelection {
   kind: 'range';
   field: string;
   min?: number | string;
   max?: number | string;
+  /**
+   * Leave `max` itself out of the range. Set by clicks on histogram bins, whose
+   * shared edges belong to the bin above.
+   */
+  maxExclusive?: boolean;
 }
 
-/** A case-insensitive substring match over `field` (search box). */
+/** A case- and accent-insensitive substring match over `field` (search box). */
 export interface TextSelection {
   kind: 'text';
   field: string;

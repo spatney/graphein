@@ -126,6 +126,57 @@ describe('planPieLabels', () => {
     expect(outside.has(2)).toBe(true); // 2% sliver
   });
 
+  it('keeps callouts off the pie when their neighbours push them along it', () => {
+    const plan = planPieLabels(baseOptions({ slices: inputs([0.53, 0.19, 0.11, 0.07, 0.03, 0.02, 0.02, 0.02, 0.01]), content: 'category-percent' }));
+    expect(plan.outside.length).toBeGreaterThan(4);
+    for (const { x, y } of plan.outside) {
+      expect(Math.hypot(x - plan.cx, Math.max(0, Math.abs(y - plan.cy) - 8))).toBeGreaterThan(plan.outerR);
+    }
+  });
+
+  it('labels a slice outside when the ring is narrower than the text, and leaves no slice without a label', () => {
+    const slices = inputs([0.27, 0.29, 0.25, 0.19]);
+    const ring = planPieLabels(baseOptions({ slices, innerR: 90, content: 'category-percent' }));
+    expect(ring.outside).toHaveLength(4);
+    const percent = planPieLabels(baseOptions({ slices, innerR: 72 }));
+    expect(percent.inside.map(({ text }) => text)).toEqual(['27%', '29%', '25%', '19%']);
+    for (const innerR of [0, 40, 80, 110]) {
+      const plan = planPieLabels(baseOptions({ slices: inputs([0.53, 0.19, 0.11, 0.1, 0.07]), innerR, content: 'category-percent' }));
+      expect(plan.inside.length + plan.outside.length).toBe(5);
+    }
+  });
+
+  it('shortens a long name rather than its value', () => {
+    const slices = inputs([0.6, 0.4]).map((slice) => ({ ...slice, label: 'Human resources and administration' }));
+    const label = planPieLabels(baseOptions({ slices, placement: 'outside', cx: 240, area: { x: 0, y: 0, width: 480, height: 300 } })).outside.find(({ index }) => index === 0)!;
+    expect(label.text).toMatch(/^Human.*… · 60%$/);
+    expect(label.fullText).toBe('Human resources and administration · 60%');
+    expect(label.text.length * 7).toBeLessThanOrEqual(label.maxWidth);
+  });
+
+  it('puts names above their values where pills would leave little of the pie', () => {
+    const slices = inputs([0.58, 0.12, 0.3]).map((slice, i) => ({ ...slice, label: ['Online', 'Phone', 'Store'][i] }));
+    const narrow = { slices, content: 'category-percent' as const, innerR: 55, outerR: 92, cx: 100, area: { x: 0, y: 0, width: 200, height: 300 } };
+    const plan = planPieLabels(baseOptions(narrow));
+    expect(plan.pills).toBe(false);
+    expect(plan.outside.map(({ text, below }) => [text, below]).sort()).toEqual([['Online', '58%'], ['Phone', '12%'], ['Store', '30%']]);
+    expect(plan.outerR).toBeGreaterThan(45);
+    for (const { x, text, align } of plan.outside) {
+      const end = align === 'left' ? x + text.length * 7 : x - text.length * 7;
+      expect(end).toBeGreaterThanOrEqual(0);
+      expect(end).toBeLessThanOrEqual(200);
+    }
+    const wide = planPieLabels(baseOptions({ ...narrow, cx: 200, area: { x: 0, y: 0, width: 400, height: 300 } }));
+    expect(wide.pills).toBe(true);
+    expect(wide.outside.some(({ below }) => below !== undefined)).toBe(false);
+  });
+
+  it('gives a pie its full size when no label fits beside it', () => {
+    const plan = planPieLabels(baseOptions({ content: 'category-value', formatValue: () => '1,234,567,890', innerR: 60, outerR: 60, cx: 70, cy: 70, area: { x: 0, y: 0, width: 140, height: 140 } }));
+    expect(plan.outside).toEqual([]);
+    expect(plan.outerR).toBe(60);
+  });
+
   it('drops labels below minShare', () => {
     const plan = planPieLabels(
       baseOptions({ slices: inputs([0.6, 0.39, 0.005, 0.005]), placement: 'outside', minShare: 0.01 }),

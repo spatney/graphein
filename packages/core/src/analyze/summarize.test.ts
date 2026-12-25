@@ -33,6 +33,13 @@ describe('summarize — series', () => {
     expect(summarize(spec)).toBe('Signups rose 120 from 0 to 120 between Q1 and Q2.');
   });
 
+  it('does not round a real change to 0%', () => {
+    const spec = {
+      type: 'line', data: [{ t: 'a', v: 100_000 }, { t: 'b', v: 100_020 }], encoding: { x: { field: 't' }, y: { field: 'v' } },
+    } as ChartSpec;
+    expect(summarize(spec)).toMatch(/less than 1%/);
+  });
+
   it('reports a flat series', () => {
     const spec: ChartSpec = {
       type: 'line',
@@ -90,6 +97,13 @@ describe('summarize — category / scatter / value / distribution', () => {
     expect(summarize(spec)).toBe(
       'A is the largest at 100 (66% of the 151 total); repeated categories include A.',
     );
+  });
+
+  it('gives no share of a total when positive and negative parts cancel out', () => {
+    const spec = {
+      type: 'bar', data: [{ k: 'Gain', v: 100 }, { k: 'Loss', v: -99 }], encoding: { x: { field: 'k' }, y: { field: 'v' } },
+    } as ChartSpec;
+    expect(summarize(spec)).toBe('Gain is the largest at 100, Loss the smallest at -99.');
   });
 
   it('narrates a scatter with a correlation', () => {

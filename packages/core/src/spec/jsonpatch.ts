@@ -1,26 +1,14 @@
 /**
  * Minimal, apply-only JSON Patch (RFC 6902) used by `repairSpec` to apply the
  * safe `fix` operations that `validateSpec` attaches to errors. Pure: returns a
- * new document, never mutates the input. Preserves `Date` values (specs may hold
- * `Date` objects for temporal fields), unlike a JSON round-trip clone.
+ * new document, never mutates the input. Only the objects along a patched path
+ * are copied; everything else — the data rows above all — is shared.
  */
 
 export type JsonPatchOp =
   | { op: 'add'; path: string; value: unknown }
   | { op: 'replace'; path: string; value: unknown }
   | { op: 'remove'; path: string };
-
-/** Structured deep clone that keeps Date instances and plain arrays/objects. */
-function clone<T>(value: T): T {
-  if (value === null || typeof value !== 'object') return value;
-  if (value instanceof Date) return new Date(value.getTime()) as unknown as T;
-  if (Array.isArray(value)) return value.map((v) => clone(v)) as unknown as T;
-  const out: Record<string, unknown> = {};
-  for (const key of Object.keys(value as Record<string, unknown>)) {
-    out[key] = clone((value as Record<string, unknown>)[key]);
-  }
-  return out as T;
-}
 
 /** Decode a single JSON Pointer reference token (~1 → /, ~0 → ~). */
 function decode(token: string): string {
@@ -46,9 +34,14 @@ export function toPointer(path: string): string {
   const parts: string[] = [];
   for (const seg of path.replace(/\[(\d+)\]/g, '.$1').split('.')) {
     if (seg === '') continue;
-    parts.push(seg.replace(/~/g, '~0').replace(/\//g, '~1'));
+    parts.push(pointerSegment(seg));
   }
   return '/' + parts.join('/');
+}
+
+/** One property name as it is written in a JSON Pointer. */
+export function pointerSegment(name: string): string {
+  return name.replace(/~/g, '~0').replace(/\//g, '~1');
 }
 
 function isObject(v: unknown): v is Record<string, unknown> {
@@ -70,7 +63,21 @@ function arrayIndex(seg: string, allowAppend: boolean): number | 'append' | null
   return Number.isSafeInteger(index) ? index : null;
 }
 
-function applyOne(doc: unknown, op: JsonPatchOp): unknown {
+/** The container at `key`, replaced by a copy the first time this patch touches it. */
+function ownedChild(parent: Record<string, unknown> | unknown[], key: string | number, owned: Set<unknown>): unknown {
+  const container = parent as Record<string | number, unknown>;
+  return (container[key] = ownedCopy(container[key], owned));
+}
+
+function ownedCopy(value: unknown, owned: Set<unknown>): unknown {
+  if (owned.has(value) || (!Array.isArray(value) && !isObject(value))) return value;
+  const copy = Array.isArray(value) ? [...value] : { ...value };
+  owned.add(copy);
+  return copy;
+}
+
+/** Apply one op to `doc`, whose root this patch already owns. */
+function applyOne(doc: unknown, op: JsonPatchOp, owned: Set<unknown>): unknown {
   let segments: string[];
   try {
     segments = parsePointer(op.path);
@@ -90,10 +97,10 @@ function applyOne(doc: unknown, op: JsonPatchOp): unknown {
     if (Array.isArray(parent)) {
       const idx = arrayIndex(seg, false);
       if (idx === null || idx === 'append' || idx < 0 || idx >= parent.length) return doc;
-      parent = parent[idx];
+      parent = ownedChild(parent, idx, owned);
     } else if (isObject(parent)) {
       if (!hasOwn(parent, seg)) return doc;
-      parent = parent[seg];
+      parent = ownedChild(parent, seg, owned);
     } else {
       // Path does not resolve; skip this op rather than throw — repair is best-effort.
       return doc;
@@ -124,9 +131,10 @@ function applyOne(doc: unknown, op: JsonPatchOp): unknown {
   return doc;
 }
 
-/** Apply an ordered list of patch ops to a deep clone of `doc`. */
+/** Apply an ordered list of patch ops, returning a new document that shares untouched parts with `doc`. */
 export function applyPatch<T>(doc: T, ops: readonly JsonPatchOp[]): T {
-  let out: unknown = clone(doc);
-  for (const op of ops) out = applyOne(out, op);
+  const owned = new Set<unknown>();
+  let out: unknown = ownedCopy(doc, owned);
+  for (const op of ops) out = ownedCopy(applyOne(out, op, owned), owned);
   return out as T;
 }

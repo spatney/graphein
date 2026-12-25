@@ -9,7 +9,9 @@
  */
 
 import type { Rect, Datum } from '../types';
-import type { SelectionValue } from '../spec/selection';
+import type { SelectionDef, SelectionValue } from '../spec/selection';
+import type { ZoomAxis } from '../runtime/viewport';
+import type { BrushTarget } from './gestures';
 
 /** One line in a tooltip card. */
 export interface TooltipRow {
@@ -82,6 +84,12 @@ export interface LegendHitRegion {
   label: string;
 }
 
+/**
+ * Where a keyboard can go: marks grouped into steps (the categories or x values
+ * of an axis), each listed top to bottom. A chart of loose marks has one per step.
+ */
+export type HoverSteps = ReadonlyArray<ReadonlyArray<{ x: number; y: number }>>;
+
 /** A chart's hit-testable description for the current frame. */
 export interface InteractionModel {
   /** Hit region in CSS px. Moves outside it clear the hover. */
@@ -94,8 +102,14 @@ export interface InteractionModel {
    * a `pick` are hover-only.
    */
   pick?(px: number, py: number): SelectionValue | null;
+  /** What dragging across the chart selects, for a param with an `interval` selection. */
+  brush?(def: SelectionDef): BrushTarget;
+  /** The x-axis, for a chart whose `zoom` option works on it. */
+  zoomAxis?: ZoomAxis;
   /** Optional interactive legend click targets for this frame. */
   legendHits?: LegendHitRegion[];
+  /** Points that hit each mark, for stepping through them. Found by probing when omitted. */
+  steps?(): HoverSteps;
 }
 
 /**

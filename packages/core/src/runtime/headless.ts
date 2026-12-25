@@ -17,32 +17,29 @@
 import type { Datum, Rect, Size } from '../types';
 import type { ChartSpec } from '../spec/types';
 import { resolveSketch } from '../spec/sketch';
-import { applyTransforms } from '../spec/transform';
+import { clickParams } from '../spec/selectionFields';
 import { resolveTheme, withSketchFont } from '../theme';
 import type { Surface } from '../render/surface';
 import { LabelLedger } from '../render/labelLedger';
 import { EvidenceLedger } from '../render/evidence';
+import { resetTextMeasurements, withTextMeasurement } from '../render/text';
+import { withLocale } from '../format/locale';
 import type { BackingStoreEvidence } from '../render/evidence';
 import { buildCartesianModel, seriesColorDomain, type CartesianChartSpec, type CartesianModel } from './cartesian';
 import { buildRenderReport, type RenderReport, type DashboardRenderReport, type AnyRenderReport } from './report';
-import { drawDebugCanvas } from './debug';
-import { isFaceted, buildFacetModels, drawFacet, facetReport } from './facet';
-import { drawAxesUnderlay, drawOverlay } from '../axes';
+import { drawDebugCanvas } from './debugCanvas';
+import { applyLegendVisibility } from './runtimeShared';
+import { sharedView } from './viewport';
+import { isFaceted, applyFacetState, buildFacetModels, drawFacet, facetReport } from './facet';
+import { drawCartesianText, paintCartesianPlot } from './cartesianFrame';
 import { renderDashboardToContext } from './dashboardHeadless';
 import type { DashboardSpec } from '../spec/dashboard';
-import {
-  CARTESIAN_TYPES,
-  cartesianRenderers,
-  customRenderers,
-  drawAnnotations,
-  drawAnnotationLabels,
-  drawTrendlines,
-  drawTrendlineLabels,
-  type RenderContext,
-} from '../charts';
+import { allCharts } from '../charts';
+import { CARTESIAN_TYPES, type ChartSet, type RenderContext } from '../charts/registry';
 import { createSelectionStore, type SelectionStore } from '../interaction/store';
-import { resolveFilterValues, resolveEmphasis, DIM_ALPHA } from '../interaction/select';
-import { filterRows } from '../interaction/predicate';
+import { resolveEmphasis, DIM_ALPHA } from '../interaction/select';
+import { RowPipeline } from './frameRows';
+import { summarizeRows } from '../analyze/summarize';
 
 /** A minimal 2D-context target. Pass `interaction` if any renderer needs it. */
 export interface HeadlessTarget {
@@ -58,6 +55,8 @@ export interface HeadlessTarget {
   clip?: Rect;
   /** Shared selection state for composed static views; absent means a private store. */
   store?: SelectionStore;
+  /** The part of the x-axis to show, when picturing a chart the reader has zoomed. */
+  view?: readonly [number, number];
   /** Optional backing-store evidence supplied by a headless canvas host. */
   backingStore?: BackingStoreEvidence;
   /** The composing host already provides card chrome (same convention as render options). */
@@ -65,6 +64,7 @@ export interface HeadlessTarget {
 }
 
 interface HeadlessFrame {
+  charts: ChartSet;
   type: ChartSpec['type'];
   ctx: CanvasRenderingContext2D;
   size: Size;
@@ -72,6 +72,10 @@ interface HeadlessFrame {
   surface: Surface;
   bg: string;
   store: SelectionStore;
+  /** The spec whose channels read columns that `data` has. */
+  spec: ChartSpec;
+  /** Whether its values add up to a whole. */
+  additive: boolean;
   baseData: Datum[];
   data: Datum[];
   effectiveSpec: ChartSpec;
@@ -99,13 +103,23 @@ export function renderToContext(target: HeadlessTarget, spec: ChartSpec): Render
 export function renderToContext(target: HeadlessTarget, spec: ChartSpec | DashboardSpec): AnyRenderReport;
 export function renderToContext(target: HeadlessTarget, spec: ChartSpec | DashboardSpec): AnyRenderReport {
   if (spec.type === 'dashboard') return renderDashboardToContext(target, spec);
-  return renderHeadlessChart(target, spec);
+  return renderChartToContext(target, spec, allCharts, drawDebugCanvas);
 }
 
-function renderHeadlessChart(target: HeadlessTarget, spec: ChartSpec): RenderReport {
-  const frame = prepareHeadlessFrame(target, spec);
-  if (spec.debug) return renderHeadlessDebug(frame, target, spec);
-  return dispatchHeadless(frame, target, spec, frame.effectiveSpec) ?? buildHeadlessReport(frame, spec);
+/**
+ * {@link renderToContext} for a spec known to be a single chart. Callers that only
+ * draw charts use it so that dashboards and the validator stay out of their bundle.
+ * Without `drawDebug`, a spec with `debug` on is drawn as the chart it describes.
+ */
+export function renderChartToContext(target: HeadlessTarget, spec: ChartSpec, charts: ChartSet, drawDebug?: typeof drawDebugCanvas): RenderReport {
+  return withLocale(spec.locale, () => withTextMeasurement(() => {
+    resetTextMeasurements();
+    const frame = prepareHeadlessFrame(target, spec, charts);
+    const chart = spec.debug ? { ...frame.effectiveSpec, debug: false } as ChartSpec : frame.effectiveSpec;
+    const report = dispatchHeadless(frame, target, frame.spec, chart) ?? buildHeadlessReport(frame, frame.spec);
+    if (spec.debug && drawDebug) replaceWithDebug(frame, target, drawDebug);
+    return report;
+  }, target.marks));
 }
 
 function createHeadlessSurface(target: HeadlessTarget, size: Size): Surface {
@@ -121,29 +135,26 @@ function createHeadlessSurface(target: HeadlessTarget, size: Size): Surface {
   } as unknown as Surface;
 }
 
-function prepareHeadlessFrame(target: HeadlessTarget, spec: ChartSpec): HeadlessFrame {
+function prepareHeadlessFrame(target: HeadlessTarget, spec: ChartSpec, charts: ChartSet): HeadlessFrame {
   const size: Size = { width: target.width, height: target.height };
   const tokens = headlessTokens(spec);
   const surface = createHeadlessSurface(target, size);
   const bg = spec.background ?? tokens.color.background;
   paintHeadlessBackground(target.marks, size, bg);
-  // Apply declarative transforms (same as the browser data-prep step), then any
-  // shared selection filters before model construction.
-  const src: Datum[] = spec.data ?? [];
-  const baseData = spec.transform?.length ? applyTransforms(spec.transform, src) : src;
-  const colorDomain = CARTESIAN_TYPES.has(spec.type)
-    ? seriesColorDomain({ ...spec, data: baseData } as CartesianChartSpec)
-    : undefined;
+  // The same transforms and filters as the browser data-prep step.
   const store = seedHeadlessStore(target.store ?? createSelectionStore(), spec);
-  const filters = resolveFilterValues(spec.filter, store);
-  const data = filters.length ? filterRows(baseData, filters) : baseData;
-  const effectiveSpec = data === src ? spec : ({ ...spec, data } as ChartSpec);
+  const { base: baseData, rows: data, spec: drawn, additive } = new RowPipeline().resolve(spec, store);
+  const colorDomain = CARTESIAN_TYPES.has(spec.type)
+    ? seriesColorDomain({ ...drawn, data: baseData } as CartesianChartSpec)
+    : undefined;
+  const effectiveSpec = data === drawn.data ? drawn : ({ ...drawn, data } as ChartSpec);
   surface.evidence.reset(size, data.length, bg, target.clip, target.backingStore);
-  return { type: spec.type, ctx: target.marks, size, tokens, surface, bg, store, baseData, data, effectiveSpec, colorDomain };
+  return { charts, type: spec.type, ctx: target.marks, size, tokens, surface, bg, store, spec: drawn, additive, baseData, data, effectiveSpec, colorDomain };
 }
 
 function seedHeadlessStore(store: SelectionStore, spec: ChartSpec): SelectionStore {
   for (const param of spec.params ?? []) {
+    if (param.select) store.define?.(param.name, param.select);
     if (param.value !== undefined && store.get(param.name) == null) store.set(param.name, param.value ?? null);
   }
   return store;
@@ -166,54 +177,52 @@ function dispatchHeadless(
     const report = renderHeadlessFacet(frame, effectiveSpec);
     if (report) return report;
   }
-  if (CARTESIAN_TYPES.has(frame.type)) return renderHeadlessCartesian(frame, spec, effectiveSpec);
+  if (CARTESIAN_TYPES.has(frame.type)) return renderHeadlessCartesian(frame, target, spec, effectiveSpec);
   renderHeadlessCustom(frame, target, spec, effectiveSpec);
   return undefined;
 }
 
-function renderHeadlessDebug(frame: HeadlessFrame, target: HeadlessTarget, spec: ChartSpec): RenderReport {
-  // Debug view has no DOM headless, so paint a plain-text dump after first
-  // computing the real underlying chart report from the same staged dispatcher.
-  const debugSpec = { ...frame.effectiveSpec, debug: false } as ChartSpec;
-  const report = dispatchHeadless(frame, target, spec, debugSpec) ?? buildHeadlessReport(frame, spec);
+/** Paint the plain-text debug view over the chart, which was drawn for its report. */
+function replaceWithDebug(frame: HeadlessFrame, target: HeadlessTarget, drawDebug: typeof drawDebugCanvas): void {
   frame.ctx.clearRect(0, 0, frame.size.width, frame.size.height);
   frame.surface.labels.clear();
   frame.surface.evidence.reset(frame.size, frame.data.length, frame.bg, target.clip, target.backingStore);
   paintHeadlessBackground(frame.ctx, frame.size, frame.bg);
-  drawDebugCanvas(frame.surface, frame.effectiveSpec, frame.tokens, frame.size);
-  return report;
+  drawDebug(frame.surface, frame.effectiveSpec, frame.tokens, frame.size);
 }
 
 function renderHeadlessFacet(frame: HeadlessFrame, effectiveSpec: ChartSpec): RenderReport | undefined {
   const layout = buildFacetModels(effectiveSpec, frame.tokens, frame.size, frame.colorDomain);
   if (!layout) return undefined;
-  drawFacet(frame.surface, effectiveSpec, layout, frame.tokens);
+  applyFacetState(layout, resolveEmphasis(effectiveSpec.highlight, frame.store, DIM_ALPHA), frame.store);
+  drawFacet(frame.surface, effectiveSpec, layout, frame.tokens, frame.charts);
   return facetReport(effectiveSpec, layout, frame.tokens, frame.size);
 }
 
-function renderHeadlessCartesian(frame: HeadlessFrame, spec: ChartSpec, effectiveSpec: ChartSpec): RenderReport {
-  const model = buildHeadlessCartesianModel(frame, spec, effectiveSpec);
+function renderHeadlessCartesian(frame: HeadlessFrame, target: HeadlessTarget, spec: ChartSpec, effectiveSpec: ChartSpec): RenderReport {
+  const model = buildHeadlessCartesianModel(frame, target, spec, effectiveSpec);
   drawHeadlessCartesian(frame, model);
   return buildHeadlessReport(frame, spec, model);
 }
 
-function buildHeadlessCartesianModel(frame: HeadlessFrame, spec: ChartSpec, effectiveSpec: ChartSpec): CartesianModel {
+function buildHeadlessCartesianModel(
+  frame: HeadlessFrame,
+  target: HeadlessTarget,
+  spec: ChartSpec,
+  effectiveSpec: ChartSpec,
+): CartesianModel {
   const model = buildCartesianModel(effectiveSpec as CartesianChartSpec, frame.tokens, {
-    ...frame.size, colorDomain: frame.colorDomain,
+    ...frame.size, colorDomain: frame.colorDomain, view: target.view ?? sharedView(spec, frame.store), source: frame.baseData,
   });
-  model.emphasis = resolveEmphasis(spec.highlight, frame.store, DIM_ALPHA);
+  applyLegendVisibility(model, frame.store);
+  model.emphasis = resolveEmphasis(spec.highlight, frame.store, DIM_ALPHA, frame.data);
   return model;
 }
 
 function drawHeadlessCartesian(frame: HeadlessFrame, model: CartesianModel): void {
-  const renderer = cartesianRenderers[frame.type];
-  drawAxesUnderlay(frame.surface, model);
-  if (renderer) renderer(frame.surface, model);
-  drawTrendlines(frame.surface, model);
-  drawAnnotations(frame.surface, model);
-  drawOverlay(frame.surface, model);
-  drawAnnotationLabels(frame.surface, model);
-  drawTrendlineLabels(frame.surface, model);
+  const renderer = frame.charts.cartesian[frame.type];
+  paintCartesianPlot(frame.surface, model, () => renderer?.(frame.surface, model));
+  drawCartesianText(frame.surface, model);
 }
 
 function renderHeadlessCustom(
@@ -222,19 +231,19 @@ function renderHeadlessCustom(
   spec: ChartSpec,
   effectiveSpec: ChartSpec,
 ): void {
-  const renderer = customRenderers[frame.type];
+  const renderer = frame.charts.custom[frame.type];
   if (!renderer) throw new Error(`Graphein: no renderer registered for chart type "${frame.type}".`);
   renderer(frame.surface, effectiveSpec, frame.tokens, frame.size, makeHeadlessContext(frame, target, spec));
 }
 
 function makeHeadlessContext(frame: HeadlessFrame, target: HeadlessTarget, spec: ChartSpec): RenderContext {
   return {
-    emphasis: resolveEmphasis(spec.highlight, frame.store, DIM_ALPHA),
+    emphasis: resolveEmphasis(spec.highlight, frame.store, DIM_ALPHA, frame.data),
     store: frame.store,
-    param: spec.params?.[0]?.name,
-    def: spec.params?.[0]?.select,
+    params: clickParams(spec),
     sourceData: frame.baseData,
     framed: target.frame === true,
+    view: target.view ?? sharedView(spec, frame.store),
     requestRedraw: () => {},
   };
 }
@@ -250,5 +259,6 @@ function buildHeadlessReport(frame: HeadlessFrame, spec: ChartSpec, model?: Cart
     labels: frame.surface.labels.records,
     suppressedLabels: frame.surface.labels.suppressed,
     evidence: frame.surface.evidence.snapshot(),
+    summary: summarizeRows(spec, frame.data, frame.additive),
   });
 }

@@ -261,8 +261,42 @@ describe('drawBubbleMap', () => {
     expect(result.interaction!.hitTest(big.x + 45, big.y)).toBeNull();
     expect(top.content.rows).toEqual([
       { swatch: expect.any(String), label: 'customers', value: '4' },
-      { label: 'location', value: '0°, 0°', muted: true },
+      { label: 'Location', value: '0°, 0°', muted: true },
     ]);
+  });
+
+  it('finds the same bubble as a search over every one, however many there are', () => {
+    let seed = 7;
+    const random = (): number => (seed = (seed * 16807) % 2147483647) / 2147483647;
+    const data = Array.from({ length: 600 }, (_, i) => ({ city: `c${i}`, lon: random() * 300 - 150, lat: random() * 120 - 60, customers: random() ** 6 * 500 }));
+    const { arcs, interaction } = draw(spec({ data, projection: 'equirectangular' }));
+    const { x: x0, y: y0, width, height } = interaction!.region;
+    let hits = 0;
+    for (let i = 0; i < 400; i += 1) {
+      const [x, y] = [x0 + random() * width, y0 + random() * height];
+      const gaps = arcs.map((a) => Math.hypot(x - a.x, y - a.y) - a.r);
+      const nearest = Math.min(...gaps);
+      const expected = gaps.some((gap) => gap <= 0) ? gaps.map((gap) => gap <= 0).lastIndexOf(true) : nearest <= 6 ? gaps.indexOf(nearest) : -1;
+      const hover = interaction!.hitTest(x, y);
+      expect(hover && [hover.anchorX, hover.anchorY]).toEqual(expected < 0 ? null : [arcs[expected].x, arcs[expected].y]);
+      if (expected >= 0) hits += 1;
+    }
+    expect(hits).toBeGreaterThan(100);
+  });
+
+  it('pins the color ramp and the bubble scale to their channel domains', () => {
+    const teal = sequential('teal');
+    const base = spec({ encoding: { ...spec().encoding, color: { field: 'score', scale: { domain: [0, 18] } }, size: { field: 'customers', scale: { domain: [0, 1640] } } }, maxRadius: 20 });
+    const { arcs } = draw(base);
+    // New York: 410 of 1640 customers is a quarter of the area, and 9 of 18 the middle of the ramp.
+    expect(arcs[0].r).toBeCloseTo(10, 9);
+    expect(arcs[0].fill).toBe(rgbaToCss(teal(0.5)));
+  });
+
+  it('keeps category colors when a cross-filter removes the first ones', () => {
+    const tiers = spec({ encoding: { ...spec().encoding, color: { field: 'tier' } }, palette: ['#ff0000', '#0000ff'] });
+    const onlyA = { ...tiers, data: cities.filter((row) => row.tier === 'A') };
+    expect(new Set(draw(onlyA, { context: { sourceData: cities } }).arcs.map((a) => a.fill))).toEqual(new Set(['rgb(0, 0, 255)']));
   });
 
   it('builds tooltips from the encoded fields, with coordinates as degrees', () => {
@@ -271,12 +305,12 @@ describe('drawBubbleMap', () => {
     expect(hit.content.rows).toEqual([
       { swatch: expect.any(String), label: 'Customers', value: '120' },
       { label: 'Tier', value: 'B' },
-      { label: 'location', value: '47.61°N, 122.33°W', muted: true },
+      { label: 'Location', value: '47.61°N, 122.33°W', muted: true },
     ]);
     const unnamed = draw(spec({ encoding: { longitude: { field: 'lon' }, latitude: { field: 'lat' } } }));
     const center = unnamed.arcs[0];
     expect(unnamed.interaction!.hitTest(center.x, center.y)!.content).toEqual({
-      rows: [{ swatch: expect.any(String), label: 'location', value: expect.stringMatching(/°N, .*°W$/) }],
+      rows: [{ swatch: expect.any(String), label: 'Location', value: expect.stringMatching(/°N, .*°W$/) }],
     });
   });
 
@@ -288,11 +322,6 @@ describe('drawBubbleMap', () => {
     const arc = unnamed.arcs[0];
     expect(unnamed.interaction!.pick!(arc.x, arc.y)).toEqual({ kind: 'point', fields: ['lon', 'lat'], tuples: [['-122.33', 47.61]] });
     expect(unnamed.interaction!.pick!(0, 0)).toBeNull();
-    // With the tooltip off, hover is silent but clicks still select.
-    const quiet = draw(spec({ tooltip: false }));
-    const spot = quiet.arcs[0];
-    expect(quiet.interaction!.hitTest(spot.x, spot.y)).toBeNull();
-    expect(quiet.interaction!.pick!(spot.x, spot.y)).not.toBeNull();
   });
 
   it('focuses the hovered bubble: a veil with it cut out, then a halo and ink ring', () => {

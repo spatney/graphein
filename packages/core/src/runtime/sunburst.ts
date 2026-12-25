@@ -15,6 +15,8 @@
 import type { Datum } from '../types';
 import { accessor, toKey, toNumber } from '../util/data';
 import { isMissingValue } from '../util/profile';
+import { categoryRecords } from './categories';
+import { word } from '../format';
 
 export const SUNBURST_TAU = Math.PI * 2;
 
@@ -39,7 +41,7 @@ export interface SunburstNode {
   /** Source rows under this node (including its descendants). */
   rows: number;
   /** Source rows whose path ends exactly at this node. */
-  ownRows: number;
+  ownRows: Datum[];
   /** Start angle (radians, 0 at 12 o'clock, clockwise). */
   start: number;
   /** End angle (radians). */
@@ -78,11 +80,6 @@ export interface SunburstHierarchyOptions {
 interface BuildNode extends SunburstNode {
   seen: number;
   childMap: Map<string, BuildNode>;
-}
-
-function labelOf(value: unknown): string {
-  const key = toKey(value);
-  return key === '' ? '(blank)' : key;
 }
 
 /** Usable levels: non-empty field names (validation enforces this; renderers stay defensive). */
@@ -159,6 +156,7 @@ export function buildSunburstHierarchy(
   const empty: SunburstHierarchy = { roots: [], nodes: [], total: 0, depth: 0, representedRows: 0 };
   if (reads.length === 0 || !Array.isArray(rows)) return empty;
 
+  const labels = fields.map((field) => new Map(categoryRecords(rows, field).map((record) => [record.key, record.label])));
   const scale = measureScale(rows, readValue);
   const rootMap = new Map<string, BuildNode>();
   let seen = 0;
@@ -178,7 +176,7 @@ export function buildSunburstHierarchy(
       const levelKey = toKey(raw);
       let node: BuildNode | undefined = siblings.get(levelKey);
       if (!node) {
-        const label = labelOf(raw);
+        const label = labels[depth].get(levelKey) || word('(blank)');
         node = {
           key: parent ? `${parent.key}${SUNBURST_KEY_SEPARATOR}${levelKey}` : levelKey,
           path: parent ? [...parent.path, raw] : [raw],
@@ -188,7 +186,7 @@ export function buildSunburstHierarchy(
           value: 0,
           share: 0,
           rows: 0,
-          ownRows: 0,
+          ownRows: [],
           start: 0,
           end: 0,
           children: [],
@@ -205,7 +203,7 @@ export function buildSunburstHierarchy(
       parent = node;
       siblings = node.childMap;
     }
-    if (parent) parent.ownRows++;
+    parent?.ownRows.push(row);
   }
 
   const roots = [...rootMap.values()];
@@ -230,7 +228,7 @@ export function buildSunburstHierarchy(
   const unslotted = new Map<string, number>();
   while (ring.length) {
     depth++;
-    nodes.push(...ring);
+    for (const node of ring) nodes.push(node);
     ring = ring.flatMap((node) => node.children);
   }
   for (const root of roots) {

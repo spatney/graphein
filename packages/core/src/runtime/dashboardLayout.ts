@@ -10,6 +10,18 @@ export const DEFAULT_BREAKPOINTS: { maxWidth: number; cols: number }[] = [
 /** Compact slicers that belong in the top navigator strip (lists stay in the grid). */
 export const STRIP_SLICERS = new Set(['dropdown', 'search', 'dateRange', 'range']);
 
+/** Least width a navigator card is comfortable at, in px. */
+const STRIP_CELL = 220;
+
+/**
+ * How many navigator cards share a row. Rows are filled evenly, and a page with few
+ * filters gives each a third of its width rather than stretching them across it.
+ */
+export function stripColumns(count: number, width: number, gap: number): number {
+  const fit = Math.max(1, Math.floor((width + gap) / (STRIP_CELL + gap)));
+  return count <= fit ? Math.max(count, Math.min(3, fit)) : Math.ceil(count / Math.ceil(count / fit));
+}
+
 export interface DashboardViewPartition {
   /** Slicer views rendered in the top navigator strip. */
   stripViews: WiredView[];

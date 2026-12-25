@@ -258,13 +258,6 @@ describe('drawRadar — highlight and interaction', () => {
     expect(single.model!.pick!(q.x, q.y)).toEqual({ kind: 'point', fields: ['axis'], tuples: [['Range']] });
   });
 
-  it('turns hover off with tooltip: false but keeps picking', () => {
-    const { model, shapes } = draw(radar(BASE, { tooltip: false }));
-    const p = pointOf(shapes[0], shapes[0].vertices[0]);
-    expect(model!.hitTest(p.x, p.y)).toBeNull();
-    expect(model!.pick!(p.x, p.y)).toEqual({ kind: 'point', fields: ['team'], tuples: [['A']] });
-  });
-
   it('focuses the hovered polygon behind a veil, or only marks the spoke when sketched', () => {
     const focusCalls = (spec: RadarSpec) => {
       const { model, shapes } = draw(spec);

@@ -7,7 +7,9 @@
  */
 
 import type { Datum } from '../../../types';
+import { formatDate, formatValue } from '../../../format';
 import { toDate, toNumber } from '../../../util/data';
+import { addToDate, dateUnit, diffDates } from './dates';
 import { ExpressionError } from './error';
 import { MAX_EXPRESSION_DEPTH, type Node } from './parse';
 
@@ -20,9 +22,19 @@ function truthy(v: unknown): boolean {
 
 function toStr(v: unknown): string {
   if (v == null) return '';
-  if (v instanceof Date) return v.toISOString();
+  if (v instanceof Date) return dateText(v);
   return String(v);
 }
+
+/** ISO text in local time, matching how dates are drawn; the time is left out at midnight. */
+function dateText(date: Date): string {
+  if (Number.isNaN(date.getTime())) return '';
+  const midnight = date.getHours() + date.getMinutes() + date.getSeconds() + date.getMilliseconds() === 0;
+  return formatDate(date, midnight ? '%F' : '%FT%T');
+}
+
+/** The unit argument of `dateDiff` and `dateAdd`; days when omitted. */
+const unitOf = (arg: unknown): string | undefined => (arg === undefined ? 'day' : dateUnit(toStr(arg)));
 
 /** Loose equality: numeric when both coerce to finite numbers, else string. */
 function looseEquals(a: unknown, b: unknown): boolean {
@@ -94,6 +106,27 @@ const FUNCTIONS: Record<string, Fn> = {
   day: (a) => toDate(a[0])?.getDate() ?? NaN,
   hours: (a) => toDate(a[0])?.getHours() ?? NaN,
   minutes: (a) => toDate(a[0])?.getMinutes() ?? NaN,
+  quarter: (a) => {
+    const d = toDate(a[0]);
+    return d ? Math.floor(d.getMonth() / 3) + 1 : NaN;
+  },
+  weekday: (a) => {
+    const d = toDate(a[0]);
+    return d ? ((d.getDay() + 6) % 7) + 1 : NaN;
+  },
+  dateDiff: (a) => {
+    const from = toDate(a[0]);
+    const to = toDate(a[1]);
+    const unit = unitOf(a[2]);
+    return from && to && unit ? diffDates(from, to, unit) : null;
+  },
+  dateAdd: (a) => {
+    const date = toDate(a[0]);
+    const amount = toNumber(a[1]);
+    const unit = unitOf(a[2]);
+    return date && unit && Number.isFinite(amount) ? addToDate(date, amount, unit) : null;
+  },
+  format: (a) => formatValue(a[0], toStr(a[1])),
 };
 
 /** Names the parser may treat as callable — exposed for validation. */

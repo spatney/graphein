@@ -1,0 +1,29 @@
+{
+  "type": "line",
+  "area": true,
+  "locale": "de-DE",
+  "title": {
+    "text": "Umsatz im Monat",
+    "subtitle": "Zahlen und Monate folgen der Sprache des Diagramms"
+  },
+  "insights": true,
+  "data": [
+    { "monat": "2025-01", "umsatz": 48200 }, { "monat": "2025-02", "umsatz": 51350 },
+    { "monat": "2025-03", "umsatz": 49900 }, { "monat": "2025-04", "umsatz": 56420 },
+    { "monat": "2025-05", "umsatz": 60180 }, { "monat": "2025-06", "umsatz": 58760 },
+    { "monat": "2025-07", "umsatz": 63940 }, { "monat": "2025-08", "umsatz": 67210 },
+    { "monat": "2025-09", "umsatz": 65880 }, { "monat": "2025-10", "umsatz": 71450 },
+    { "monat": "2025-11", "umsatz": 74900 }, { "monat": "2025-12", "umsatz": 79320 }
+  ],
+  "encoding": {
+    "x": {
+      "field": "monat",
+      "type": "temporal"
+    },
+    "y": {
+      "field": "umsatz",
+      "title": "Umsatz",
+      "format": "€,.0f"
+    }
+  }
+}

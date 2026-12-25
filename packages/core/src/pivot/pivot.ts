@@ -1,16 +1,34 @@
 import type { Datum } from '../types';
-import { accessor, getField, toKey, toNumber } from '../util/data';
-import { medianSorted, stableSum } from '../util/math';
+import { temporalInstant } from '../util/calendar';
+import { accessor, extentOf, getField, toKey, toNumber } from '../util/data';
+import { quantileSorted, sortedFinite, stableSum } from '../util/math';
 
+/**
+ * How values combine into one. `avg` is an alias of `mean`; `stdev` and
+ * `variance` are sample statistics (n − 1); `p10`…`p99` are percentiles;
+ * `range` is max − min; `mode` is the most frequent value. `count` counts
+ * non-null values (or rows without a `field`). `min`, `max`, `first`, `last`
+ * and `mode` also work on dates and text.
+ */
 export type AggOp =
   | 'sum'
   | 'mean'
   | 'avg'
   | 'min'
   | 'max'
+  | 'range'
   | 'count'
   | 'countDistinct'
   | 'median'
+  | 'mode'
+  | 'stdev'
+  | 'variance'
+  | 'p10'
+  | 'p25'
+  | 'p75'
+  | 'p90'
+  | 'p95'
+  | 'p99'
   | 'first'
   | 'last';
 
@@ -68,62 +86,147 @@ const GRAND_TOTAL_LABEL = 'Grand Total';
 const SUBTOTAL_LABEL = 'Total';
 const PATH_SEPARATOR = '\u0000';
 
-export function aggregateValues(values: unknown[], op: AggOp): number | null {
-  if (op === 'count') {
-    return values.filter((value) => value !== null && value !== undefined).length;
-  }
+/** Ops whose result is one of the inputs, so they also order dates and pick text. */
+export const PICKS_A_VALUE: ReadonlySet<AggOp> = new Set<AggOp>(['min', 'max', 'first', 'last', 'mode']);
 
-  if (values.length === 0) {
-    return null;
-  }
+/** A value as a number for `op`: dates count as instants where the op picks rather than sums. */
+function measure(value: unknown, op: AggOp): number | null {
+  const number = coerceFinite(value);
+  if (number !== null || typeof value !== 'string' || !PICKS_A_VALUE.has(op)) return number;
+  const instant = temporalInstant(value);
+  return Number.isNaN(instant) ? null : instant;
+}
 
-  if (op === 'countDistinct') {
-    const distinct = new Set(values.filter((value) => !isMissingAggregateValue(value)).map(toKey));
-    return distinct.size === 0 ? null : distinct.size;
+/** Sample variance (n − 1), or null below two values. Welford's update avoids squaring large sums. */
+function sampleVariance(numbers: readonly number[]): number | null {
+  let mean = 0;
+  let squares = 0;
+  let n = 0;
+  for (const value of numbers) {
+    const delta = value - mean;
+    mean += delta / ++n;
+    squares += delta * (value - mean);
   }
+  return n > 1 ? squares / (n - 1) : null;
+}
 
-  if (op === 'first') {
-    return coerceFinite(values.find((value) => value !== null && value !== undefined));
-  }
-
-  if (op === 'last') {
-    for (let index = values.length - 1; index >= 0; index -= 1) {
-      const value = values[index];
-      if (value !== null && value !== undefined) {
-        return coerceFinite(value);
-      }
-    }
-    return null;
-  }
-
-  const numbers = values.map(coerceFinite).filter((value): value is number => value !== null);
-  if (numbers.length === 0) {
-    return null;
-  }
-
+/** Summarize finite numbers. Percentile names carry their rank: `p95` is the 0.95 quantile. */
+function summarizeNumbers(numbers: readonly number[], op: AggOp): number | null {
+  if (numbers.length === 0) return null;
   switch (op) {
     case 'sum':
       return stableSum(numbers);
     case 'mean':
     case 'avg':
       return stableSum(numbers, numbers.length);
-    case 'min': {
-      let min = numbers[0];
-      for (const value of numbers) min = Math.min(min, value);
-      return min;
+    case 'min':
+    case 'max':
+    case 'range': {
+      const [min, max] = extentOf(numbers)!;
+      return op === 'range' ? max - min : op === 'min' ? min : max;
     }
-    case 'max': {
-      let max = numbers[0];
-      for (const value of numbers) max = Math.max(max, value);
-      return max;
+    case 'variance':
+      return sampleVariance(numbers);
+    case 'stdev': {
+      const variance = sampleVariance(numbers);
+      return variance === null ? null : Math.sqrt(variance);
     }
-    case 'median': {
-      const sorted = [...numbers].sort((left, right) => left - right);
-      return medianSorted(sorted);
-    }
+    default:
+      return quantileSorted(sortedFinite(numbers), op === 'median' ? 0.5 : Number(op.slice(1)) / 100);
   }
+}
 
-  return null;
+/** The most frequent non-missing value; ties go to the one seen first. */
+function modeOf(values: readonly unknown[]): unknown {
+  const counts = new Map<string, { value: unknown; count: number }>();
+  for (const value of values) countValue(counts, value);
+  return mostFrequent(counts);
+}
+
+function countValue(counts: Map<string, { value: unknown; count: number }>, value: unknown): void {
+  if (isMissingAggregateValue(value)) return;
+  const key = toKey(value);
+  const entry = counts.get(key);
+  if (entry) entry.count++;
+  else counts.set(key, { value, count: 1 });
+}
+
+function mostFrequent(counts: Map<string, { value: unknown; count: number }>): unknown {
+  let best: { value: unknown; count: number } | undefined;
+  for (const entry of counts.values()) if (!best || entry.count > best.count) best = entry;
+  return best?.value ?? null;
+}
+
+/**
+ * Aggregate values to a number (null when none are usable). `min`, `max`,
+ * `first`, `last` and `mode` over dates return epoch milliseconds, ready for a
+ * date format.
+ */
+export function aggregateValues(values: readonly unknown[], op: AggOp): number | null {
+  if (op === 'count') {
+    return values.filter((value) => value !== null && value !== undefined).length;
+  }
+  if (op === 'countDistinct') {
+    const distinct = new Set(values.filter((value) => !isMissingAggregateValue(value)).map(toKey));
+    return distinct.size === 0 ? null : distinct.size;
+  }
+  if (op === 'first' || op === 'last' || op === 'mode') return measure(aggregateRaw(values, op), op);
+  const numbers: number[] = [];
+  for (const value of values) {
+    const number = measure(value, op);
+    if (number !== null) numbers.push(number);
+  }
+  return summarizeNumbers(numbers, op);
+}
+
+/**
+ * {@link aggregateValues} for derived columns: `min`, `max`, `first`, `last` and
+ * `mode` keep the value itself, so dates stay dates and text stays text.
+ */
+export function aggregateRaw(values: readonly unknown[], op: AggOp): unknown {
+  switch (op) {
+    case 'first':
+      return plainNumber(values.find((value) => value !== null && value !== undefined));
+    case 'last': {
+      let i = values.length - 1;
+      while (i >= 0 && (values[i] === null || values[i] === undefined)) i--;
+      return plainNumber(values[i]);
+    }
+    case 'mode':
+      return plainNumber(modeOf(values));
+    case 'min':
+    case 'max':
+      return extremeOf(values, op === 'min' ? -1 : 1);
+    default:
+      return aggregateValues(values, op);
+  }
+}
+
+/** Numeric text such as "10" becomes a number, like every other aggregate; ids such as "0010" stay text. */
+function plainNumber(value: unknown): unknown {
+  return typeof value === 'string' && String(Number(value)) === value && value !== 'NaN' ? Number(value) : (value ?? null);
+}
+
+/** The smallest (sign −1) or largest (+1) value: numeric when any value is, then chronological, then alphabetical. */
+function extremeOf(values: readonly unknown[], sign: 1 | -1): unknown {
+  let number: number | null = null;
+  let instant = NaN;
+  let date: unknown = null;
+  let text: string | null = null;
+  for (const value of values) {
+    if (isMissingAggregateValue(value)) continue;
+    const time = temporalInstant(value);
+    const numeric = Number.isNaN(time) ? coerceFinite(value) : null;
+    if (numeric !== null) {
+      if (number === null || (numeric - number) * sign > 0) number = numeric;
+    } else if (!Number.isNaN(time)) {
+      if (Number.isNaN(instant) || (time - instant) * sign > 0) {
+        instant = time;
+        date = value;
+      }
+    } else if (typeof value === 'string' && (text === null || (value > text ? 1 : -1) === sign)) text = value;
+  }
+  return number ?? date ?? text;
 }
 
 /**
@@ -457,6 +560,7 @@ interface AggregateState {
   min?: number;
   max?: number;
   numbers?: number[];
+  frequency?: Map<string, { value: unknown; count: number }>;
 }
 
 class AxisPathInterner {
@@ -550,7 +654,7 @@ export function buildPivotCube(
     for (let valueIndex = 0; valueIndex < valueReads.length; valueIndex++) {
       const raw = valueReads[valueIndex](row);
       valueCache[valueIndex] = raw;
-      numberCache[valueIndex] = coerceFinite(raw);
+      numberCache[valueIndex] = measure(raw, values[valueIndex].op);
     }
     for (let r = 0; r <= rowFields.length; r++) {
       const rowId = rowPrefixIds[r];
@@ -602,7 +706,7 @@ export function buildPivotCube(
   };
 }
 
-function addToState(state: AggregateState, op: AggOp, value: unknown, numeric: number | null = coerceFinite(value)): void {
+function addToState(state: AggregateState, op: AggOp, value: unknown, numeric: number | null): void {
   if (op === 'count') {
     if (value !== null && value !== undefined) state.count = (state.count ?? 0) + 1;
     return;
@@ -624,13 +728,17 @@ function addToState(state: AggregateState, op: AggOp, value: unknown, numeric: n
     if (value !== null && value !== undefined) state.last = numeric;
     return;
   }
+  if (op === 'mode') {
+    countValue((state.frequency ??= new Map()), value);
+    return;
+  }
   const numberValue = numeric;
   if (numberValue === null) return;
   if (op === 'min') {
     state.min = state.min === undefined ? numberValue : Math.min(state.min, numberValue);
   } else if (op === 'max') {
     state.max = state.max === undefined ? numberValue : Math.max(state.max, numberValue);
-  } else if (op === 'median') {
+  } else if (op !== 'sum' && op !== 'mean' && op !== 'avg') {
     (state.numbers ??= []).push(numberValue);
   } else {
     const previous = state.sum ?? 0;
@@ -661,11 +769,9 @@ function stateValue(state: AggregateState, op: AggOp): number | null {
     case 'max': {
       return state.max ?? null;
     }
-    case 'median': {
-      const numbers = state.numbers ?? [];
-      if (numbers.length === 0) return null;
-      const sorted = [...numbers].sort((left, right) => left - right);
-      return medianSorted(sorted);
-    }
+    case 'mode':
+      return state.frequency ? measure(mostFrequent(state.frequency), op) : null;
+    default:
+      return summarizeNumbers(state.numbers ?? [], op);
   }
 }

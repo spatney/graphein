@@ -36,6 +36,18 @@ describe('parseColor', () => {
     expect(parseColor('rgb(100% 0% 0% / 50%)')).toEqual({ r: 255, g: 0, b: 0, a: 0.5 });
     expect(parseColor('hsl(120 100% 25% / .25)')).toEqual({ r: 0, g: 128, b: 0, a: 0.25 });
   });
+  it('parses every CSS color name, angle units and unitless hsl', () => {
+    expect(parseColor('RebeccaPurple')).toEqual({ r: 102, g: 51, b: 153, a: 1 });
+    expect(parseColor('steelblue')).toEqual({ r: 70, g: 130, b: 180, a: 1 });
+    for (const cyan of ['hsl(180deg 100% 50%)', 'hsl(0.5turn, 100%, 50%)', 'hsl(200grad 100 50)', 'hsl(-180 100% 50%)']) {
+      expect(parseColor(cyan)).toEqual({ r: 0, g: 255, b: 255, a: 1 });
+    }
+  });
+  it('parses oklch and oklab', () => {
+    expect(parseColor('oklch(0.628 0.2577 29.23)')).toEqual({ r: 255, g: 0, b: 0, a: 1 });
+    expect(parseColor('oklch(62.8% 0.2577 29.23deg / 50%)')).toEqual({ r: 255, g: 0, b: 0, a: 0.5 });
+    expect(parseColor('oklab(1 0 0)')).toEqual(WHITE);
+  });
 });
 
 describe('format', () => {
@@ -150,6 +162,14 @@ describe('color scales', () => {
     expect(scale.map('a')).toEqual(parseColor(palette[0]));
     expect(scale.map('b')).toEqual(parseColor(palette[1]));
     expect(scale.map('c')).toEqual(parseColor(palette[2]));
+  });
+
+  it('gives every series its own color once a full palette runs out', () => {
+    const keys = Array.from({ length: 24 }, (_, i) => `s${i}`);
+    const scale = ordinalColorScale({ domain: keys, palette: categorical() });
+    const colors = keys.map((key) => rgbaToCss(scale.map(key)));
+    expect(new Set(colors).size).toBe(24);
+    expect(colors.slice(0, 10)).toEqual(categorical().map((color) => rgbaToCss(parseColor(color)!)));
   });
 
   it('rejects an empty palette explicitly', () => {

@@ -1,4 +1,5 @@
 import { addLocalDays, addLocalMonths, addLocalYears, startOfLocalDay } from '../util/calendar';
+import { tickStep } from './numeric';
 
 type FixedUnit = 'second' | 'minute' | 'hour' | 'day' | 'week';
 type CalendarUnit = 'month' | 'year';
@@ -54,7 +55,16 @@ function pad2(value: number): string {
 }
 
 function chooseInterval(span: number, count: number): TimeInterval {
-  const desired = Math.max(1, Math.floor(count));
+  const desired = Number.isFinite(count) ? Math.max(1, Math.floor(count)) : 10;
+  // Outside the calendar table (under a second, over 500 years) steps are decimal.
+  if (span / desired < SECOND / 2) {
+    const duration = Math.max(1, tickStep(0, span, desired));
+    return { unit: 'second', step: duration / SECOND, duration };
+  }
+  if (span / desired > 750 * YEAR) {
+    const step = tickStep(0, span / YEAR, desired);
+    return { unit: 'year', step, duration: step * YEAR };
+  }
   let best = INTERVALS[0];
   let bestScore = Number.POSITIVE_INFINITY;
 
@@ -70,28 +80,11 @@ function chooseInterval(span: number, count: number): TimeInterval {
   return best;
 }
 
-function fixedDuration(interval: TimeInterval): number {
-  switch (interval.unit) {
-    case 'second':
-      return interval.step * SECOND;
-    case 'minute':
-      return interval.step * MINUTE;
-    case 'hour':
-      return interval.step * HOUR;
-    case 'day':
-      return interval.step * DAY;
-    case 'week':
-      return interval.step * WEEK;
-    default:
-      return 0;
-  }
-}
-
-// Calendar boundaries (day/week/month/year) are computed in LOCAL time to match
-// how `toDate` parses bare ISO dates and how `formatDate`/`smartDate` render the
-// resulting ticks. Flooring these in UTC while the rest of the pipeline is local
-// shifts a tick by the zone offset — enough to push a month-start label onto the
-// previous month (and its gridline onto the next month's datum) west of UTC.
+// Boundaries are computed in LOCAL time to match how `toDate` parses bare ISO
+// dates and how `formatDate`/`smartDate` render the resulting ticks. Flooring
+// these in UTC while the rest of the pipeline is local shifts a tick by the zone
+// offset — enough to push a month-start label onto the previous month (and its
+// gridline onto the next month's datum) west of UTC, or 6-hour ticks onto 22:00.
 function floorFixed(value: number, interval: TimeInterval): number {
   const date = new Date(value);
   if (interval.unit === 'day') {
@@ -101,8 +94,12 @@ function floorFixed(value: number, interval: TimeInterval): number {
     const day = date.getDay();
     return startOfLocalDay(addLocalDays(date, -day)).getTime();
   }
-  const duration = fixedDuration(interval);
-  return Math.floor(value / duration) * duration;
+  if (interval.unit === 'hour') {
+    const hour = Math.floor(date.getHours() / interval.step) * interval.step;
+    return new Date(date.getFullYear(), date.getMonth(), date.getDate(), hour).getTime();
+  }
+  const offset = date.getTimezoneOffset() * MINUTE;
+  return Math.floor((value - offset) / interval.duration) * interval.duration + offset;
 }
 
 function addFixed(value: number, interval: TimeInterval): number {
@@ -113,7 +110,12 @@ function addFixed(value: number, interval: TimeInterval): number {
   if (interval.unit === 'week') {
     return addLocalDays(date, 7 * interval.step).getTime();
   }
-  return value + fixedDuration(interval);
+  // Multi-hour steps stay on the same clock hours across a DST change.
+  if (interval.unit === 'hour' && interval.step > 1) {
+    const hour = (Math.floor(date.getHours() / interval.step) + 1) * interval.step;
+    return new Date(date.getFullYear(), date.getMonth(), date.getDate(), hour).getTime();
+  }
+  return value + interval.duration;
 }
 
 function floorMonth(value: number, step: number): number {
@@ -212,7 +214,8 @@ export function timeTickFormat(values: number[]): (t: number) => string {
       return ordered.some((tick) => new Date(tick).getFullYear() !== year) ? `${month} ${year}` : month;
     }
 
-    if (span >= DAY * 0.8) {
+    // Intraday ticks name the day at midnight, so a multi-day axis stays readable.
+    if (span >= DAY * 0.8 || startOfLocalDay(date).getTime() === date.getTime()) {
       return `${month} ${day}`;
     }
 

@@ -204,13 +204,15 @@ export function underlayFrameOf(
 ): UnderlayFrame {
   const item = (value: TickValue, pos: number): AxisItem => ({ key: tickKey(value), value, pos, alpha: 1 });
   const axisLine = model.spec.axes?.x?.show !== false;
+  // A tick mark points at a label.
+  const marked = axisLine && model.spec.axes?.x?.labels !== false;
   if (model.orientation === 'horizontal') {
     return {
       orientation: 'horizontal',
       plot: model.plot,
       valueGrid: grid.y ? model.yTicks.map((tick) => item(tick.value, tick.pos)) : [],
       xGrid: [],
-      xMarks: axisLine ? model.xTicks.map((tick) => item(tick.value, tick.pos)) : [],
+      xMarks: marked ? model.xTicks.map((tick) => item(tick.value, tick.pos)) : [],
       axisLine,
     };
   }
@@ -219,7 +221,7 @@ export function underlayFrameOf(
     plot: model.plot,
     valueGrid: grid.y ? model.yTicks.map((tick) => item(tick.value, tick.pos)) : [],
     xGrid: grid.x ? xPlaced.map((p) => item(p.value, p.pos)) : [],
-    xMarks: axisLine ? xPlaced.map((p) => item(p.value, p.pos)) : [],
+    xMarks: marked ? xPlaced.map((p) => item(p.value, p.pos)) : [],
     axisLine,
   };
 }

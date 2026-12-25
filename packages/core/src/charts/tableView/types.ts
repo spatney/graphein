@@ -89,8 +89,12 @@ export interface TableViewInput {
   rowCount: number;
   getCell(rowIndex: number, colIndex: number): ViewCell;
   rowInfo?(rowIndex: number): ViewRowInfo;
-  /** Rows matching an active highlight are tinted. */
+  /** Rows matching an active highlight (or picked here) are tinted. */
   highlighted?(rowIndex: number): boolean;
+  /** Single cells to mark, for selections that involve a column's own values. */
+  highlightedCell?(rowIndex: number, colIndex: number): boolean;
+  /** Rows picked in this very table. */
+  selected?(rowIndex: number): boolean;
   /** Leading columns pinned while scrolling horizontally (the matrix row header). */
   frozenColumns?: number;
   striped?: boolean;

@@ -1,4 +1,4 @@
-import { measureText as fallbackMeasureText } from '../render/text';
+import { estimateWidth } from '../render/text';
 
 export interface CanvasStubCall {
   name: string;
@@ -26,14 +26,21 @@ export interface CanvasStub {
   reset(): void;
 }
 
+/** Keeps its color stops, so two drawings can be compared by what their gradients look like. */
+class StubGradient {
+  readonly stops: Array<[number, string]> = [];
+  addColorStop(offset: number, color: string): void {
+    this.stops.push([offset, color]);
+  }
+}
+
 const previousGetContexts = new WeakMap<object, typeof HTMLCanvasElement.prototype.getContext>();
 
 export function createCanvasStub(options: CanvasStubOptions = {}): CanvasStub {
   const calls: CanvasStubCall[] = [];
   const texts: string[] = [];
   const alphaValues: number[] = [];
-  const gradient = { addColorStop() {} };
-  const measure = options.measure ?? ((text: string, font: string) => fallbackMeasureText(text, font).width);
+  const measure = options.measure ?? estimateWidth;
   const stateKeys = ['globalAlpha', 'fillStyle', 'strokeStyle', 'lineWidth', 'font', 'textAlign', 'textBaseline'];
   const stack: Record<PropertyKey, unknown>[] = [];
   const data: Record<PropertyKey, unknown> = {
@@ -45,8 +52,8 @@ export function createCanvasStub(options: CanvasStubOptions = {}): CanvasStub {
     font: '10px sans-serif',
     textAlign: 'start',
     textBaseline: 'alphabetic',
-    createLinearGradient: () => gradient,
-    createRadialGradient: () => gradient,
+    createLinearGradient: () => new StubGradient(),
+    createRadialGradient: () => new StubGradient(),
     createPattern: () => ({}),
     measureText: (text: string) => {
       const width = measure(String(text), String(data.font));

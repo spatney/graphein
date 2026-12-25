@@ -1,5 +1,5 @@
 // End-to-end browser smoke test for @graphein/react.
-// Loads the gallery's React page and screenshots the wrapper-rendered charts.
+// Loads the gallery's guide to the React package and screenshots the wrapper-rendered charts.
 // Usage: node react-shot.mjs
 
 import { chromium } from 'playwright';
@@ -25,7 +25,7 @@ page.on('console', (m) => {
 page.on('pageerror', (e) => errors.push(String(e)));
 
 await page.setViewportSize({ width: 1380, height: 800 });
-await page.goto(`${BASE}/#/react`, { waitUntil: 'load' });
+await page.goto(`${BASE}/#/guides/get-started`, { waitUntil: 'load' });
 
 let ready = true;
 try {

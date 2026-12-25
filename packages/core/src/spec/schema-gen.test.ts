@@ -1,6 +1,6 @@
 import { readFileSync } from 'node:fs';
 import { describe, it, expect } from 'vitest';
-import { buildSchema, SCHEMA_PATH } from '../../scripts/gen-schema.mjs';
+import { buildSchema, buildShapeModule, SCHEMA_PATH, SHAPE_PATH } from '../../scripts/gen-schema.mjs';
 import { CHART_TYPES } from './types';
 
 /**
@@ -21,6 +21,10 @@ const constOf = (ref: string): string | undefined =>
 describe('chart-spec.schema.json', () => {
   it('is in sync with the TypeScript types (run `npm run gen:schema` if this fails)', () => {
     expect(committed).toEqual(generated);
+  });
+
+  it('keeps the property table that validation reads in sync as well', () => {
+    expect(readFileSync(SHAPE_PATH, 'utf8').replace(/\r\n/g, '\n')).toBe(buildShapeModule(generated));
   });
 
   it('lists every chart, slicer, and dashboard type in the root oneOf', () => {

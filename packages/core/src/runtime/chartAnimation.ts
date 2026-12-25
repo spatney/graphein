@@ -1,20 +1,15 @@
 import type { ChartSpec, CurveType } from '../spec/types';
 import type { Size } from '../types';
-import { drawAxesUnderlay, drawOverlay } from '../axes';
-import {
-  drawAnnotationLabels,
-  drawAnnotations,
-  drawTrendlineLabels,
-  drawTrendlines,
-  type CartesianRenderer,
-  type CustomRenderer,
-  type RenderContext,
-} from '../charts';
+import { drawAxesUnderlay } from '../axes';
+import type { CartesianRenderer, CustomRenderer, RenderContext } from '../charts';
+import { drawCartesianText, paintCartesianPlot, paintCartesianReferences } from './cartesianFrame';
 import { paintGeometry, transientSurface } from '../charts/geometry';
 import type { CanvasLayer } from '../render/canvasLayer';
 import { CHROME_IN_FLIGHT, fadeChrome, revealAt, setChromeEntrance, setChromeMorph, type ChromeSnapshot } from '../render/chromeMotion';
 import { ANNOTATION_LABELS } from '../charts/annotations';
+import { DATA_LABELS } from '../charts/dataLabels';
 import { TREND_LABELS } from '../charts/trendline';
+import { drawUncertaintyBands } from '../charts/uncertainty';
 import { PathSampler } from '../render/pathSample';
 import type { Surface } from '../render/surface';
 import { line } from '../shape';
@@ -26,7 +21,7 @@ import type { GeometryMorph } from './morph';
 import { paintBackground } from './runtimeShared';
 
 /** Label stashes an entrance fades in place (their DOM is drawn once, then faded). */
-const LATE_LABEL_STASHES = [ANNOTATION_LABELS, TREND_LABELS];
+const LATE_LABEL_STASHES = [DATA_LABELS, ANNOTATION_LABELS, TREND_LABELS];
 
 /** Fraction of a staggered entrance spread across marks as a wave. */
 const ENTRANCE_STAGGER = 0.4;
@@ -78,19 +73,24 @@ export function runCartesianEntrance(
     ctx.fillStyle = bg;
     ctx.fillRect(0, 0, surface.width, surface.height);
     ctx.restore();
-    drawAxesUnderlay(surface, model);
     if (mode === 'grow') return paintGrowFrame(surface, model, renderer, t, staggered ? anim.easing : undefined);
+    drawAxesUnderlay(surface, model);
     if (t <= 0) return;
     ctx.save();
     ctx.globalAlpha = drawOn ? 1 : Math.min(1, 0.2 + 0.8 * t);
-    ctx.beginPath();
-    ctx.rect(plot.x, plot.y, plot.width * t, plot.height + 1);
-    ctx.clip();
-    renderer(surface, model);
+    if (!done) {
+      ctx.beginPath();
+      ctx.rect(plot.x, plot.y, plot.width * t, plot.height + 1);
+      ctx.clip();
+    }
+    // A wipe uncovers finished marks, so once they are laid out the frames only
+    // repaint them; the last frame runs the full renderer for its evidence.
+    drawUncertaintyBands(surface, model);
+    if (model.geometry && !done) paintGeometry(surface, model, model.geometry);
+    else renderer(surface, model);
     ctx.restore();
     if (drawOn) paintDrawOnHeads(ctx, model, bg, t);
-    drawTrendlines(surface, model);
-    drawAnnotations(surface, model);
+    paintCartesianReferences(surface, model);
   };
   paintFrame(0);
   // A staggered grow runs on a linear clock; each mark applies the easing itself.
@@ -123,15 +123,15 @@ function paintGrowFrame(
     model.entranceStagger = ENTRANCE_STAGGER;
     model.entranceEase = staggerEase;
   }
-  try {
-    renderer(surface, model);
-  } finally {
-    model.entranceProgress = undefined;
-    model.entranceStagger = undefined;
-    model.entranceEase = undefined;
-  }
-  drawTrendlines(surface, model);
-  drawAnnotations(surface, model);
+  paintCartesianPlot(surface, model, () => {
+    try {
+      renderer(surface, model);
+    } finally {
+      model.entranceProgress = undefined;
+      model.entranceStagger = undefined;
+      model.entranceEase = undefined;
+    }
+  });
 }
 
 /**
@@ -299,16 +299,11 @@ export function runCartesianMorph(
     ctx.fillStyle = bg;
     ctx.fillRect(0, 0, surface.width, surface.height);
     ctx.restore();
-    drawAxesUnderlay(transient, model);
-    paintGeometry(transient, model, morph.at(t));
-    drawTrendlines(transient, model);
-    drawAnnotations(transient, model);
+    paintCartesianPlot(transient, model, () => paintGeometry(transient, model, morph.at(t)));
     if (!moveChrome) return;
     surface.overlay.replaceChildren();
     transient.labels.clear();
-    drawOverlay(transient, model);
-    drawAnnotationLabels(transient, model);
-    drawTrendlineLabels(transient, model);
+    drawCartesianText(transient, model);
   };
   paint(0);
   return animate({ duration: anim.duration, easing: anim.easing, onUpdate: (t, raw) => paint(t, raw >= 1),

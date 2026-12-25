@@ -2,10 +2,11 @@
 import { beforeAll, afterAll, describe, expect, it } from 'vitest';
 import { buildCartesianModel } from '../runtime/cartesian';
 import { resolveTheme } from '../theme';
-import { buildCartesianInteraction, tooltipEnabled } from './cartesian';
+import { finishInteraction, buildCartesianInteraction, tooltipEnabled } from './cartesian';
 import { createCanvasStub, installCanvasStub, restoreCanvasStub } from '../test/canvasStub';
 import type { Surface } from '../render/surface';
-import { drawBar } from '../charts/bar';
+import { drawArea } from '../charts/area';
+import { barMarkRect, drawBar } from '../charts/bar';
 import { drawLine } from '../charts/line';
 import { drawScatter } from '../charts/scatter';
 
@@ -127,7 +128,7 @@ describe('cartesian interaction hit-testing', () => {
     expect(interaction.pick?.(pointerX, categoryY)).toEqual({ kind: 'point', fields: ['category'], tuples: [['B']] });
   });
 
-  it('returns null outside the plot or for disabled tooltips', () => {
+  it('hits nothing outside the plot, and tooltip:false hides hover but keeps clicks', () => {
     const model = buildCartesianModel(
       {
         type: 'line',
@@ -138,14 +139,14 @@ describe('cartesian interaction hit-testing', () => {
       tokens,
       { width: 640, height: 400 },
     );
-    expect(buildCartesianInteraction(model)).toBeNull();
+    const full = buildCartesianInteraction(model)!;
+    const at: [number, number] = [model.x.pixel(1)!, model.y.pixel(2)];
+    expect(full.hitTest(...at)).not.toBeNull();
+    expect(full.hitTest(model.plot.x - 20, model.plot.y - 20)).toBeNull();
 
-    const enabled = buildCartesianModel(
-      { ...model.spec, tooltip: true },
-      tokens,
-      { width: 640, height: 400 },
-    );
-    expect(buildCartesianInteraction(enabled)!.hitTest(enabled.plot.x - 20, enabled.plot.y - 20)).toBeNull();
+    const silenced = finishInteraction(model.spec, full)!;
+    expect(silenced.hitTest(...at)).toBeNull();
+    expect(silenced.pick!(...at)).toEqual({ kind: 'point', fields: ['x'], tuples: [[1]] });
   });
 
   it('uses nearest-point hover for scatter and includes size payloads', () => {
@@ -264,6 +265,43 @@ describe('cartesian interaction hit-testing', () => {
   });
 });
 
+describe('selecting the series under the pointer', () => {
+  const rows = ['Q1', 'Q2', 'Q3'].flatMap((quarter, q) =>
+    ['A', 'B', 'C', 'D'].map((product, p) => ({ quarter, product, sales: [40, 12, 30, 18][(p + q) % 4] })),
+  );
+  const encoding = { x: { field: 'quarter' }, y: { field: 'sales' }, series: { field: 'product' } };
+  const picked = (model: ReturnType<typeof buildCartesianModel>, x: number, y: number) => {
+    const value = buildCartesianInteraction(model)!.pick!(x, y);
+    return value?.kind === 'point' ? value.tuples[0] : null;
+  };
+
+  it.each([
+    ['stacked columns', { type: 'bar', stack: true }],
+    ['grouped columns', { type: 'bar' }],
+    ['stacked horizontal bars', { type: 'bar', stack: true, orientation: 'horizontal' }],
+    ['grouped horizontal bars', { type: 'bar', orientation: 'horizontal' }],
+  ] as const)('resolves every segment of %s', (_name, options) => {
+    const model = buildCartesianModel({ ...options, data: rows, encoding }, tokens, { width: 640, height: 400 });
+    drawBar({ marks: { ctx: fakeContext().ctx } } as unknown as Surface, model);
+    if (model.geometry?.kind !== 'bar') throw new Error('expected bars');
+    for (const mark of model.geometry.marks) {
+      const rect = barMarkRect(model.geometry, mark)!;
+      const center = [rect.x + rect.width / 2, rect.y + rect.height / 2] as const;
+      expect(picked(model, ...center)).toEqual([mark.category, mark.seriesKey]);
+      const strong = buildCartesianInteraction(model)!.hitTest(...center)!.content.rows.filter((row) => row.strong);
+      expect(strong.map((row) => row.label)).toEqual([mark.seriesKey]);
+    }
+  });
+
+  it('resolves every band of a stacked area', () => {
+    const model = buildCartesianModel({ type: 'area', stack: true, data: rows, encoding }, tokens, { width: 640, height: 400 });
+    drawArea({ marks: { ctx: fakeContext().ctx } } as unknown as Surface, model);
+    if (model.geometry?.kind !== 'area') throw new Error('expected bands');
+    for (const band of model.geometry.bands) {
+      band.points.forEach((p, i) => expect(picked(model, p.x, (p.y0 + p.y1) / 2)).toEqual([['Q1', 'Q2', 'Q3'][i], band.series.key]));
+    }
+  });
+});
 describe('hover focus and glide', () => {
   const drawn = (spec: Parameters<typeof buildCartesianModel>[0]) => {
     const model = buildCartesianModel(spec, tokens, { width: 640, height: 400 });

@@ -19,15 +19,27 @@ describe('logScale', () => {
   it('returns finite ticks inside a single decade', () => {
     const scale = logScale({ domain: [2, 8], range: [0, 1] });
 
-    expect(scale.ticks(5)).toEqual([2, 4, 5, 7, 8]);
+    expect(scale.ticks(5)).toEqual([2, 4, 6, 8]);
     expect(scale.tickFormat()(scale.ticks(5)[0])).toBe('2');
     expect(scale.nice().domain).toEqual([1, 10]);
+  });
+
+  it('labels a short span around a power of ten evenly', () => {
+    expect(logScale({ domain: [92, 140], range: [0, 1] }).ticks(6)).toEqual([100, 110, 120, 130, 140]);
+    expect(logScale({ domain: [340, 95], range: [0, 1] }).ticks(6)).toEqual([300, 250, 200, 150, 100]);
   });
 
   it('uses log multiples for sparse cross-decade domains and respects count/order', () => {
     expect(logScale({ domain: [2, 50], range: [0, 1] }).ticks(5)).toEqual([2, 5, 10, 20, 50]);
     expect(logScale({ domain: [50, 2], range: [0, 1] }).ticks(5)).toEqual([50, 20, 10, 5, 2]);
     expect(logScale({ domain: [-50, -2], range: [0, 1] }).ticks(5)).toEqual([-50, -20, -10, -5, -2]);
+  });
+
+  it('fills in a few decades when there is room for the labels', () => {
+    const scale = logScale({ domain: [2.4, 106], range: [0, 1] });
+    expect(scale.ticks(8)).toEqual([5, 10, 20, 50, 100]);
+    expect(scale.ticks(4)).toEqual([3, 10, 30, 100]);
+    expect(scale.ticks(3)).toEqual([10, 100]);
   });
 
   it('supports reversed and negative domains', () => {

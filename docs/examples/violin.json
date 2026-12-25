@@ -1,0 +1,31 @@
+{
+  "type": "violin",
+  "title": { "text": "Checkout time by payment method", "subtitle": "Invoices split into two groups that a box plot would hide" },
+  "data": [
+    { "method": "Wallet", "seconds": 12 }, { "method": "Wallet", "seconds": 14 }, { "method": "Wallet", "seconds": 15 },
+    { "method": "Wallet", "seconds": 16 }, { "method": "Wallet", "seconds": 16 }, { "method": "Wallet", "seconds": 17 },
+    { "method": "Wallet", "seconds": 18 }, { "method": "Wallet", "seconds": 18 }, { "method": "Wallet", "seconds": 19 },
+    { "method": "Wallet", "seconds": 19 }, { "method": "Wallet", "seconds": 20 }, { "method": "Wallet", "seconds": 20 },
+    { "method": "Wallet", "seconds": 21 }, { "method": "Wallet", "seconds": 21 }, { "method": "Wallet", "seconds": 22 },
+    { "method": "Wallet", "seconds": 23 }, { "method": "Wallet", "seconds": 24 }, { "method": "Wallet", "seconds": 25 },
+    { "method": "Wallet", "seconds": 27 }, { "method": "Wallet", "seconds": 31 },
+    { "method": "Card", "seconds": 24 }, { "method": "Card", "seconds": 28 }, { "method": "Card", "seconds": 31 },
+    { "method": "Card", "seconds": 33 }, { "method": "Card", "seconds": 35 }, { "method": "Card", "seconds": 36 },
+    { "method": "Card", "seconds": 38 }, { "method": "Card", "seconds": 39 }, { "method": "Card", "seconds": 40 },
+    { "method": "Card", "seconds": 41 }, { "method": "Card", "seconds": 42 }, { "method": "Card", "seconds": 43 },
+    { "method": "Card", "seconds": 44 }, { "method": "Card", "seconds": 46 }, { "method": "Card", "seconds": 47 },
+    { "method": "Card", "seconds": 49 }, { "method": "Card", "seconds": 52 }, { "method": "Card", "seconds": 55 },
+    { "method": "Card", "seconds": 60 }, { "method": "Card", "seconds": 68 },
+    { "method": "Invoice", "seconds": 38 }, { "method": "Invoice", "seconds": 41 }, { "method": "Invoice", "seconds": 43 },
+    { "method": "Invoice", "seconds": 44 }, { "method": "Invoice", "seconds": 45 }, { "method": "Invoice", "seconds": 46 },
+    { "method": "Invoice", "seconds": 47 }, { "method": "Invoice", "seconds": 48 }, { "method": "Invoice", "seconds": 50 },
+    { "method": "Invoice", "seconds": 53 }, { "method": "Invoice", "seconds": 82 }, { "method": "Invoice", "seconds": 86 },
+    { "method": "Invoice", "seconds": 88 }, { "method": "Invoice", "seconds": 90 }, { "method": "Invoice", "seconds": 91 },
+    { "method": "Invoice", "seconds": 92 }, { "method": "Invoice", "seconds": 93 }, { "method": "Invoice", "seconds": 95 },
+    { "method": "Invoice", "seconds": 98 }, { "method": "Invoice", "seconds": 103 }
+  ],
+  "encoding": {
+    "x": { "field": "method" },
+    "y": { "field": "seconds", "title": "Seconds" }
+  }
+}

@@ -81,13 +81,24 @@ export function niceDomain(start: number, stop: number, count: number): [number,
   return reverse ? [niceMax, niceMin] : [niceMin, niceMax];
 }
 
-export function ticks(start: number, stop: number, count: number): number[] {
+/**
+ * Round tick values covering [start, stop]. `minStep` (a power of ten) keeps them
+ * at least that far apart: whole-number labels need whole-number ticks.
+ */
+export function ticks(start: number, stop: number, count: number, minStep = 0): number[] {
   if (!Number.isFinite(start) || !Number.isFinite(stop)) {
     return [];
   }
 
   if (start === stop) {
     return [start];
+  }
+
+  if (minStep > 0 && Math.abs(tickStep(start, stop, count)) < minStep) {
+    const outward = stop < start ? (['upper', 'lower'] as const) : (['lower', 'upper'] as const);
+    const first = boundaryIndex(start, minStep, outward[0]);
+    const last = boundaryIndex(stop, minStep, outward[1]);
+    return ticks(first * minStep, last * minStep, Math.abs(last - first));
   }
 
   const reverse = stop < start;

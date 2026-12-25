@@ -90,6 +90,21 @@ describe('candlestick update morph', () => {
     expect(frame[1].color).not.toBe(to[1].color);
   });
 
+  it('carries volume bars and averages along with their candles', () => {
+    const withExtras = (base: CandlestickSpec, volumes: number[]): CandlestickSpec => ({
+      ...base,
+      data: base.data!.map((row, i) => ({ ...row, volume: volumes[i] })),
+      encoding: { ...base.encoding, volume: { field: 'volume', scale: { domain: [0, 100] } } },
+      movingAverages: [3],
+    });
+    const { frame, from, to } = morphFrame(withExtras(A, [10, 40, 80, 20]), withExtras(B, [90, 20, 40, 60]), 0.5);
+    frame.forEach((mark, i) => {
+      expect(mark.volume).toBeCloseTo(mid(from[i].volume, to[i].volume));
+      if (i >= 2) expect(mark.averages[0]).toBeCloseTo(mid(from[i].averages[0], to[i].averages[0]));
+      else expect(mark.averages).toEqual([NaN]);
+    });
+  });
+
   it('paints exactly the static frame at t = 1 and without a morph', () => {
     const from = marks(draw(A).surface);
     const still = draw(B).stub;

@@ -9,13 +9,14 @@
 
 import type { ThemeTokens } from '../theme';
 import type { DumbbellSpec } from '../spec/types';
+import type { Datum } from '../types';
 import { accessor, toKey, toNumber, extent } from '../util/data';
-import { ticks as numericTicks } from '../ticks';
-import { formatNumber, formatValue } from '../format';
-import { ordinalColorScale, rgbaToCss } from '../color';
+import { formatMeasure, tickFormat, word } from '../format';
 import { resolveSketch, type ResolvedSketch } from '../spec/sketch';
-import type { BuildOptions } from '../runtime/cartesian';
-import { categoryRecords, resolvePalette } from './categories';
+import type { BuildOptions } from './cartesian';
+import { categoryColorOf, categoryRecords } from './categories';
+import { resolveContinuousDomain, tickNumbers } from './resolve';
+import { choosesTicks, fitsAcross } from '../axes/tickFit';
 
 export interface DumbbellGroup {
   key: string;
@@ -28,7 +29,7 @@ export interface DumbbellDot {
   groupKey: string;
   value: number;
   rawGroupValue: unknown;
-  rawRow: Record<string, unknown>;
+  rawRow: Datum;
 }
 
 export interface DumbbellRow {
@@ -48,36 +49,10 @@ export interface DumbbellModel {
   groups: DumbbellGroup[];
   rows: DumbbellRow[];
   valueDomain: [number, number];
+  /** Labelled positions along the value axis. */
+  valueTicks: { value: number; label: string }[];
   format?: string;
   sketch: ResolvedSketch | null;
-}
-
-function labelFor(value: unknown): string {
-  if (value == null) return '(blank)';
-  if (value instanceof Date) return value.toISOString().slice(0, 10);
-  const label = String(value);
-  return label === '' ? '(blank)' : label;
-}
-
-function formatTick(value: number, format?: string): string {
-  return format ? formatValue(value, format) : formatNumber(value, ',');
-}
-
-export function formatDumbbellValue(value: number, format?: string): string {
-  return formatTick(value, format);
-}
-
-function niceValueDomain(raw: [number, number] | null): [number, number] {
-  let min = raw?.[0] ?? 0;
-  let max = raw?.[1] ?? 1;
-  if (!Number.isFinite(min) || !Number.isFinite(max)) return [0, 1];
-  if (min === max) {
-    const pad = Math.abs(min) > 0 ? Math.abs(min) * 0.05 : 1;
-    min -= pad;
-    max += pad;
-  }
-  const tickValues = numericTicks(min, max, 6);
-  return [Math.min(tickValues[0] ?? min, min), Math.max(tickValues[tickValues.length - 1] ?? max, max)];
 }
 
 function sortRows(rows: DumbbellRow[], groups: DumbbellGroup[], sort?: DumbbellSpec['sort']): DumbbellRow[] {
@@ -93,86 +68,65 @@ function sortRows(rows: DumbbellRow[], groups: DumbbellGroup[], sort?: DumbbellS
   return out;
 }
 
-export function buildDumbbellModel(
-  spec: DumbbellSpec,
-  tokens: ThemeTokens,
-  opts: BuildOptions,
-): DumbbellModel {
-  void opts;
-  const data = (spec.data ?? []) as Record<string, unknown>[];
-  const readCategory = accessor(spec.encoding.category.field);
-  const readValue = accessor(spec.encoding.value.field);
-  const readGroup = accessor(spec.encoding.group.field);
-  const colorScale = ordinalColorScale({ palette: resolvePalette(spec.palette, tokens) });
+export interface DumbbellBuildOptions extends BuildOptions {
+  /** Unfiltered rows, so cross-filtering never reassigns group colors. */
+  colorSource?: readonly Datum[];
+}
 
-  const groupCategories = categoryRecords(data, spec.encoding.group.field);
-  const groupOrder: string[] = [];
-  const groupRaw = new Map<string, unknown>();
-  for (const row of data) {
-    const raw = readGroup(row);
-    const key = toKey(raw);
-    if (!groupRaw.has(key)) {
-      groupRaw.set(key, raw);
-      groupOrder.push(key);
-    }
+export function buildDumbbellModel(spec: DumbbellSpec, tokens: ThemeTokens, opts: DumbbellBuildOptions): DumbbellModel {
+  const data = spec.data ?? [];
+  const { category, value: valueDef, group } = spec.encoding;
+  const readCategory = accessor(category.field);
+  const readValue = accessor(valueDef.field);
+  const readGroup = accessor(group.field);
+
+  const colorOf = categoryColorOf(spec.palette, tokens, group.field, data, opts.colorSource);
+  const groups: DumbbellGroup[] = categoryRecords(data, group.field, undefined, group.format)
+    .map(({ key, label, raw }) => ({ key, label: label || word('(blank)'), color: colorOf(key), rawValue: raw }));
+
+  const rowMap = new Map<string, DumbbellRow>();
+  for (const { key, label, raw } of categoryRecords(data, category.field, undefined, category.format)) {
+    rowMap.set(key, { catKey: key, catLabel: label || word('(blank)'), catRawValue: raw, dots: [], min: Infinity, max: -Infinity, mean: 0 });
   }
-
-  const groups: DumbbellGroup[] = groupOrder.map((key) => ({
-    key,
-    label: groupCategories.find((category) => category.key === key)?.label ?? labelFor(groupRaw.get(key)),
-    color: rgbaToCss(colorScale.map(key)),
-    rawValue: groupRaw.get(key),
-  }));
-
-  const categoryOrder: string[] = [];
-  const rowMap = new Map<string, Omit<DumbbellRow, 'min' | 'max' | 'mean'>>();
   for (const row of data) {
-    const rawCat = readCategory(row);
-    const catKey = toKey(rawCat);
-    const rawValue = readValue(row);
-    const value = toNumber(rawValue);
+    const value = toNumber(readValue(row));
     if (!Number.isFinite(value)) continue;
-
-    let item = rowMap.get(catKey);
-    if (!item) {
-      item = { catKey, catLabel: labelFor(rawCat), catRawValue: rawCat, dots: [] };
-      rowMap.set(catKey, item);
-      categoryOrder.push(catKey);
-    }
-
-    item.dots.push({
-      groupKey: toKey(readGroup(row)),
-      value,
-      rawGroupValue: readGroup(row),
-      rawRow: row,
-    });
+    const item = rowMap.get(toKey(readCategory(row)))!;
+    const rawGroupValue = readGroup(row);
+    item.dots.push({ groupKey: toKey(rawGroupValue), value, rawGroupValue, rawRow: row });
+    item.min = Math.min(item.min, value);
+    item.max = Math.max(item.max, value);
+    item.mean += (value - item.mean) / item.dots.length;
   }
 
-  const unsortedRows: DumbbellRow[] = categoryOrder
-    .map((key) => rowMap.get(key)!)
-    .filter((row) => row.dots.length > 0)
-    .map((row) => {
-      const values = row.dots.map((dot) => dot.value);
-      return {
-        ...row,
-        min: Math.min(...values),
-        max: Math.max(...values),
-        mean: values.reduce((sum, value) => sum + value, 0) / values.length,
-      };
-    });
+  const rows = sortRows([...rowMap.values()].filter((row) => row.dots.length > 0), groups, spec.sort);
+  const format = spec.format ?? valueDef.format;
+  const axis = spec.axes?.x;
+  const labelled = (values: readonly number[]): string[] => {
+    const ticksAs = tickFormat(axis?.format, format, values);
+    return values.map((value) => formatMeasure(value, ticksAs));
+  };
+  // Category names take up to a third of the width.
+  const fits = fitsAcross(opts.width * 0.7, tokens);
+  const { domain, tickValues } = resolveContinuousDomain({
+    data,
+    field: valueDef.field,
+    scale: valueDef.scale,
+    rawDomain: extent(data, valueDef.field),
+    tickCount: axis?.ticks,
+    explicitTicks: tickNumbers(axis?.tickValues),
+    fits: choosesTicks(axis) ? (places, values) => fits(places, labelled(values)) : undefined,
+  });
 
-  const rows = sortRows(unsortedRows, groups, spec.sort);
-  const rawDomain = extent(data, spec.encoding.value.field);
-  const valueDomain = niceValueDomain(rawDomain);
-  const format = spec.format ?? spec.encoding.value.format;
-
+  const tickLabels = labelled(tickValues);
   return {
     spec,
     tokens,
     categories: rows.map((row) => row.catKey),
     groups,
     rows,
-    valueDomain,
+    valueDomain: domain,
+    valueTicks: tickValues.map((value, i) => ({ value, label: tickLabels[i] })),
     format,
     sketch: resolveSketch(spec),
   };
