@@ -1,5 +1,153 @@
 # Upgrading
 
+## Behavior changes in 0.23.0
+
+A broad release: every renderer was reworked for speed and fidelity, options that were
+silently ignored now work, and mistakes that were silently ignored are now reported. Most
+specs render as before or better. Check the points below if you compare screenshots, rely
+on defaults, or treat validation warnings as failures.
+
+### Validation
+- **Nothing is ignored silently.** An unknown property is a warning, as is a channel the chart
+  type does not read (`color` on a radar, which `repairSpec()` moves to `series`), and a wrong value
+  (`curve: 'smooth'`, `legend: 'bottom'`, `donut: 60`, `null`) is an error, so such a spec is not `valid`
+  until it is fixed. `repairSpec()` and `draft()` fix the common ones, names from other
+  libraries included.
+- `repairSpec()` also applies the fixes attached to warnings, and no longer retypes dates
+  on bar charts.
+- **Specs for other libraries are translated.** `repairSpec`, `draft` and the MCP tools accept
+  Vega-Lite, Chart.js, Plotly, ECharts and Highcharts specs, and `translateSpec` is new.
+  `validateSpec` returns a single error at path `''` for them.
+- **More first guesses are understood**: `y: ['a', 'b']`, `names`/`values` on a pie, `ylim`,
+  `xLabel`, `sort: '-y'`, `unit`, `"72%"` for a number, and combo layers without an `encoding`.
+- New lint rules: `waterfall-total-differs` and `network-ungrouped-nodes`.
+- New warnings cover numbers and dates that arrive as text (`"$1,200"`), Unix seconds, and a
+  `transform` that leaves no rows.
+
+### Rows and aggregates
+- **`aggregate` on a channel now groups rows** in every chart type except `histogram`, `box`
+  and `violin`. It used to be ignored by `line`, `area`, `bar`, `scatter`, `combo`, `heatmap`
+  and others. Remove it if you want one mark per row.
+- **Selections narrow rows before `transform`**, so charts that aggregate there follow
+  slicers and clicks. Literal `filter` clauses still apply after it. Categories keep their
+  unfiltered order.
+- A date-only bound covers its whole period (`lte: '2024-03'` keeps all of March), and
+  `equals`, `ne` and `oneOf` match dates by instant.
+- **More dates are read, and fewer invented.** Temporal fields take `Q1 2024`, `2024-W05` and
+  `31.01.2024`; `Jan-24` is January 2024 instead of January 24, 2001; and `Store 12` is no
+  longer a day in 2001. Dotted dates are now recognized without `type: 'temporal'`.
+- `first`, `last`, `min` and `max` return dates and text instead of `null`. `fold` reads
+  nested columns. `contains` ignores accents as well as case.
+
+### Charts
+- **An axis writes its ticks in its own `axes.*.format`** when it has one. The channel's `format`
+  used to win. Decimals that came with the channel are left out where every tick is a whole
+  number (`$2,000`, not `$2,000.00`).
+- On a dark theme, the sequential color schemes of heatmaps, calendars, maps and treemaps turn
+  around, so that more stands out more. Diverging ones get a dark middle.
+- Color legends show `encoding.color.title`, unless the chart's title says the same.
+- `palette` also takes a color per value: `{ Won: 'green', Lost: 'red' }`.
+- New types: `violin` and `network`. The `ChartType` union grows, so an exhaustive `switch`
+  needs two more cases.
+- A chart too small for all of its ticks takes fewer, rounder ones over the same range, instead
+  of dropping labels. `axes.*.ticks` still decides when it is set.
+- Axes: automatic value domains start and end on a tick, x ticks stay within the data, ticks
+  are never finer than their format, year numbers are not grouped (`2024`), and hourly or
+  monthly ticks fall on local hours and months. Reference lines, bands and points widen the axis
+  they are on.
+- `encoding.label`, `encoding.y2`, `scale.reverse`, `legend.title`, `labels: false` on an
+  axis, and format hints such as `+`, `(`, `€` or a unit now take effect.
+- Series beyond the palette get new colors instead of repeating it, and a category keeps its
+  color when others are filtered out, so some default colors change.
+- Pie and donut callouts stay clear of the slices, and a label goes inside a ring only when it
+  fits there. Long names are shortened before their value. In narrow charts callouts lose their
+  pills and can put names above values, so that the pie stays readable.
+- A waterfall total that comes first uses its own value as the opening level; it used to be zero.
+- Labels of ranges (`y2`) go outside bars that are too short for them.
+- A stacked area whose series miss rows no longer tears apart where they do. An explicit `null`
+  still breaks its band.
+- Bars that have a category to themselves use its full width. Dense scatter plots draw
+  smaller, more transparent dots without an outline, so that the densest places look it.
+- **Small multiples** label only the outer axes (`facet.axes: 'all'` restores the rest), use
+  smaller captions, and sort naturally (`Store 2` before `Store 10`, `Feb` after `Jan`).
+  Stacked panels share the tallest panel's domain.
+- Heatmap and combo categories that are numbers or dates sort ascending; use `type: 'nominal'`
+  for data order. Combos without bars get a time axis for ISO dates.
+- Histograms draw at most 2,000 bars. Calendars stack one block per year. Treemap subtracts
+  negative rows from their tile, and `labels: false` hides only values. `box` with
+  `outliers: false` fits the axis to the whiskers.
+- Quantities have thousands separators in every chart, table and slicer that has no `format`
+  (`1,234,567`). Years and columns named like an id do not; tables no longer total them and
+  align them left.
+- Without a `format`, computed values stop at five digits (`27.346`, not `27.345679`); labels,
+  headline values and summaries round further (`27.35`, `260,750`), the labels of one chart as
+  its largest value does; and table and matrix columns give all their numbers the same decimals.
+  A number written into a `kpi`, `gauge` or `bullet` stays as written.
+- The label of a lowest value (`insights`) sits below its point.
+- Tooltips and legends capitalize the words charts add (`No data`, `Target`, `Running total`),
+  blank categories always read `(blank)`, and a static table counts hidden rows as `+12 more`.
+- KPI: a fractional delta beside a currency or number format reads as a percent (`+12.4%`,
+  previously `+$0`). Set `deltaFormat` to choose.
+- World Mercator maps are centered on Greenwich and cut to −60…84° latitude; use
+  `projection: 'equirectangular'` to show Antarctica. Choropleths add "No data" to the legend.
+- `slope`, `dumbbell` and `candlestick` honor `scale`; `waterfall`, `dumbbell` and `heatmap`
+  honor more of `axes`.
+
+### Interaction
+- Charts can be focused and read with the keyboard. In small multiples every panel now has
+  hover, clicks and an interactive legend; a click also publishes the facet field.
+- `select: { type: 'interval' }` brushes, and `on: 'hover'` selects under the pointer. Both
+  used to act as a click.
+- `tooltip: false` hides the tooltip only; clicks still select.
+- A param's `value` is applied once, so clearing it sticks. `empty: 'none'` works.
+- `select.fields` and link `fields` are honored. A sankey click selects flows as
+  `source` + `target` pairs.
+- In auto-wired dashboards, table rows, matrix cells, brushes and every chart type with
+  clickable marks filter the page. Set `interact: 'target'` on a view that should not. A view
+  is never filtered by a param it publishes.
+
+### Tables, matrices, slicers, dashboards
+- Matrix labels sort by number, date, month or weekday instead of as text. Use
+  `rowSort: { by: 'data' }` or `values` for another order.
+- `dateRange` presets count the latest day, so "Last 7 days" spans seven.
+- The filters above a dashboard are as tall as they need to be, fill their rows evenly, and no
+  longer grow with `layout.rowHeight`. In narrow cards the date presets read `7d`, `30d`, `90d`.
+- Rows that a static table or list counts in its last line ("+12 more") are `deferredRows`, and
+  the report mentions them as `info` instead of a warning.
+- Untitled dashboard cards get the standard padding (`padding: 'none'` opts out), and a card's
+  `background` or a view's `theme` also applies behind its chart.
+
+### Runtime
+- `render()` loads the validator on demand (for live DOM edits and the debug view), so
+  `debug: true` fills in its validation panel a moment later.
+- Entrances of more than 10,000 rows fade in instead of growing.
+- `ChartInstance` gains `append`, `zoomTo`, `toSVG`, `toPNG` and `toCSV`, and
+  `DashboardInstance` gains `toSVG` and `toPNG`. Test doubles that implement them need
+  the new methods.
+- `@graphein/react` leaves a chart alone when it gets an equal spec.
+- `renderToContext()` measures text with the canvas it draws on, so its layouts now match the
+  browser's without `setMeasureContext()`. It also works in a web worker.
+- Custom renderers: `RenderContext.param` and `def` became `params`; `revision` changes on
+  every update.
+- Summaries group thousands ("rose from 4,200 to 6,150"), skip filtered rows, and give a share
+  of the total only when values add up.
+- `recommendChart` ranks by what the columns mean, and `intent` decides the chart family. For
+  numbers written as text, or measures spread over columns, its specs carry a `transform`.
+  `recommendDashboard(rows)` is new and makes a whole page, and `parseTable(text)` reads CSV.
+- Formats accept a unit made of letters, as in `.1fx` or `$,.0fK`.
+- The package includes its docs, JSON Schema (`graphein/schema.json`) and example specs
+  (`graphein/examples/*`).
+
+### Node and MCP
+- An omitted size comes from `spec.dimensions` before 800×500. A dashboard is 1200 wide and as
+  tall as its views need instead, which goes for `renderToSVG` too.
+- Text in scripts the default font lacks (Chinese, Japanese, Korean, Hindi, emoji…) uses an
+  installed font that has them, and the report warns with `missing-glyphs` when none does.
+- MCP replies are compact JSON. Inline data above 200 values is left out (`dataOmitted`), and
+  `list_chart_types` needs `details: true` for capabilities.
+- In CSV files, blank and "NA" cells of numeric columns are `null`, and `1,234`, `$5` and
+  `12%` are numbers.
+
 ## Behavior changes in 0.22.0
 
 Specs from 0.21 keep validating and rendering. This release rebuilds the `table` and
