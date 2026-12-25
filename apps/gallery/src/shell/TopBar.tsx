@@ -5,6 +5,7 @@ import { Icon } from '../ui/Icon';
 import { Mark } from './Mark';
 
 export const REPOSITORY = 'https://github.com/spatney/graphein';
+export const PACKAGE = 'https://www.npmjs.com/package/graphein';
 
 const PLACES = [
   { to: '/', label: 'Gallery', covers: /^\/$/ },
@@ -12,6 +13,11 @@ const PLACES = [
   { to: '/guides', label: 'Guides', covers: /^\/guides/ },
   { to: '/reference', label: 'Reference', covers: /^\/reference/ },
   { to: '/agents', label: 'Agents', covers: /^\/agents/ },
+];
+
+const ELSEWHERE = [
+  { href: REPOSITORY, label: 'GitHub' },
+  { href: PACKAGE, label: 'npm' },
 ];
 
 const SHORTCUT = /Mac|iPhone|iPad/.test(navigator.platform) ? '⌘K' : 'Ctrl K';
@@ -69,9 +75,11 @@ export function TopBar({ onSearch }: { onSearch(): void }) {
             <Icon name="search" />
           </button>
           <ThemeButton />
-          <a href={REPOSITORY} className="link px-2 text-13 max-md:hidden">
-            GitHub
-          </a>
+          {ELSEWHERE.map(({ href, label }) => (
+            <a key={href} href={href} className="link px-2 text-13 max-md:hidden">
+              {label}
+            </a>
+          ))}
           <button
             type="button"
             className="icon-button md:hidden"
@@ -100,11 +108,13 @@ export function TopBar({ onSearch }: { onSearch(): void }) {
                 </Link>
               </li>
             ))}
-            <li>
-              <a href={REPOSITORY} className="block px-4 py-3 outline-offset-[-4px]">
-                GitHub
-              </a>
-            </li>
+            {ELSEWHERE.map(({ href, label }) => (
+              <li key={href} className="border-b last:border-b-0">
+                <a href={href} className="block border-l-2 border-transparent px-4 py-3 outline-offset-[-4px]">
+                  {label}
+                </a>
+              </li>
+            ))}
           </ul>
         </nav>
       )}

@@ -1,4 +1,4 @@
-import { REPOSITORY } from '../shell/TopBar';
+import { PACKAGE, REPOSITORY } from '../shell/TopBar';
 
 export function Footer() {
   return (
@@ -7,7 +7,7 @@ export function Footer() {
       <a href={REPOSITORY} className="link">
         Source on GitHub
       </a>
-      <a href="https://www.npmjs.com/package/graphein" className="link">
+      <a href={PACKAGE} className="link">
         Package on npm
       </a>
     </footer>

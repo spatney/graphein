@@ -7,6 +7,10 @@
 
 <p align="center"><strong>Agent-first</strong> data visualization from JSON-serializable chart specs.</p>
 
+<p align="center">
+  <a href="https://www.npmjs.com/package/graphein"><img alt="Latest version of graphein on npm" src="https://img.shields.io/npm/v/graphein"></a>
+</p>
+
 # Graphein
 
 Graphein is a zero-runtime-dependency TypeScript visualization engine. The one rule is: emit one JSON-serializable `ChartSpec` with a `type`, a flat `data` array, and, for cartesian charts, an `encoding` that maps fields to channels.
@@ -425,14 +429,14 @@ Measure your own machine with `npm run build && npm run bench`.
 
 ## Packages
 
-| Package | Purpose |
-| --- | --- |
-| [`graphein`](./packages/core) | Framework-agnostic core engine, validators, renderers, transforms, tables, matrices, slicers, and dashboards. |
-| [`@graphein/react`](./packages/react) | React wrapper with `<Chart spec={...} />` and `useChart(spec)`. |
-| [`@graphein/node`](./packages/node) | Headless PNG rendering for canvas-backed charts. |
-| [`graphein-mcp`](./packages/mcp) | MCP server with `render_chart`, `critique_chart`, `validate_chart`, `repair_chart`, `recommend_chart`, `list_chart_types`, and `summarize_chart`. |
-| [`apps/gallery`](./apps/gallery) | The gallery site and screenshot harness. |
-| [`tests/visual`](./tests/visual) | Playwright visual regression tests. |
+| Package | npm | Purpose |
+| --- | --- | --- |
+| [`graphein`](./packages/core) | [![Latest version of graphein](https://img.shields.io/npm/v/graphein?label=)](https://www.npmjs.com/package/graphein) | Framework-agnostic core engine, validators, renderers, transforms, tables, matrices, slicers, and dashboards. |
+| [`@graphein/react`](./packages/react) | [![Latest version of @graphein/react](https://img.shields.io/npm/v/@graphein/react?label=)](https://www.npmjs.com/package/@graphein/react) | React wrapper with `<Chart spec={...} />` and `useChart(spec)`. |
+| [`@graphein/node`](./packages/node) | [![Latest version of @graphein/node](https://img.shields.io/npm/v/@graphein/node?label=)](https://www.npmjs.com/package/@graphein/node) | Headless PNG rendering for canvas-backed charts. |
+| [`graphein-mcp`](./packages/mcp) | [![Latest version of graphein-mcp](https://img.shields.io/npm/v/graphein-mcp?label=)](https://www.npmjs.com/package/graphein-mcp) | MCP server with `render_chart`, `critique_chart`, `validate_chart`, `repair_chart`, `recommend_chart`, `list_chart_types`, and `summarize_chart`. |
+| [`apps/gallery`](./apps/gallery) | | The gallery site and screenshot harness. |
+| [`tests/visual`](./tests/visual) | | Playwright visual regression tests. |
 
 ## Development
 
