@@ -1,162 +1,86 @@
 /**
- * Graphein gallery dev/preview backend — a tiny Vite middleware that makes the
- * SSR and MCP demos *genuinely live*:
+ * A small backend for `npm run gallery` and `vite preview`, so that the Agents page runs the
+ * real packages:
  *
- *   POST /api/ssr                      → real @graphein/node headless PNG + report
- *   POST /api/mcp/render|critique|    → the real graphein-mcp tool handlers
- *            validate|recommend|repair|list-types|summarize
- *   GET  /api/mcp/resources/:name      → the real served MCP resources
+ *   POST /api/mcp/<tool>   runs a tool of graphein-mcp
+ *   POST /api/draw         draws a spec with @graphein/node
  *
- * Native canvas (@graphein/node) and the MCP handlers are loaded lazily on first
- * request so dev-server startup stays instant. Used by both `configureServer`
- * (dev) and `configurePreviewServer` (preview); a static build without this
- * middleware degrades gracefully (the pages detect the missing endpoint).
+ * Every response has the header `x-graphein-backend`, which tells the page that there is a
+ * server. The packages load on the first request, which keeps starting up quick. Without this
+ * backend, on static hosting, the page runs the tools itself.
  */
-import type { Plugin } from 'vite';
 import type { IncomingMessage, ServerResponse } from 'node:http';
+import { fileURLToPath } from 'node:url';
+import type { Plugin } from 'vite';
 
-type Req = IncomingMessage & { url?: string; method?: string };
-type Res = ServerResponse;
-type Next = (err?: unknown) => void;
+type Body = Record<string, unknown>;
 
-function readJson(req: Req): Promise<Record<string, unknown>> {
-  return new Promise((resolve, reject) => {
-    const chunks: Buffer[] = [];
-    req.on('data', (c: Buffer) => chunks.push(c));
-    req.on('end', () => {
-      const raw = Buffer.concat(chunks).toString('utf8').trim();
-      if (!raw) return resolve({});
-      try {
-        resolve(JSON.parse(raw) as Record<string, unknown>);
-      } catch (err) {
-        reject(err);
-      }
-    });
-    req.on('error', reject);
-  });
+/** Named by a variable, so that bundling the Vite config leaves them alone. */
+const PACKAGES = { node: '@graphein/node', mcp: 'graphein-mcp' };
+
+let loading: Promise<{ node: typeof import('@graphein/node'); mcp: Record<string, unknown> }> | undefined;
+
+/** Both packages, with the page's font at hand, so pictures match what the browser draws. */
+const packages = () =>
+  (loading ??= (async () => {
+    const node = (await import(/* @vite-ignore */ PACKAGES.node)) as typeof import('@graphein/node');
+    for (const weight of [400, 500, 600, 700]) node.GlobalFonts.registerFromPath(fileURLToPath(new URL(`../../scripts/fonts/Inter-${weight}.ttf`, import.meta.url)), 'Inter');
+    return { node, mcp: (await import(/* @vite-ignore */ PACKAGES.mcp)) as Record<string, unknown> };
+  })());
+
+async function runTool(tool: string, input: Body): Promise<unknown> {
+  const { mcp } = await packages();
+  const handler = mcp[`${tool.replace(/_(\w)/g, (_match, letter: string) => letter.toUpperCase())}Handler`];
+  if (typeof handler !== 'function') throw new Error(`There is no tool called ${tool}.`);
+  // The page's visitors get no access to the files of the machine it runs on.
+  return (handler as (input: Body, files: { roots: string[] }) => unknown)(input, { roots: [] });
 }
 
-function sendJson(res: Res, status: number, body: unknown): void {
-  const payload = JSON.stringify(body);
-  res.statusCode = status;
-  res.setHeader('Content-Type', 'application/json; charset=utf-8');
-  res.setHeader('Cache-Control', 'no-store');
-  res.end(payload);
-}
-
-function errMessage(err: unknown): string {
-  return err instanceof Error ? err.message : String(err);
-}
-
-const nodeRendererPackage = '@graphein/node';
-const mcpServerPackage = 'graphein-mcp';
-
-async function importNodeRenderer() {
-  return import(/* @vite-ignore */ nodeRendererPackage);
-}
-
-async function importMcpServer() {
-  return import(/* @vite-ignore */ mcpServerPackage);
-}
-
-async function handleSsr(body: Record<string, unknown>): Promise<unknown> {
-  const { renderChart } = await importNodeRenderer();
-  const spec = body.spec;
-  const width = typeof body.width === 'number' ? body.width : 820;
-  const height = typeof body.height === 'number' ? body.height : 460;
-  const dpr = typeof body.dpr === 'number' ? body.dpr : 2;
+async function draw({ spec, format, width, height }: Body): Promise<unknown> {
+  const { node } = await packages();
+  const size = { width: Number(width), height: Number(height) };
   const started = performance.now();
-  try {
-    const out = renderChart(spec as never, { width, height, dpr });
-    return {
-      ok: true,
-      pngBase64: Buffer.from(out.png).toString('base64'),
-      report: out.report,
-      width: out.width,
-      height: out.height,
-      dpr,
-      ms: Math.round((performance.now() - started) * 10) / 10,
-    };
-  } catch (err) {
-    return { ok: false, error: errMessage(err) };
-  }
-}
-
-type McpTool = 'render' | 'critique' | 'validate' | 'recommend' | 'repair' | 'list-types' | 'summarize';
-
-async function handleMcp(tool: McpTool, body: Record<string, unknown>): Promise<unknown> {
-  const mcp = await importMcpServer();
-  switch (tool) {
-    case 'render':
-      return mcp.renderChartHandler(body as never);
-    case 'critique':
-      return mcp.critiqueChartHandler(body as never);
-    case 'validate':
-      return mcp.validateChartHandler(body as never);
-    case 'recommend':
-      return mcp.recommendChartHandler(body as never);
-    case 'repair':
-      return mcp.repairChartHandler(body as never);
-    case 'list-types':
-      return mcp.listChartTypesHandler();
-    case 'summarize':
-      return mcp.summarizeChartHandler(body as never);
-  }
-}
-
-async function handleResource(name: string): Promise<unknown> {
-  const mcp = await importMcpServer();
-  const resources = mcp.RESOURCES as { name: string; uri: string; title: string; description: string; mimeType: string; file: string }[];
-  const resource = resources.find((r) => r.name === name);
-  if (!resource) return { ok: false, error: `Unknown resource: ${name}` };
+  const isSvg = format === 'svg';
+  const drawn = isSvg ? node.renderToSVG(spec as never, size) : node.renderChart(spec as never, size);
+  const file = 'svg' in drawn ? Buffer.from(drawn.svg) : drawn.png;
   return {
-    ok: true,
-    name: resource.name,
-    uri: resource.uri,
-    title: resource.title,
-    description: resource.description,
-    mimeType: resource.mimeType,
-    text: mcp.readResourceFile(resource.file),
+    src: `data:image/${isSvg ? 'svg+xml' : 'png'};base64,${file.toString('base64')}`,
+    bytes: file.length,
+    report: drawn.report,
+    took: Math.round(performance.now() - started),
   };
 }
 
-async function dispatch(req: Req, res: Res, next: Next): Promise<void> {
-  const url = (req.url ?? '').split('?')[0];
-  if (!url.startsWith('/api/')) return next();
-
-  try {
-    if (req.method === 'POST' && url === '/api/ssr') {
-      return sendJson(res, 200, await handleSsr(await readJson(req)));
-    }
-    const mcpMatch = url.match(/^\/api\/mcp\/(render|critique|validate|recommend|repair|list-types|summarize)$/);
-    if (req.method === 'POST' && mcpMatch) {
-      return sendJson(res, 200, await handleMcp(mcpMatch[1] as McpTool, await readJson(req)));
-    }
-    const resMatch = url.match(/^\/api\/mcp\/resources\/([\w.-]+)$/);
-    if (req.method === 'GET' && resMatch) {
-      return sendJson(res, 200, await handleResource(resMatch[1]));
-    }
-    if (url === '/api/health') {
-      return sendJson(res, 200, { ok: true, backend: 'graphein-gallery' });
-    }
-    return next();
-  } catch (err) {
-    return sendJson(res, 500, { ok: false, error: errMessage(err) });
-  }
+async function read(request: IncomingMessage): Promise<Body> {
+  const chunks: Buffer[] = [];
+  for await (const chunk of request) chunks.push(chunk as Buffer);
+  return JSON.parse(Buffer.concat(chunks).toString('utf8') || '{}') as Body;
 }
 
-/** Vite plugin exposing the live SSR + MCP backend for the gallery. */
+async function answer(request: IncomingMessage, url: string): Promise<unknown> {
+  if (request.method !== 'POST') return undefined;
+  if (url === '/api/draw') return draw(await read(request));
+  const tool = /^\/api\/mcp\/(\w+)$/.exec(url)?.[1];
+  return tool ? runTool(tool, await read(request)) : undefined;
+}
+
 export function grapheinBackend(): Plugin {
-  const mw = (req: Req, res: Res, next: Next): void => {
-    void dispatch(req, res, next);
+  const middleware = (request: IncomingMessage, response: ServerResponse, next: () => void): void => {
+    response.setHeader('x-graphein-backend', '1');
+    const url = (request.url ?? '').split('?')[0];
+    if (!url.startsWith('/api/')) return next();
+    const send = (status: number, body: unknown) => {
+      response.writeHead(status, { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store' });
+      response.end(JSON.stringify(body));
+    };
+    answer(request, url).then(
+      (body) => (body === undefined ? send(404, { error: `There is nothing at ${url}.` }) : send(200, body)),
+      (error: Error) => send(500, { error: error.message }),
+    );
   };
   return {
     name: 'graphein-gallery-backend',
-    configureServer(server) {
-      server.middlewares.use(mw);
-    },
-    configurePreviewServer(server) {
-      server.middlewares.use(mw);
-    },
+    configureServer: (server) => void server.middlewares.use(middleware),
+    configurePreviewServer: (server) => void server.middlewares.use(middleware),
   };
 }

@@ -7,7 +7,7 @@ const hostileCases = [
   { id: 'line-regional-revenue', dataCase: 'sparse', kind: 'canvas', rows: 9 },
   { id: 'heatmap-traffic-week-hour', dataCase: 'dense-1k', kind: 'canvas', rows: 1000 },
   { id: 'pie-browser-share', dataCase: 'skew', kind: 'canvas', rows: 3 },
-  { id: 'animation-sankey', dataCase: 'long-labels', kind: 'canvas', rows: 3 },
+  { id: 'sankey-energy', dataCase: 'long-labels', kind: 'canvas', rows: 3 },
   { id: 'table-order-health', dataCase: 'dense-1k', kind: 'table', rows: 1000 },
   { id: 'table-order-health', dataCase: 'all-unusable', kind: 'table', rows: 2 },
   { id: 'matrix-revenue-pivot', dataCase: 'sparse', kind: 'table', rows: 1 },
@@ -168,60 +168,4 @@ test('@behavior unusable numeric input is diagnosed rather than converted to zer
   expect(report.ok).toBe(false);
   expect(report.diagnostics.map(({ code }) => code)).toContain('no-visible-marks');
   expect(await page.evaluate(() => window.__grapheinEffectiveSpec?.data?.map((row) => row.sales))).toEqual(['not-a-number', 'not-a-number', 'not-a-number']);
-});
-
-test('@behavior story copy preserves complete data and the effective theme', async ({ page, context }) => {
-  await context.grantPermissions(['clipboard-read', 'clipboard-write']);
-  await page.emulateMedia({ colorScheme: 'dark' });
-  await page.goto('/#/charts/bar-quarter-region');
-  await page.getByRole('button', { name: 'Copy full spec', exact: true }).click();
-  const spec = await page.evaluate(async () => JSON.parse(await navigator.clipboard.readText()));
-  expect(spec.type).toBe('bar');
-  expect(spec.theme).toBe('dark');
-  expect(spec.data).toHaveLength(16);
-  expect(spec.data.every((row: unknown) => row !== null && typeof row === 'object')).toBe(true);
-});
-
-test('@behavior Playground exposes data cases, profile, quality, and copy-ready effective spec', async ({ page, context }) => {
-  await context.grantPermissions(['clipboard-read', 'clipboard-write']);
-  await page.goto('/#/playground');
-  await expect(page.locator('[data-visual-type]').first()).toBeVisible();
-  const types = await page.locator('[data-visual-type]').evaluateAll((nodes) => nodes.map((node) => node.getAttribute('data-visual-type')));
-  const { CHART_TYPES } = await import('../../packages/core/src/spec/types');
-  expect([...new Set(types)].sort()).toEqual([...CHART_TYPES, 'dashboard'].sort());
-  await page.getByLabel('Data case', { exact: true }).selectOption('null-values');
-  await page.getByLabel('Chart size', { exact: true }).selectOption('card');
-  await page.getByLabel('Visual theme', { exact: true }).selectOption('dark');
-  await page.getByRole('button', { name: 'Data profile', exact: true }).click();
-  await expect(page.getByTestId('data-profile')).toContainText('missing');
-  await page.getByRole('checkbox', { name: 'Improve presentation' }).check();
-  await expect(page.getByTestId('quality-result')).toContainText('render passes');
-  await page.getByRole('button', { name: 'Copy effective spec', exact: true }).click();
-  const spec = await page.evaluate(async () => JSON.parse(await navigator.clipboard.readText()));
-  expect(spec.type).toBe('bar');
-  expect(spec.theme).toBe('dark');
-  expect(spec.data).toHaveLength(3);
-  expect(spec.data.at(-1).sales).toBeNull();
-  expect(spec.data.every((row: unknown) => typeof row === 'object')).toBe(true);
-  const box = await page.locator('[data-playground-stage]').boundingBox();
-  expect(box?.width).toBe(380);
-  expect(box?.height).toBe(260);
-  await page.getByRole('button', { name: 'Spec & data', exact: false }).click();
-  await page.locator('.cm-content[contenteditable="true"]').fill(JSON.stringify({
-    type: 'bar', data: [], encoding: { x: { field: 'region' } },
-  }));
-  await expect(page.getByRole('alert')).toContainText('encoding.y');
-  await page.getByRole('slider', { name: 'Resize visual', exact: false }).press('ArrowDown');
-  await expect(page.getByRole('alert')).toContainText('encoding.y');
-  await page.getByLabel('Data case', { exact: true }).selectOption('invalid-config');
-  await expect(page.getByRole('alert')).toContainText('data');
-  await expect(page.locator('[data-playground-stage] .graphein-root')).toHaveCount(0);
-  await page.locator('[data-visual-type="dashboard"]').click();
-  await expect(page.locator('[data-playground-stage] [data-graphein-type="dashboard"]')).toHaveCount(1);
-  await page.getByLabel('Visual example', { exact: true }).selectOption('dashboard-stress-six-view-sidebar-empty');
-  await page.getByRole('button', { name: 'Copy effective spec', exact: true }).click();
-  const emptyDashboard = await page.evaluate(async () => JSON.parse(await navigator.clipboard.readText()));
-  expect(emptyDashboard.type).toBe('dashboard');
-  expect(emptyDashboard.data).toEqual([]);
-  expect(emptyDashboard.views.find((view: { id: string }) => view.id === 'total').spec.value).toBe(0);
 });

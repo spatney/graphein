@@ -1,0 +1,173 @@
+/* The code editor: CodeMirror in the page's type and ink. */
+.spec-editor .cm-editor {
+  height: 100%;
+  outline: none;
+}
+.spec-editor .cm-scroller {
+  font-family: var(--font-mono);
+  font-size: 12.5px;
+  line-height: 20px;
+  font-variant-ligatures: none;
+}
+.spec-editor .cm-content {
+  padding: 12px 12px 12px 0;
+  caret-color: var(--ink);
+}
+.spec-editor .cm-line {
+  padding: 0 4px 0 2px;
+}
+.spec-editor .cm-gutters {
+  background: none;
+  border: 0;
+  color: var(--ink-2);
+}
+.spec-editor .cm-foldGutter {
+  width: 28px;
+}
+.spec-editor .cm-foldGutter .cm-gutterElement {
+  display: grid;
+  place-items: center;
+  cursor: pointer;
+  opacity: 0;
+}
+.spec-editor .cm-gutters:hover .cm-gutterElement,
+.spec-editor .cm-foldGutter .cm-gutterElement:has([title='Unfold line']) {
+  opacity: 1;
+}
+.spec-editor .cm-foldPlaceholder {
+  margin: 0;
+  padding: 0 2px;
+  border: 0;
+  border-radius: 2px;
+  background: none;
+  color: var(--ink);
+  font: inherit;
+  text-decoration: underline;
+  text-decoration-color: var(--rule-2);
+  text-underline-offset: 3px;
+}
+.spec-editor .cm-foldPlaceholder:hover {
+  text-decoration-color: var(--ink);
+}
+.spec-editor .cm-cursor {
+  border-left: 1.5px solid var(--ink);
+}
+.spec-editor .cm-editor .cm-selectionBackground,
+.spec-editor .cm-editor.cm-focused .cm-selectionBackground {
+  background: color-mix(in srgb, var(--ink) 16%, transparent) !important;
+}
+.spec-editor .cm-matchingBracket {
+  background: none;
+  outline: 1px solid var(--rule-2);
+}
+.spec-editor .cm-changed {
+  animation: changed 1.2s ease-out;
+}
+@keyframes changed {
+  from {
+    background: color-mix(in srgb, var(--ink) 14%, transparent);
+  }
+}
+
+.spec-editor .cm-lintRange {
+  background: none;
+  padding-bottom: 1px;
+  text-decoration: underline wavy var(--ink-2) 1px;
+  text-underline-offset: 3px;
+  text-decoration-skip-ink: none;
+}
+.spec-editor .cm-lintRange-error {
+  text-decoration-color: var(--bad);
+}
+.spec-editor .cm-lintRange-info {
+  text-decoration: underline dotted var(--rule-2) 1.5px;
+}
+.spec-editor .cm-lintPoint::after {
+  border-bottom-color: var(--bad);
+}
+
+.spec-editor .cm-tooltip {
+  border: 1px solid var(--rule-2);
+  border-radius: 4px;
+  background: var(--paper);
+  color: var(--ink);
+  font-size: 13px;
+  line-height: 18px;
+  box-shadow: 0 8px 24px rgb(0 0 0 / 0.14);
+  z-index: 25;
+}
+.spec-editor .cm-help {
+  max-width: 380px;
+  padding: 8px 12px;
+}
+.spec-editor .cm-tooltip.cm-tooltip-autocomplete > ul {
+  font-family: var(--font-mono);
+  font-size: 12.5px;
+  max-height: 260px;
+  min-width: 220px;
+}
+.spec-editor .cm-tooltip.cm-tooltip-autocomplete > ul > li {
+  display: flex;
+  justify-content: space-between;
+  gap: 20px;
+  padding: 3px 10px;
+}
+.spec-editor .cm-tooltip.cm-tooltip-autocomplete > ul > li[aria-selected] {
+  background: var(--ink);
+  color: var(--paper);
+}
+.spec-editor .cm-completionMatchedText {
+  text-decoration: none;
+  font-weight: 700;
+}
+.spec-editor .cm-completionDetail {
+  margin: 0;
+  font: 12px/18px var(--font-sans);
+  color: var(--ink-2);
+}
+.spec-editor li[aria-selected] .cm-completionDetail {
+  color: inherit;
+}
+.spec-editor .cm-tooltip.cm-completionInfo {
+  width: 260px;
+  padding: 8px 12px;
+}
+.spec-editor .cm-diagnostic {
+  border-left: 0;
+  padding: 8px 12px;
+}
+.spec-editor .cm-diagnosticAction {
+  margin: 0 0 0 10px;
+  padding: 3px 9px;
+  border-radius: 4px;
+  background: var(--ink);
+  color: var(--paper);
+  font-size: 12px;
+}
+.spec-editor .cm-panels {
+  background: var(--paper);
+  color: var(--ink);
+  border: 0;
+}
+.spec-editor .cm-panels-top {
+  border-bottom: 1px solid var(--rule);
+}
+.spec-editor .cm-panel.cm-search {
+  padding: 8px 12px;
+  font: 13px/18px var(--font-sans);
+}
+.spec-editor .cm-panel.cm-search label {
+  font-size: 12px;
+}
+.spec-editor .cm-textfield {
+  border: 1px solid var(--rule-2);
+  border-radius: 4px;
+  background: var(--paper);
+  font-size: 13px;
+}
+.spec-editor .cm-button {
+  background: var(--paper);
+  border: 1px solid var(--rule-2);
+  border-radius: 4px;
+  font-size: 12px;
+}

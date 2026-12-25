@@ -1,8 +1,7 @@
-import { render, renderDashboard, validateSpec, type ChartInstance, type ChartSpec, type DashboardInstance, type DashboardSpec } from 'graphein';
-import { applyChartTheme } from './lib/chart';
-import { buildShotRegistry, shotSpec } from './lib/shot-registry';
-import type { ThemeName } from './state/theme';
+import { render, renderDashboard, validateSpec, type AnySpec, type ChartInstance, type DashboardInstance } from 'graphein';
 import type { StressMutationId } from '../../../packages/core/src/runtime/stress.coverage';
+import { withTheme } from './lib/engine';
+import { loadShotRegistry, shotSpec } from './lib/shot-registry';
 
 declare global {
   interface Window {
@@ -10,87 +9,73 @@ declare global {
     __grapheinDashboard?: DashboardInstance;
     __grapheinShotIds?: string[];
     __grapheinVisuals?: { id: string; type: string; canonical: boolean }[];
-    __grapheinEffectiveSpec?: ChartSpec | DashboardSpec;
+    __grapheinEffectiveSpec?: AnySpec;
   }
 }
 
+const done = (state: 'true' | 'error') => document.body.setAttribute('data-shot-ready', state);
+const isOn = (value: string | null) => value === '1' || value === 'true';
+
 /**
- * Deterministic, chrome-free mount for `?shot=<id>` — used by the visual-test
- * harness (`tests/visual/*.mjs`). Sizes a single host to w×h, applies the
- * requested theme/sketch, disables animation, mounts the chart/dashboard,
- * exposes it on `window.__grapheinChart` / `__grapheinDashboard`, and flips
- * `data-shot-ready` once fonts have settled so screenshots are stable.
+ * Mounts one chart at `?shot=<id>` for the screenshot tests, at an exact size and without
+ * animation. It leaves the instance on `window` and sets `data-shot-ready` once the fonts
+ * have loaded and the drawing has settled.
  */
 export async function mountShot(root: HTMLElement, params: URLSearchParams): Promise<void> {
   const id = params.get('shot') ?? '';
-  const w = Number(params.get('w') ?? 720);
-  const h = Number(params.get('h') ?? 440);
-  const theme = (params.get('theme') as ThemeName) === 'dark' ? 'dark' : 'light';
-  const sketch = params.get('sketch') === '1' || params.get('sketch') === 'true';
-
-  root.classList.add('shot-root');
-  const registry = [...buildShotRegistry().values()];
-  window.__grapheinShotIds = registry.filter((entry) => entry.canonical).map(({ id }) => id);
-  window.__grapheinVisuals = registry.map(({ id, type, canonical }) => ({ id, type, canonical }));
-  document.documentElement.classList.toggle('theme-dark', theme === 'dark');
-  document.body.style.margin = '0';
-  document.body.style.background = 'var(--bg)';
-
   const dataCase = (params.get('dataCase') ?? 'baseline') as StressMutationId;
-  const entry = shotSpec(id, dataCase);
+  const theme = params.get('theme') === 'dark' ? 'dark' : 'light';
+
+  document.documentElement.classList.toggle('theme-dark', theme === 'dark');
   const host = document.createElement('div');
-  host.style.width = `${w}px`;
-  host.style.height = `${h}px`;
+  host.style.width = `${Number(params.get('w') ?? 720)}px`;
+  host.style.height = `${Number(params.get('h') ?? 440)}px`;
   host.dataset.visualCase = dataCase;
   host.dataset.visualId = id;
-  window.__grapheinChart?.destroy();
-  window.__grapheinDashboard?.destroy();
-  window.__grapheinChart = undefined;
-  window.__grapheinDashboard = undefined;
-  root.innerHTML = '';
-  root.appendChild(host);
+  root.classList.add('shot-root');
+  root.replaceChildren(host);
 
+  const registry = await loadShotRegistry();
+  const entries = [...registry.values()];
+  window.__grapheinShotIds = entries.filter(({ canonical }) => canonical).map((entry) => entry.id);
+  window.__grapheinVisuals = entries.map((entry) => ({ id: entry.id, type: entry.type, canonical: entry.canonical }));
+
+  const entry = registry.get(id);
   if (!entry) {
     host.textContent = `Unknown shot: ${id}`;
-    document.body.setAttribute('data-shot-ready', 'error');
+    done('error');
     return;
   }
 
-  const base = applyChartTheme(entry.spec, theme, sketch) as ChartSpec | DashboardSpec;
-  const animation = params.get('animation') === '1';
-  const spec = { ...(base as unknown as Record<string, unknown>), animation } as unknown as
-    | ChartSpec
-    | DashboardSpec;
+  // The page decides the size, so a chart must not bring its own.
+  const { dimensions: _dimensions, ...rest } = withTheme(shotSpec(entry, dataCase), theme) as AnySpec & { dimensions?: unknown };
+  const spec = {
+    ...rest,
+    theme: rest.theme ?? theme,
+    animation: isOn(params.get('animation')),
+    ...(isOn(params.get('sketch')) && { sketch: 'sketch' in rest ? rest.sketch : true }),
+  } as AnySpec;
   window.__grapheinEffectiveSpec = spec;
-  const validation = validateSpec(spec);
-  if (!validation.valid) {
-    host.dataset.validation = 'invalid';
-    host.textContent = validation.errors.map((error) => `${error.path}: ${error.message}`).join('\n');
-    document.body.setAttribute('data-shot-ready', 'true');
+
+  const { valid, errors } = validateSpec(spec);
+  host.dataset.validation = valid ? 'valid' : 'invalid';
+  if (!valid) {
+    host.textContent = errors.map(({ path, message }) => `${path}: ${message}`).join('\n');
+    done('true');
     return;
   }
-  host.dataset.validation = 'valid';
 
-  if (entry.kind === 'dashboard') {
-    window.__grapheinDashboard = renderDashboard(host, spec as DashboardSpec);
-  } else {
-    window.__grapheinChart = render(host, spec as ChartSpec);
-  }
+  if (spec.type === 'dashboard') {
+    // A page is as tall as its views need.
+    host.style.minHeight = host.style.height;
+    host.style.height = 'auto';
+    window.__grapheinDashboard = renderDashboard(host, spec);
+  } else window.__grapheinChart = render(host, spec);
 
-  try {
-    await document.fonts.ready;
-  } catch {
-    /* fonts API unavailable — proceed */
-  }
-  await new Promise<void>((resolve) => {
-    const settled = () => {
-      if (host.querySelector('.graphein-root:not([data-graphein-ready="true"])')) {
-        requestAnimationFrame(settled);
-        return;
-      }
-      document.body.setAttribute('data-shot-ready', 'true');
-      resolve();
-    };
-    requestAnimationFrame(settled);
-  });
+  await document.fonts.ready;
+  const settle = () => {
+    if (host.querySelector('.graphein-root:not([data-graphein-ready="true"])')) requestAnimationFrame(settle);
+    else done('true');
+  };
+  requestAnimationFrame(settle);
 }

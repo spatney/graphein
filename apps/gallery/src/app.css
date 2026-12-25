@@ -1,323 +1,288 @@
 @import 'tailwindcss';
+@import './fonts.css';
 
-/* Class-based dark mode keyed off `.theme-dark` on <html>. */
+/*
+ * The interface is ink on paper. Every other color on the page is data.
+ *
+ * --paper, --ink, --rule and the rest are the library's theme tokens, written into
+ * index.html by plugins/theme-tokens.ts. --focus appears only in focus rings, --good and
+ * --bad only on states. Structure comes from hairlines; there are no shadows except under
+ * things that float.
+ */
 @custom-variant dark (&:where(.theme-dark, .theme-dark *));
 
-/* =========================================================================
-   Graphein gallery — "Spectrum" design system.
-
-   A bold, gradient-forward identity built on the logo's four-node ramp:
-   indigo -> blue -> cyan -> emerald. The chrome (hero, rails, learn track,
-   CTAs) carries the spectrum energy; chart *stages* stay on clean solid
-   surfaces so data marks keep their contrast. Light + dark + sketch supported.
-   ========================================================================= */
-:root {
-  /* The four spectrum stops — the single source of brand color. */
-  --spec-1: #4f46e5; /* indigo  */
-  --spec-2: #1e88e5; /* blue    */
-  --spec-3: #06b6d4; /* cyan    */
-  --spec-4: #10b981; /* emerald */
-
-  --bg: #fbfbfe;
-  --surface: #ffffff;
-  --surface-2: #f4f5fb;
-  --surface-3: #eaecf7;
-  --border: #e6e7f4;
-  --border-strong: #d2d5ea;
-  --text: #0d1023;
-  --muted: #535873;
-  --faint: #868bab;
-
-  --accent: #5347e6;
-  --accent-strong: #4035c4;
-  --accent-contrast: #ffffff;
-  --accent-soft: rgba(83, 71, 230, 0.1);
-  --accent-line: rgba(83, 71, 230, 0.3);
-
-  --scrim: rgba(13, 16, 35, 0.5);
-  --ok: #0e9f6e;
-  --warn: #b45309;
-  --err: #dc2626;
-
-  /* The brand gradient — flattened to a solid accent for a flat, modern look. */
-  --grad-brand: var(--accent);
-
-  --shadow-sm: 0 1px 2px rgba(13, 16, 35, 0.04);
-  --shadow-md: 0 1px 2px rgba(13, 16, 35, 0.05);
-  --shadow-pop: 0 8px 28px rgba(13, 16, 35, 0.1);
-  --shadow-glow: none;
-
-  color-scheme: light;
-}
-
-.theme-dark {
-  --spec-1: #6366f1;
-  --spec-2: #38bdf8;
-  --spec-3: #22d3ee;
-  --spec-4: #34d399;
-
-  --bg: #070912;
-  --surface: #0f1322;
-  --surface-2: #0b0f1c;
-  --surface-3: #171d31;
-  --border: #1b2238;
-  --border-strong: #2b3556;
-  --text: #e9ecf9;
-  --muted: #9aa1bf;
-  --faint: #6c7395;
-
-  --accent: #8b8cff;
-  --accent-strong: #a5a6ff;
-  --accent-contrast: #080a16;
-  --accent-soft: rgba(139, 140, 255, 0.14);
-  --accent-line: rgba(139, 140, 255, 0.38);
-
-  --scrim: rgba(0, 0, 0, 0.6);
-  --ok: #34d399;
-  --warn: #fbbf24;
-  --err: #f87171;
-
-  --shadow-sm: 0 1px 2px rgba(0, 0, 0, 0.4);
-  --shadow-md: 0 1px 2px rgba(0, 0, 0, 0.4);
-  --shadow-pop: 0 10px 30px rgba(0, 0, 0, 0.45);
-  --shadow-glow: none;
-
-  color-scheme: dark;
-}
-
-/* Map tokens into the Tailwind theme so `bg-surface`, `text-muted`,
-   `border-border`, `text-accent`, `font-display`, the spectrum stops, etc.
-   all work and react live to the active theme (no rebuild on toggle). */
 @theme inline {
-  --color-bg: var(--bg);
+  --color-*: initial;
+  --color-paper: var(--paper);
   --color-surface: var(--surface);
-  --color-surface-2: var(--surface-2);
-  --color-surface-3: var(--surface-3);
-  --color-border: var(--border);
-  --color-border-strong: var(--border-strong);
-  --color-text: var(--text);
-  --color-muted: var(--muted);
-  --color-faint: var(--faint);
-  --color-accent: var(--accent);
-  --color-accent-strong: var(--accent-strong);
-  --color-accent-contrast: var(--accent-contrast);
-  --color-accent-soft: var(--accent-soft);
-  --color-ok: var(--ok);
-  --color-warn: var(--warn);
-  --color-err: var(--err);
+  --color-ink: var(--ink);
+  --color-ink-2: var(--ink-2);
+  --color-rule: var(--rule);
+  --color-rule-2: var(--rule-2);
+  --color-focus: var(--focus);
+  --color-good: var(--good);
+  --color-bad: var(--bad);
 
-  --color-spec-1: var(--spec-1);
-  --color-spec-2: var(--spec-2);
-  --color-spec-3: var(--spec-3);
-  --color-spec-4: var(--spec-4);
+  --font-sans: 'Inter', ui-sans-serif, system-ui, -apple-system, 'Segoe UI', sans-serif;
+  --font-title: 'Libre Franklin', 'Inter', ui-sans-serif, system-ui, sans-serif;
+  --font-mono: 'JetBrains Mono', ui-monospace, 'SF Mono', Menlo, Consolas, monospace;
 
-  --font-sans: 'Inter', system-ui, -apple-system, 'Segoe UI', Roboto, sans-serif;
-  --font-display: 'Space Grotesk', 'Inter', system-ui, sans-serif;
-  --font-mono: 'JetBrains Mono', 'SF Mono', 'Fira Code', ui-monospace, Menlo, Consolas, monospace;
+  --text-*: initial;
+  --text-12: 12px;
+  --text-12--line-height: 16px;
+  --text-13: 13px;
+  --text-13--line-height: 18px;
+  --text-14: 14px;
+  --text-14--line-height: 20px;
+  --text-16: 16px;
+  --text-16--line-height: 26px;
+  --text-20: 20px;
+  --text-20--line-height: 26px;
+  --text-34: 34px;
+  --text-34--line-height: 38px;
 
-  --radius-card: 16px;
+  --radius-*: initial;
+  --radius: 4px;
+
+  --breakpoint-*: initial;
+  --breakpoint-sm: 640px;
+  --breakpoint-md: 900px;
+  --breakpoint-lg: 1200px;
+}
+
+:root {
+  --bar: 52px;
+  --rail: 232px;
 }
 
 @layer base {
   * {
-    border-color: var(--border);
+    border-color: var(--rule);
   }
   html {
-    scroll-behavior: smooth;
-  }
-  html,
-  body,
-  #root {
-    min-height: 100%;
+    background: var(--paper);
+    -webkit-text-size-adjust: 100%;
+    scroll-padding-top: calc(var(--bar) + 20px);
   }
   body {
-    margin: 0;
-    background: var(--bg);
-    color: var(--text);
-    font-family: var(--font-sans);
+    background: var(--paper);
+    color: var(--ink);
+    font: 400 14px/20px var(--font-sans);
     -webkit-font-smoothing: antialiased;
-    text-rendering: optimizeLegibility;
-    overflow-x: hidden;
+    overflow-wrap: break-word;
   }
-  main,
-  main :where(.gx-card, .grid, .flex),
-  main :where(.gx-card, .grid, .flex) > * {
-    min-width: 0;
+  button,
+  [role='button'],
+  summary,
+  select,
+  label:has(input) {
+    cursor: pointer;
   }
-  h1,
-  h2,
-  h3 {
-    font-family: var(--font-display);
-    letter-spacing: -0.02em;
+  button:disabled {
+    cursor: default;
+  }
+  input {
+    accent-color: var(--ink);
+  }
+  :focus-visible {
+    outline: 2px solid var(--focus);
+    outline-offset: 2px;
   }
   ::selection {
-    background: color-mix(in oklab, var(--spec-3) 28%, transparent);
+    background: color-mix(in srgb, var(--ink) 18%, transparent);
   }
-  :where(a, button, input, select, textarea, summary, [tabindex]:not([tabindex='-1']), [role='button'], [role='tab']):focus {
-    outline: none;
-  }
-  :where(a, button, input, select, textarea, summary, [tabindex]:not([tabindex='-1']), [role='button'], [role='tab']):focus-visible {
-    outline: 2px solid var(--accent);
-    outline-offset: 3px;
-    box-shadow: 0 0 0 4px var(--accent-soft);
-    border-radius: 6px;
-  }
-  pre,
-  .gx-code,
-  .gx-code pre,
-  .gx-code pre.shiki,
-  pre.shiki,
-  .cm-editor,
-  .cm-scroller {
-    max-width: 100%;
-    min-width: 0;
-  }
-  pre,
-  .gx-code,
-  pre.shiki,
-  .cm-scroller {
-    overflow-x: auto;
-  }
-  pre code,
-  .gx-code code {
-    white-space: pre;
+  ::placeholder {
+    color: var(--ink-2);
+    opacity: 1;
   }
   * {
     scrollbar-width: thin;
-    scrollbar-color: var(--border-strong) transparent;
+    scrollbar-color: var(--rule-2) transparent;
   }
-  *::-webkit-scrollbar {
-    width: 10px;
-    height: 10px;
+}
+
+@layer components {
+  /* Page titles and the hero are the only Franklin on the page. */
+  .title {
+    font-family: var(--font-title);
+    font-weight: 800;
+    letter-spacing: -0.022em;
+    text-wrap: balance;
   }
-  *::-webkit-scrollbar-thumb {
-    background: var(--border-strong);
-    border-radius: 10px;
-    border: 2px solid transparent;
-    background-clip: content-box;
+
+  .link {
+    text-decoration: underline;
+    text-decoration-color: var(--rule-2);
+    text-decoration-thickness: 1px;
+    text-underline-offset: 3px;
+    transition: text-decoration-color 120ms;
   }
+  .link:hover {
+    text-decoration-color: var(--ink);
+  }
+
+  .button {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    gap: 6px;
+    min-height: 32px;
+    padding: 5px 12px;
+    border: 1px solid var(--rule-2);
+    border-radius: 4px;
+    font-size: 13px;
+    line-height: 20px;
+    font-weight: 500;
+    white-space: nowrap;
+    background: var(--paper);
+    color: var(--ink);
+    transition: border-color 120ms;
+  }
+  .button:hover:not(:disabled) {
+    border-color: var(--ink);
+  }
+  .button[data-primary] {
+    background: var(--ink);
+    border-color: var(--ink);
+    color: var(--paper);
+  }
+  .button[data-primary]:hover:not(:disabled) {
+    background: color-mix(in srgb, var(--ink) 86%, var(--paper));
+  }
+  .button[data-quiet] {
+    border-color: transparent;
+    background: none;
+    padding-inline: 8px;
+  }
+  .button[data-quiet]:hover:not(:disabled) {
+    background: var(--surface);
+  }
+  .button:disabled {
+    color: var(--ink-2);
+    border-color: var(--rule);
+  }
+  .button[data-quiet]:disabled {
+    border-color: transparent;
+  }
+
+  .icon-button {
+    display: inline-grid;
+    place-items: center;
+    width: 32px;
+    height: 32px;
+    border-radius: 4px;
+    color: var(--ink);
+  }
+  .icon-button:hover:not(:disabled) {
+    background: var(--surface);
+  }
+  .icon-button:disabled {
+    color: var(--rule-2);
+  }
+
+  .field {
+    width: 100%;
+    min-height: 32px;
+    padding: 5px 10px;
+    border: 1px solid var(--rule-2);
+    border-radius: 4px;
+    background: var(--paper);
+    color: var(--ink);
+    font-size: 13px;
+    line-height: 20px;
+  }
+  .field:hover {
+    border-color: var(--ink-2);
+  }
+  select.field {
+    appearance: none;
+    width: auto;
+    padding-right: 28px;
+    text-overflow: ellipsis;
+    background: var(--chevron) no-repeat right 9px center / 10px 6px, var(--paper);
+  }
+
+  /* Inline code and spec keys. */
+  .code {
+    font-family: var(--font-mono);
+    font-size: 0.9em;
+    background: var(--surface);
+    padding: 1px 4px;
+    border-radius: 3px;
+    overflow-wrap: anywhere;
+  }
+
+  /* Values are ink and everything around them steps back: the parts you change stand out. */
+  .syntax {
+    color: var(--ink-2);
+    font-family: var(--font-mono);
+    font-size: 12.5px;
+    line-height: 20px;
+    tab-size: 2;
+    font-variant-ligatures: none;
+  }
+  .syntax b {
+    font-weight: 400;
+    color: var(--ink);
+  }
+  .syntax i {
+    font-style: normal;
+    color: var(--ink-2);
+  }
+
+  /* Long-form text: guides, reference descriptions. */
+  .prose {
+    font-size: 16px;
+    line-height: 26px;
+    max-width: 68ch;
+  }
+  .prose > * + * {
+    margin-top: 16px;
+  }
+  .prose h2 {
+    margin-top: 44px;
+    font-size: 20px;
+    line-height: 26px;
+    font-weight: 650;
+    letter-spacing: -0.01em;
+  }
+  .prose h2 + * {
+    margin-top: 10px;
+  }
+  .prose ul {
+    display: grid;
+    gap: 8px;
+    padding-left: 18px;
+    list-style: disc;
+  }
+  .prose li::marker {
+    color: var(--rule-2);
+  }
+}
+
+:root {
+  --chevron: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 10 6' fill='none' stroke='%2364748b' stroke-width='1.5'%3E%3Cpath d='m1 1 4 4 4-4'/%3E%3C/svg%3E");
+}
+
+/* A chart travels from its frame on the contact sheet to the editor's stage. */
+::view-transition-group(chart) {
+  animation-duration: 260ms;
+  animation-timing-function: cubic-bezier(0.3, 0, 0.1, 1);
+}
+::view-transition-old(root),
+::view-transition-new(root) {
+  animation-duration: 160ms;
 }
 
 @media (prefers-reduced-motion: reduce) {
   *,
   *::before,
-  *::after {
-    animation-duration: 0.001ms !important;
-    animation-iteration-count: 1 !important;
+  *::after,
+  ::view-transition-group(*),
+  ::view-transition-old(*),
+  ::view-transition-new(*) {
+    animation-duration: 1ms !important;
+    transition-duration: 1ms !important;
     scroll-behavior: auto !important;
-    transition-duration: 0.001ms !important;
   }
-}
-
-/* ---- Reusable component classes ------------------------------------------- */
-@layer components {
-  .gx-card {
-    background: var(--surface);
-    border: 1px solid var(--border);
-    border-radius: var(--radius-card);
-    box-shadow: var(--shadow-sm);
-  }
-
-  /* Spectrum gradient text — flattened to solid text for a flat, modern look. */
-  .spectrum-text {
-    color: var(--text);
-  }
-
-  /* A thin spectrum rule / divider. */
-  .spectrum-rule {
-    background: var(--accent);
-    height: 3px;
-    border-radius: 999px;
-  }
-
-  /* A solid accent surface (buttons, accents). */
-  .spectrum-fill {
-    background: var(--accent);
-    color: var(--accent-contrast);
-  }
-
-  /* Border treatment kept flat: just the card hairline, no gradient glow. */
-  .spectrum-border {
-    position: relative;
-  }
-
-  .gx-chip {
-    display: inline-flex;
-    align-items: center;
-    gap: 0.35rem;
-    padding: 0.15rem 0.6rem;
-    border-radius: 999px;
-    font-size: 0.72rem;
-    font-weight: 600;
-    background: var(--surface-2);
-    color: var(--muted);
-    border: 1px solid var(--border);
-  }
-
-  /* The chart "stage" backdrop — a clean solid surface (no dotted grid). */
-  .gx-stage {
-    background-color: var(--surface);
-  }
-
-  /* Shiki output: kill its inline background, supply our own padding + font. */
-  .gx-code pre.shiki {
-    margin: 0;
-    padding: 1rem;
-    background: transparent !important;
-    min-width: max-content;
-    font-family: var(--font-mono);
-    font-size: inherit;
-    line-height: inherit;
-  }
-  .gx-code > div {
-    min-width: 100%;
-    width: max-content;
-  }
-  .gx-code pre.shiki code {
-    font-family: inherit;
-  }
-
-  /* CodeMirror theming hooks for the editor surfaces. */
-  .cm-editor {
-    background: transparent;
-    font-family: var(--font-mono);
-    font-size: 13px;
-  }
-  .cm-editor .cm-gutters {
-    background: transparent;
-    border: none;
-    color: var(--faint);
-  }
-  .cm-editor .cm-activeLine,
-  .cm-editor .cm-activeLineGutter {
-    background: var(--accent-soft);
-  }
-  .cm-editor .cm-selectionBackground,
-  .cm-editor.cm-focused .cm-selectionBackground {
-    background: color-mix(in oklab, var(--spec-2) 26%, transparent) !important;
-  }
-  .cm-editor .cm-cursor {
-    border-left-color: var(--accent);
-  }
-}
-
-/* ---- Motion (respects reduced-motion via the query above) ----------------- */
-@keyframes gx-rise {
-  from {
-    opacity: 0;
-    transform: translateY(12px);
-  }
-  to {
-    opacity: 1;
-    transform: none;
-  }
-}
-.gx-rise {
-  animation: gx-rise 0.55s cubic-bezier(0.22, 1, 0.36, 1) both;
-  animation-delay: var(--d, 0ms);
-}
-
-/* The hero headline renders as flat solid text (no animated gradient). */
-.spectrum-pan {
-  color: var(--text);
 }

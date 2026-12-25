@@ -1,0 +1,220 @@
+/* The editor fills the window on a desktop and never scrolls as a page. On a phone it stacks. */
+.workspace {
+  display: flex;
+  flex-direction: column;
+  flex: 1;
+  min-width: 0;
+}
+
+.workspace-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px 16px;
+  padding: 10px 16px;
+  border-bottom: 1px solid var(--rule);
+}
+.workspace-name {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+  min-width: 0;
+}
+.workspace-blurb {
+  color: var(--ink-2);
+  font-size: 13px;
+  line-height: 18px;
+  flex-basis: 100%;
+}
+
+.split {
+  display: flex;
+  flex-direction: column;
+  flex: 1;
+  min-height: 0;
+}
+.split-pane {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  min-height: 0;
+}
+.split-rule {
+  display: none;
+}
+
+.stage {
+  display: flex;
+  height: 340px;
+  padding: 16px;
+  overflow: auto;
+  background: var(--paper);
+  color: var(--ink);
+}
+.stage-frame {
+  position: relative;
+  flex-shrink: 0;
+  margin: auto;
+}
+.stage[data-sized] .stage-frame {
+  outline: 1px solid var(--rule);
+  outline-offset: 8px;
+}
+.stage-handle {
+  position: absolute;
+  right: -14px;
+  bottom: -14px;
+  width: 22px;
+  height: 22px;
+  cursor: nwse-resize;
+  touch-action: none;
+  border-radius: 3px;
+}
+.stage-handle::before {
+  content: '';
+  position: absolute;
+  inset: 6px;
+  border: solid var(--ink-2);
+  border-width: 0 2px 2px 0;
+}
+.stage-handle:hover::before,
+.stage-handle:focus-visible::before {
+  border-color: var(--ink);
+}
+.stage-measure {
+  position: absolute;
+  right: 0;
+  bottom: 26px;
+  padding: 2px 6px;
+  border-radius: 3px;
+  background: var(--ink);
+  color: var(--paper);
+  font-size: 12px;
+  line-height: 16px;
+  white-space: nowrap;
+  font-variant-numeric: tabular-nums;
+  pointer-events: none;
+}
+
+.strip {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px 18px;
+  min-height: 46px;
+  padding: 6px 16px;
+  font-size: 13px;
+  line-height: 18px;
+}
+[inert] > .strip {
+  opacity: 0.5;
+  transition: opacity 200ms 1s;
+}
+.choice {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+.strip .choice {
+  flex: 1 1 130px;
+  max-width: 200px;
+}
+.strip .choice .field {
+  flex: 1;
+}
+
+.status {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-shrink: 0;
+  min-height: 40px;
+  padding: 0 16px;
+  border-top: 1px solid var(--rule);
+  font-size: 13px;
+  text-align: left;
+  outline-offset: -3px;
+}
+.status:hover .link {
+  text-decoration-color: var(--ink);
+}
+
+input[type='range'] {
+  width: 110px;
+}
+
+@media (width < 900px) {
+  /* A whole page of charts scrolls with the rest, not inside a window of its own. */
+  .stage[data-page] {
+    height: auto;
+  }
+  .strip .choice {
+    flex-basis: 145px;
+  }
+  .split-pane + .split-rule + .split-pane {
+    height: 72dvh;
+    border-top: 1px solid var(--rule);
+  }
+}
+
+@media (width >= 900px) {
+  .workspace {
+    flex: none;
+    height: calc(100dvh - var(--bar));
+  }
+  .workspace-head {
+    flex-wrap: nowrap;
+    min-height: 56px;
+    padding: 8px 12px 8px 12px;
+  }
+  .workspace-name {
+    flex-shrink: 0;
+  }
+  .workspace-blurb {
+    flex: 1 1 0;
+    display: -webkit-box;
+    -webkit-box-orient: vertical;
+    -webkit-line-clamp: 2;
+    overflow: hidden;
+  }
+
+  .split {
+    display: grid;
+    grid-template-columns: var(--split) 1px minmax(0, 1fr);
+    grid-template-rows: minmax(0, 1fr);
+  }
+  .split-rule {
+    display: block;
+    position: relative;
+    background: var(--rule);
+    cursor: col-resize;
+    touch-action: none;
+    outline: none;
+  }
+  /* A hairline is hard to catch, so the area around it takes the pointer too. */
+  .split-rule::before {
+    content: '';
+    position: absolute;
+    inset: 0 -5px;
+    z-index: 5;
+  }
+  .split-rule:hover::after,
+  .split-rule:focus-visible::after {
+    content: '';
+    position: absolute;
+    inset: 0 -1px;
+    z-index: 5;
+    background: var(--ink);
+  }
+  .split-rule:focus-visible::after {
+    background: var(--focus);
+  }
+
+  .stage {
+    flex: 1;
+    height: auto;
+    min-height: 0;
+    padding: 20px;
+  }
+}

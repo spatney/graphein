@@ -1,39 +1,63 @@
-import { chartStories } from './charts';
-import { radarStories } from './radar';
-import { ganttStories } from './gantt';
-import { sunburstStories } from './sunburst';
+import type { AnySpec } from 'graphein';
+import { barStories } from './bar';
 import { candlestickStories } from './candlestick';
-import { bubbleMapStories } from './bubbleMap';
-import { radialBarStories } from './radialBar';
-import type { Story, StoryGroup } from './types';
+import { comboStories } from './combo';
+import { distributionStories } from './distribution';
+import { flowStories } from './flow';
+import { ganttStories } from './gantt';
+import { heatmapStories } from './heatmap';
+import { lineStories } from './line';
+import { mapStories } from './map';
+import { networkStories } from './network';
+import { pageStories } from './page';
+import { partsStories } from './parts';
+import { profileStories } from './profile';
+import { scatterStories } from './scatter';
+import { tableStories } from './table';
+import { valueStories } from './value';
+import { defaultArgs, type Story } from './types';
 
-/** Every chart story, in declaration order. */
+/** Every example. The order sets which family, and which example of it, the gallery shows first. */
 export const allStories: Story[] = [
-  ...chartStories,
-  ...radarStories,
+  ...lineStories,
+  ...barStories,
+  ...scatterStories,
+  ...partsStories,
+  ...heatmapStories,
+  ...distributionStories,
+  ...flowStories,
+  ...networkStories,
+  ...comboStories,
+  ...profileStories,
+  ...mapStories,
   ...ganttStories,
-  ...sunburstStories,
+  ...valueStories,
   ...candlestickStories,
-  ...bubbleMapStories,
-  ...radialBarStories,
+  ...tableStories,
+  ...pageStories,
 ];
 
-export function storyById(id: string): Story | undefined {
-  return allStories.find((s) => s.id === id);
-}
+const byId = new Map(allStories.map((story) => [story.id, story]));
 
-/** Chart stories grouped by family, preserving first-seen order. */
-export function storyGroups(): StoryGroup[] {
-  const groups: StoryGroup[] = [];
-  const index = new Map<string, StoryGroup>();
+export const storyById = (id: string): Story | undefined => byId.get(id);
+
+/** The examples on the contact sheet: the first of every family, then the second of each, and so on. */
+export const sheetStories: Story[] = (() => {
+  const families = new Map<string, Story[]>();
   for (const story of allStories) {
-    let g = index.get(story.group);
-    if (!g) {
-      g = { id: story.group, title: story.group, stories: [] };
-      index.set(story.group, g);
-      groups.push(g);
-    }
-    g.stories.push(story);
+    if (story.listed === false) continue;
+    families.set(story.group, [...(families.get(story.group) ?? []), story]);
   }
-  return groups;
+  const shelves = [...families.values()];
+  const deepest = Math.max(...shelves.map((shelf) => shelf.length));
+  return Array.from({ length: deepest }, (_, i) => shelves.flatMap((shelf) => shelf[i] ?? [])).flat();
+})();
+
+const defaults = new Map<string, AnySpec>();
+
+/** A story's spec with every control at its default. Built once; callers must not change it. */
+export function defaultSpec(story: Story): AnySpec {
+  let spec = defaults.get(story.id);
+  if (!spec) defaults.set(story.id, (spec = story.spec(defaultArgs(story))));
+  return spec;
 }

@@ -1,24 +1,18 @@
 import { StrictMode } from 'react';
 import { createRoot } from 'react-dom/client';
+import { App } from './App';
 import './app.css';
 
 const params = new URLSearchParams(window.location.search);
-const rootEl = document.getElementById('root');
-if (!rootEl) throw new Error('#root not found');
+const root = document.getElementById('root')!;
 
 if (params.has('shot')) {
-  // Deterministic, chrome-free mount for the visual-test harness.
-  void import('./shot').then(({ mountShot }) => mountShot(rootEl, params));
+  // One chart and nothing else, for the screenshot tests.
+  void import('./shot').then(({ mountShot }) => mountShot(root, params));
 } else {
-  void Promise.all([import('./App'), import('./state/theme')]).then(
-    ([{ App }, { ThemeProvider }]) => {
-      createRoot(rootEl).render(
-        <StrictMode>
-          <ThemeProvider>
-            <App />
-          </ThemeProvider>
-        </StrictMode>,
-      );
-    },
+  createRoot(root).render(
+    <StrictMode>
+      <App />
+    </StrictMode>,
   );
 }

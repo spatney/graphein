@@ -1,0 +1,185 @@
+/*
+ * The gallery is one sheet. The hero uses the columns of the sheet below it, so the rules
+ * between its parts continue as the rules between the frames.
+ */
+.rail {
+  width: var(--rail);
+  flex-shrink: 0;
+}
+
+.hero {
+  display: grid;
+}
+.hero > * {
+  min-width: 0;
+}
+.hero-text {
+  padding: 28px 16px 24px;
+}
+.hero-spec {
+  padding: 20px 0 16px 16px;
+  border-top: 1px solid var(--rule);
+}
+/* Where they are stacked, the chart comes first, so both it and the values under it fit on a phone. */
+.hero-stage {
+  position: relative;
+  order: -1;
+  height: 252px;
+  background: var(--paper);
+  border-top: 1px solid var(--rule);
+}
+.hero-text {
+  order: -2;
+}
+.hero-chart {
+  position: absolute;
+  inset: 14px 16px 10px;
+}
+
+@media (width >= 640px) {
+  .hero {
+    grid-template-columns: minmax(290px, 1fr) minmax(0, 1.5fr);
+  }
+  .hero-text {
+    grid-column: 1 / -1;
+  }
+  .hero-stage {
+    order: 0;
+    height: auto;
+    border-left: 1px solid var(--rule);
+  }
+}
+
+@media (width >= 900px) {
+  .hero {
+    --column: calc((100% - var(--rail)) / 3);
+    grid-template-columns: calc(var(--rail) + 76px) minmax(300px, var(--column)) minmax(0, 1fr);
+    height: 384px;
+  }
+  .hero-text {
+    grid-column: auto;
+    padding: 32px 24px 20px 20px;
+  }
+  .hero-spec {
+    padding: 24px 0 12px 16px;
+    border-top: 0;
+    border-left: 1px solid var(--rule);
+  }
+  .hero-stage {
+    border-top: 0;
+  }
+  .hero-chart {
+    inset: 20px 20px 14px;
+  }
+}
+
+/* From here on the sheet has four columns or more, and the hero lines up with them. */
+@media (width >= 1392px) {
+  .hero {
+    --column: calc((100% - var(--rail)) / 4);
+    grid-template-columns: calc(var(--rail) + var(--column)) var(--column) minmax(0, 1fr);
+  }
+}
+@media (width >= 1682px) {
+  .hero {
+    --column: calc((100% - var(--rail)) / 5);
+  }
+}
+@media (width >= 1972px) {
+  .hero {
+    --column: calc((100% - var(--rail)) / 6);
+  }
+}
+
+/* A value in the spec that can be changed: ink on a quiet line of JSON, underlined like a link. */
+.poke {
+  color: var(--ink);
+  font-weight: 500;
+  text-decoration: underline;
+  text-decoration-thickness: 1px;
+  text-underline-offset: 4px;
+  border-radius: 2px;
+}
+.poke:hover {
+  background: var(--ink);
+  color: var(--paper);
+  text-decoration-color: transparent;
+}
+
+.sheet {
+  display: grid;
+  grid-auto-rows: 276px;
+  overflow: clip;
+}
+.frame {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  padding: 14px 16px 12px;
+  /* Right and bottom only, so neighbours share a rule and an unfinished row stays open. */
+  box-shadow:
+    1px 0 0 var(--rule),
+    0 1px 0 var(--rule);
+  /* Frames out of sight cost nothing to lay out or paint. */
+  content-visibility: auto;
+}
+.frame-chart {
+  position: relative;
+  flex: 1;
+  min-height: 0;
+  margin-bottom: 10px;
+}
+/* Laid out at its own size, and shown as much smaller as its frame needs. */
+.frame-live {
+  width: calc(100% / var(--scale, 1));
+  height: calc(100% / var(--scale, 1));
+  transform: scale(var(--scale, 1));
+  transform-origin: 0 0;
+  cursor: pointer;
+}
+.frame::after {
+  content: '';
+  position: absolute;
+  inset: 0;
+  z-index: 2;
+  pointer-events: none;
+}
+.frame[data-picked]::after {
+  box-shadow: inset 0 0 0 1px var(--ink-2);
+}
+.frame:hover::after {
+  box-shadow: inset 0 0 0 2px var(--ink);
+}
+.frame:has(a:focus-visible)::after {
+  box-shadow: inset 0 0 0 3px var(--focus);
+}
+
+.sheet[data-narrow] {
+  grid-auto-rows: 188px;
+}
+.sheet[data-narrow] .frame {
+  padding: 10px 12px 10px;
+}
+.sheet[data-narrow] .frame-chart {
+  margin-bottom: 8px;
+}
+.sheet[data-narrow] h3 {
+  font-size: 13px;
+  line-height: 17px;
+}
+
+.option[aria-pressed='true'] {
+  font-weight: 600;
+  box-shadow: inset 2px 0 0 var(--ink);
+  margin-left: -10px;
+  padding-left: 10px;
+  width: calc(100% + 10px);
+}
+.option:not(:disabled):hover span:first-child {
+  text-decoration: underline;
+  text-underline-offset: 3px;
+}
+.option:disabled {
+  color: var(--ink-2);
+  opacity: 0.6;
+}

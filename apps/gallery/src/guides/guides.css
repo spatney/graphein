@@ -1,0 +1,71 @@
+/* Text keeps to a comfortable line; charts and code may run a little wider. */
+.guide.prose {
+  max-width: 760px;
+}
+.guide > :not(figure) {
+  max-width: 68ch;
+}
+.guide > figure {
+  margin-top: 24px;
+}
+.guide > figure + * {
+  margin-top: 24px;
+}
+.guide > figure + h2 {
+  margin-top: 44px;
+}
+
+.example {
+  border-block: 1px solid var(--rule);
+  padding-top: 16px;
+}
+.example figcaption {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  gap: 2px 20px;
+  padding: 10px 0;
+  font-size: 13px;
+  line-height: 18px;
+  color: var(--ink-2);
+}
+.example figcaption a {
+  color: var(--ink);
+}
+.example details {
+  border-top: 1px solid var(--rule);
+  font-size: 13px;
+  line-height: 18px;
+}
+.example summary {
+  padding: 8px 0;
+  width: fit-content;
+}
+.example pre {
+  max-height: 540px;
+  overflow: auto;
+  padding-bottom: 12px;
+}
+
+.exercise {
+  display: grid;
+  margin-top: 16px;
+  border-block: 1px solid var(--rule);
+}
+.exercise .spec-editor {
+  min-height: 300px;
+}
+@media (width < 1200px) {
+  .exercise > * + * {
+    border-top: 1px solid var(--rule);
+  }
+}
+@media (width >= 1200px) {
+  .exercise {
+    grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+    min-height: 420px;
+  }
+  .exercise > * + * {
+    border-left: 1px solid var(--rule);
+  }
+}

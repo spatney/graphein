@@ -9,28 +9,37 @@
     "build:map": "node scripts/project-us.mjs",
     "preview": "vite preview --port 4317",
     "typecheck": "tsc --noEmit",
-    "check:reports": "vite-node --config scripts/vite.story-check.config.ts scripts/check-story-reports.ts"
+    "check:reports": "vite-node --config scripts/vite.story-check.config.ts scripts/check-story-reports.ts",
+    "picture": "vite-node --config scripts/vite.story-check.config.ts scripts/readme-picture.ts"
   },
   "dependencies": {
-    "graphein": "*",
     "@graphein/react": "*",
+    "graphein": "*",
     "react": "^19.2.0",
     "react-dom": "^19.2.0",
     "react-router-dom": "^7.1.0"
   },
   "devDependencies": {
-    "@graphein/node": "*",
-    "graphein-mcp": "*",
+    "@codemirror/autocomplete": "^6.20.4",
+    "@codemirror/commands": "^6.11.2",
     "@codemirror/lang-json": "^6.0.1",
+    "@codemirror/language": "^6.13.1",
+    "@codemirror/lint": "^6.9.8",
+    "@codemirror/search": "^6.7.3",
     "@codemirror/state": "^6.5.0",
     "@codemirror/view": "^6.36.0",
+    "@fontsource-variable/inter": "^5.3.2",
+    "@fontsource-variable/jetbrains-mono": "^5.3.1",
+    "@fontsource-variable/libre-franklin": "^5.3.1",
+    "@graphein/node": "*",
+    "@lezer/highlight": "^1.2.5",
+    "@napi-rs/canvas": "^1.0.1",
     "@tailwindcss/vite": "^4.0.0",
     "@types/react": "^19.2.0",
     "@types/react-dom": "^19.2.0",
     "@vitejs/plugin-react": "^4.3.4",
-    "codemirror": "^6.0.1",
     "d3-geo": "^3.1.1",
-    "shiki": "^1.27.0",
+    "graphein-mcp": "*",
     "tailwindcss": "^4.0.0",
     "vite": "^5.4.0"
   }

@@ -3,18 +3,18 @@
 // clean, iconic US choropleth via `projection: 'identity'` (Alaska + Hawaii are
 // composited as insets). Run with: npm run build:map
 //
-// Input:  src/us-states.geo.json   (GeoJSON in [lon, lat])
-// Output: src/us-states.albers.json (GeoJSON in planar [x, y], y-down)
+// Input:  src/content/us-states.geo.json   (GeoJSON in [lon, lat])
+// Output: src/content/us-states.albers.json (GeoJSON in planar [x, y], y-down)
 import { geoAlbersUsa } from 'd3-geo';
 import { readFileSync, writeFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 
 const srcPath = process.argv[2]
   ? new URL(process.argv[2], `file://${process.cwd()}/`)
-  : new URL('../src/us-states.geo.json', import.meta.url);
+  : new URL('../src/content/us-states.geo.json', import.meta.url);
 const outPath = process.argv[3]
   ? new URL(process.argv[3], `file://${process.cwd()}/`)
-  : new URL('../src/us-states.albers.json', import.meta.url);
+  : new URL('../src/content/us-states.albers.json', import.meta.url);
 
 const fc = JSON.parse(readFileSync(srcPath, 'utf8'));
 

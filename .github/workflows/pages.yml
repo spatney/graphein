@@ -1,8 +1,7 @@
 name: Deploy gallery to Pages
 
-# Build the apps/gallery static showcase and publish it to GitHub Pages.
-# The SSR/MCP live demos degrade gracefully in a static build (each page shows
-# a "run npm run gallery locally" note), so no backend is required to host.
+# Build the gallery site (apps/gallery) and publish it to GitHub Pages. Without the
+# backend that `npm run gallery` starts, the Agents page runs the tools in the browser.
 
 on:
   push:

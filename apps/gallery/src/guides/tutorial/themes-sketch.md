@@ -1,0 +1,1 @@
+Style is part of the spec as well. `theme` takes `"light"`, `"dark"` or an object with your own colors. `"sketch": true` draws the same chart by hand, with rough strokes and hatching, and draws it the same way every time.

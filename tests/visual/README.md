@@ -1,7 +1,7 @@
 # Visual regression tests
 
 The Playwright suite checks geometry, accessibility, keyboard interaction, resize, selection
-cleanup, entrance/update animation, reduced motion, and gallery authoring controls. It also
+cleanup, entrance/update animation, reduced motion, and the gallery site itself. It also
 compares every canonical gallery shot id exposed by `window.__grapheinShotIds` in both light
 and dark themes. Baselines live in `__shots__/<id>__<theme>.png`.
 
@@ -12,6 +12,12 @@ a bounded fifteen-fixture hostile/resize subset with canvas-call, pixel, DOM, ov
 renderer-evidence assertions. Intentional table/list/dashboard scrolling is not page overflow.
 Dense cases do not create additional golden images.
 
+`site.spec.ts` drives the gallery the way a reader does: filters and search with their state in
+the address, the keyboard-only path to a copied spec, completion and quick fixes in the editor,
+awkward data and sizes, links that carry an edited spec, exports, the tutorial's checks, the
+reference, every MCP tool with and without the development backend, old addresses, and every
+route at 390 pixels.
+
 `lifecycle.spec.ts` enforces the accessibility and motion contracts previously exercised
 only by the standalone `a11y-check.mjs`, `anim-check.mjs`, and `anim-update-check.mjs` scripts.
 Motion checks explicitly request `?animation=1`, prove intermediate frames exist (including
@@ -21,7 +27,7 @@ reference. The three legacy commands now invoke these same tests (and accept fla
 animation-free for stable PNGs.
 
 `.gitignore` deliberately tracks **only** `*__light.png` and `*__dark.png` under `__shots__/`.
-Those 140 files are the CI contract and must be committed; everything else in that directory
+Those files, two for every canonical story, are the CI contract and must be committed; everything else in that directory
 (marketing montages, animation frames) is regenerable scratch and stays ignored.
 Keep manual comparison/evidence bundles in `__shots__\_quality-artifacts\` (also ignored):
 Playwright clears `test-results` before each run, so it is not durable storage for a reviewed
@@ -91,7 +97,7 @@ On Windows/macOS run the noncanonical behavioral checks:
 ```powershell
 npm run test:behavior --workspace @graphein/visual
 # A bounded selector while iterating:
-npm test --workspace @graphein/visual -- --grep "hostile|Playground"
+npm test --workspace @graphein/visual -- --grep "hostile|editor"
 ```
 
 Playwright starts, probes, and tears down an attached gallery server when needed. Set
@@ -130,10 +136,10 @@ Row-mode accounting includes browser-deferred rows (kept behind scrolling/window
 from omitted rows. Literal value charts account for their value without pretending supplied
 but unused rows were rendered or discarded.
 
-The existing gallery shot registry also supplies the Playground's story/motion/control
-choices. Its data-case selector reuses these exact hostile fixtures, rather than a second
-demo list; dashboard stress layouts are available in **Example**. Choose a visual, example,
-data case, size, and theme; inspect **Data profile** and
-**Render report**, optionally enable **Improve presentation (≤3 passes)**, and **Copy effective
-spec** to retain the complete data/geometry and selected settings. Compact JSON previews are
-clearly separate from full-spec copying.
+To look at a case by hand, open any example in the gallery's editor. **Data** puts the example's
+own rows through the same kinds of trouble, under the ids of `stress.fixtures.ts` where one
+exists; **Size** has the sizes of the stress matrix and a handle to drag; **Report** holds the
+render report, a profile of the data and **Look for better defaults** (at most three render
+passes). **Copy spec** always gives exactly what is on the stage. Every id of the shot registry
+opens at `#/charts/<id>`, including starters (`starter-bar`) and the dashboard stress layouts
+(`dashboard-stress-six-view-sidebar-empty`).

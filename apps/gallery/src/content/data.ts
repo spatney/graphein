@@ -1,7 +1,4 @@
-/**
- * Seeded, deterministic mock data generators for the gallery + screenshot
- * harness. Deterministic output keeps screenshots stable across runs.
- */
+/** Made-up data that comes out the same on every run, so screenshots can be compared. */
 
 export type Datum = Record<string, unknown>;
 
@@ -25,10 +22,14 @@ function gaussian(r: () => number): number {
   return Math.sqrt(-2 * Math.log(u)) * Math.cos(2 * Math.PI * v);
 }
 
-export interface TimeSeriesOptions {
+const DAY = 86_400_000;
+
+/** Dates are written the way they appear in JSON, so a spec reads the same once it is copied. */
+const isoDay = (time: number) => new Date(time).toISOString().slice(0, 10);
+
+interface TimeSeriesOptions {
   series?: string[];
   points?: number;
-  start?: Date;
   stepDays?: number;
   base?: number;
   trend?: number;
@@ -44,7 +45,6 @@ export function timeSeries(opts: TimeSeriesOptions = {}): Datum[] {
   const {
     series = ['Series A'],
     points = 60,
-    start = new Date(2023, 0, 1),
     stepDays = 7,
     base = 100,
     trend = 0.8,
@@ -58,7 +58,7 @@ export function timeSeries(opts: TimeSeriesOptions = {}): Datum[] {
     const r = rng(seed + si * 1000);
     let level = base * (1 + si * 0.35);
     for (let i = 0; i < points; i++) {
-      const date = new Date(start.getTime() + i * stepDays * 86_400_000);
+      const date = isoDay(Date.UTC(2023, 0, 1) + i * stepDays * DAY);
       level += trend + gaussian(r) * noise * 0.35;
       const season = Math.sin((i / points) * Math.PI * 4 + si) * seasonAmp;
       const value = Math.max(0, level + season + gaussian(r) * noise);
@@ -68,7 +68,7 @@ export function timeSeries(opts: TimeSeriesOptions = {}): Datum[] {
   return out;
 }
 
-export interface CategoricalOptions {
+interface CategoricalOptions {
   categories?: string[];
   series?: string[];
   base?: number;
@@ -103,7 +103,7 @@ export function categorical(opts: CategoricalOptions = {}): Datum[] {
   return out;
 }
 
-export interface ScatterOptions {
+interface ScatterOptions {
   n?: number;
   groups?: string[];
   seed?: number;
@@ -158,7 +158,7 @@ export function salesTable(opts: { n?: number; seed?: number } = {}): Datum[] {
     const margin = round((0.1 + r() * 0.45) * sales);
     out.push({
       order: `ORD-${(1000 + i).toString()}`,
-      date: new Date(2023, 0, 1 + Math.floor(r() * 540)),
+      date: isoDay(Date.UTC(2023, 0, 1) + Math.floor(r() * 540) * DAY),
       region: regions[Math.floor(r() * regions.length)],
       category: categories[Math.floor(r() * categories.length)],
       segment: segments[Math.floor(r() * segments.length)],
@@ -176,7 +176,7 @@ function round(v: number, dp = 2): number {
   return Math.round(v * f) / f;
 }
 
-export interface BoxOptions {
+interface BoxOptions {
   categories?: string[];
   series?: string[];
   /** Observations per (category, series). */
