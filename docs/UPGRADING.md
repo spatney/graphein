@@ -1,5 +1,13 @@
 # Upgrading
 
+## Dependency changes in 0.23.1
+
+`graphein-mcp` moved from zod 3 to zod 4 (4.6.6 or later) and needs MCP SDK 1.32 or later,
+which clears the `npm audit` warning that zod 3 caused. There is nothing to change: the tools
+take the same arguments and give the same replies, apart from the wording of argument errors.
+A project that uses another version of zod gets both, and an app that embeds `createServer()`
+can keep adding its own tools with the version it has.
+
 ## Behavior changes in 0.23.0
 
 A broad release: every renderer was reworked for speed and fidelity, options that were

@@ -48,9 +48,34 @@ function fromJsonText(value: unknown): unknown {
   }
 }
 
+/**
+ * The arguments of a tool, carrying the JSON Schema clients are sent. Left to itself the
+ * SDK generates that with whichever zod the host app has installed, and a version other
+ * than ours drops the descriptions or throws.
+ */
+function toolInput<Shape extends z.ZodRawShape>(shape: Shape): z.ZodObject<Shape> {
+  const schema = z.object(shape);
+  const json = z.toJSONSchema(schema, {
+    target: 'draft-7',
+    io: 'input',
+    // Unknown arguments are dropped, so tell the caller not to send any.
+    override: ({ zodSchema, jsonSchema }) => {
+      if (zodSchema._zod.def.type === 'object') jsonSchema.additionalProperties ??= false;
+    },
+  });
+  schema._zod.toJSONSchema = () => ({ ...json });
+  return schema;
+}
+
+/**
+ * An object with any keys. `z.record` would add `propertyNames` to the JSON Schema, a
+ * keyword some model APIs refuse in tool definitions.
+ */
+const anyObject = z.looseObject({});
+
 /** A permissive object schema for a Graphein spec — validateSpec does the real checking. */
 const specSchema = z
-  .preprocess(fromJsonText, z.record(z.string(), z.unknown()))
+  .preprocess(fromJsonText, anyObject)
   .describe(
     'A Graphein ChartSpec or DashboardSpec object, e.g. { "type": "line", "data": [...], "encoding": {...} }. Any data property may be tidy rows, CSV/TSV text with a header row, or a file reference { "path": "sales.csv" }. See get_chart_schema.',
   );
@@ -59,7 +84,7 @@ const pathSchema = z.string().optional()
   .describe('Read the rows from this .json, .csv or .tsv file instead of passing them inline. Relative to the server\'s data directory.');
 
 const dataRowsSchema = z.union([
-  z.array(z.record(z.string(), z.any())),
+  z.array(anyObject),
   z.string().describe('CSV or TSV text with a header row; quoted delimiters, quotes, and newlines are supported.'),
 ]).optional().describe('Tidy rows. Pass either data or path.');
 
@@ -73,7 +98,7 @@ const intentSchema = z
 const qualitySchema = z.union([
   z.boolean(),
   z.object({
-    maxPasses: z.union([z.literal(1), z.literal(2), z.literal(3)]).optional()
+    maxPasses: z.literal([1, 2, 3]).optional()
       .describe('Total whole-visual render ceiling including initial and rollback passes (default 3).'),
   }).strict(),
 ]).optional().describe(
@@ -146,13 +171,13 @@ function registerRenderTools(server: McpServer, files: FileAccess): void {
     'render_chart',
     {
       ...toolOptions('render_chart'),
-      inputSchema: {
+      inputSchema: toolInput({
         ...renderInputs,
         format: z.enum(['png', 'svg']).optional()
           .describe('Image format; defaults to the extension of output_path, else png. SVG is returned as text unless saved.'),
         output_path: z.string().optional()
           .describe('Also save the image to this .png or .svg file inside the server\'s data directory.'),
-      },
+      }),
       annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: false },
     },
     async (args) => renderChartHandler(args, files),
@@ -160,7 +185,7 @@ function registerRenderTools(server: McpServer, files: FileAccess): void {
 
   server.registerTool(
     'critique_chart',
-    { ...toolOptions('critique_chart'), inputSchema: renderInputs, annotations: READ_ONLY },
+    { ...toolOptions('critique_chart'), inputSchema: toolInput(renderInputs), annotations: READ_ONLY },
     async (args) => critiqueChartHandler(args, files),
   );
 }
@@ -168,7 +193,7 @@ function registerRenderTools(server: McpServer, files: FileAccess): void {
 function registerSpecTools(server: McpServer, files: FileAccess): void {
   server.registerTool(
     'validate_chart',
-    { ...toolOptions('validate_chart'), inputSchema: { spec: specSchema, path: pathSchema }, annotations: READ_ONLY },
+    { ...toolOptions('validate_chart'), inputSchema: toolInput({ spec: specSchema, path: pathSchema }), annotations: READ_ONLY },
     async (args) => validateChartHandler(args, files),
   );
 
@@ -176,14 +201,14 @@ function registerSpecTools(server: McpServer, files: FileAccess): void {
     'repair_chart',
     {
       ...toolOptions('repair_chart'),
-      inputSchema: {
+      inputSchema: toolInput({
         spec: specSchema,
         path: pathSchema,
         level: z
           .enum(['safe', 'data'])
           .optional()
           .describe('Repair aggressiveness. "safe" is default; "data" also infers from the spec data.'),
-      },
+      }),
       annotations: READ_ONLY,
     },
     async (args) => repairChartHandler(args, files),
@@ -193,10 +218,10 @@ function registerSpecTools(server: McpServer, files: FileAccess): void {
     'list_chart_types',
     {
       ...toolOptions('list_chart_types'),
-      inputSchema: {
+      inputSchema: toolInput({
         details: z.boolean().optional()
           .describe('Include field roles, requirements, cardinality guidance and features of every type (long).'),
-      },
+      }),
       annotations: READ_ONLY,
     },
     async (args) => listChartTypesHandler(args),
@@ -206,10 +231,10 @@ function registerSpecTools(server: McpServer, files: FileAccess): void {
     'get_chart_schema',
     {
       ...toolOptions('get_chart_schema'),
-      inputSchema: {
+      inputSchema: toolInput({
         type: z.string()
           .describe('A chart type from list_chart_types, "dashboard", or a shared part such as "transform" or "theme".'),
-      },
+      }),
       annotations: READ_ONLY,
     },
     async (args) => getChartSchemaHandler(args),
@@ -217,7 +242,7 @@ function registerSpecTools(server: McpServer, files: FileAccess): void {
 
   server.registerTool(
     'summarize_chart',
-    { ...toolOptions('summarize_chart'), inputSchema: { spec: specSchema, path: pathSchema }, annotations: READ_ONLY },
+    { ...toolOptions('summarize_chart'), inputSchema: toolInput({ spec: specSchema, path: pathSchema }), annotations: READ_ONLY },
     async (args) => summarizeChartHandler(args, files),
   );
 }
@@ -227,7 +252,7 @@ function registerDataTools(server: McpServer, files: FileAccess): void {
     'recommend_chart',
     {
       ...toolOptions('recommend_chart'),
-      inputSchema: {
+      inputSchema: toolInput({
         data: dataRowsSchema,
         path: pathSchema,
         intent: intentSchema,
@@ -236,7 +261,7 @@ function registerDataTools(server: McpServer, files: FileAccess): void {
           width: z.number().positive(),
           height: z.number().positive(),
         }).optional().describe('Optional target CSS-pixel size for layout guidance only; does not filter or group data.'),
-      },
+      }),
       annotations: READ_ONLY,
     },
     async (args) => recommendChartHandler(args, files),
@@ -246,13 +271,13 @@ function registerDataTools(server: McpServer, files: FileAccess): void {
     'recommend_dashboard',
     {
       ...toolOptions('recommend_dashboard'),
-      inputSchema: {
+      inputSchema: toolInput({
         data: dataRowsSchema,
         path: pathSchema,
         title: z.string().optional().describe('Page title. Defaults to what the rows are about.'),
         theme: z.string().optional().describe('A built-in theme, such as "light" or "dark".'),
         table: z.boolean().optional().describe('Whether the page ends with a table of the rows (default true).'),
-      },
+      }),
       annotations: READ_ONLY,
     },
     async (args) => recommendDashboardHandler(args, files),
@@ -262,13 +287,13 @@ function registerDataTools(server: McpServer, files: FileAccess): void {
     'transform_data',
     {
       ...toolOptions('transform_data'),
-      inputSchema: {
+      inputSchema: toolInput({
         data: dataRowsSchema,
         path: pathSchema,
-        transform: z.preprocess(fromJsonText, z.array(z.record(z.string(), z.unknown())))
+        transform: z.preprocess(fromJsonText, z.array(anyObject))
           .describe('Steps applied in order, e.g. [{ "groupby": ["region"], "aggregate": [{ "op": "sum", "field": "sales", "as": "total" }] }, { "sort": { "field": "total", "order": "descending" } }]. See get_chart_schema with type "transform".'),
         limit: z.number().int().min(1).max(200).optional().describe('Rows to preview (default 20).'),
-      },
+      }),
       annotations: READ_ONLY,
     },
     async (args) => transformDataHandler(args, files),

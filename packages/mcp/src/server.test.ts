@@ -1,9 +1,10 @@
 import { mkdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { afterAll, beforeAll, describe, it, expect } from 'vitest';
+import { afterAll, beforeAll, describe, it, expect, vi } from 'vitest';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { InMemoryTransport } from '@modelcontextprotocol/sdk/inMemory.js';
+import { z } from 'zod';
 import { renderChart } from '@graphein/node';
 import {
   critiqueChartHandler,
@@ -663,6 +664,28 @@ describe('createServer (in-memory round trip)', () => {
       'transform_data',
       'validate_chart',
     ]);
+  });
+
+  it('describes the arguments of each tool in keywords that model APIs accept', async () => {
+    const { client } = await connected();
+    const { tools } = await client.listTools();
+    const required = Object.fromEntries(tools.map((t) => [t.name, t.inputSchema.required ?? []]));
+    expect(required).toMatchObject({ render_chart: ['spec'], transform_data: ['transform'], recommend_chart: [] });
+    expect(tools.filter((t) => t.inputSchema.additionalProperties !== false)).toEqual([]);
+    expect(JSON.stringify(tools)).not.toMatch(/"(propertyNames|const)":/);
+  });
+
+  it('keeps its descriptions when the SDK has loaded another copy of zod', async () => {
+    const { client } = await connected();
+    // Descriptions live in a registry, and another copy has its own, empty one.
+    const registry = vi.spyOn(z.globalRegistry, 'get').mockReturnValue(undefined);
+    try {
+      const { tools } = await client.listTools();
+      const { spec } = tools.find((t) => t.name === 'render_chart')?.inputSchema.properties as Record<string, { description?: string }>;
+      expect(spec.description).toMatch(/ChartSpec/);
+    } finally {
+      registry.mockRestore();
+    }
   });
 
   it('accepts a spec sent as JSON text', async () => {
