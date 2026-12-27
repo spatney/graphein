@@ -1,6 +1,6 @@
 {
   "name": "graphein-mcp",
-  "version": "0.23.0",
+  "version": "0.23.1",
   "type": "module",
   "description": "Model Context Protocol server for Graphein — wraps generate → validate → repair → render → critique into one tool call, and serves Graphein's schema + agent guide as resources so a model that never saw the API can still build correct charts.",
   "license": "MIT",
@@ -62,9 +62,9 @@
     "prepack": "npm run sync:version && tsup"
   },
   "dependencies": {
-    "@graphein/node": "^0.23.0",
+    "@graphein/node": "^0.23.1",
     "@modelcontextprotocol/sdk": "^1.32.0",
-    "graphein": "^0.23.0",
+    "graphein": "^0.23.1",
     "zod": "^4.6.6"
   }
 }
