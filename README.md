@@ -92,6 +92,22 @@ For MCP clients:
 }
 ```
 
+### Install from a GitHub release
+
+Some npm proxies serve a new version only a week or two after it was published. The [latest GitHub release](https://github.com/spatney/graphein/releases/latest) therefore has the packages attached as `.tgz` files, the same as on npm. Add `allow-remote=root` to your project's `.npmrc`, since npm 12 refuses URLs without it, and install the file by its URL:
+
+```bash
+npm install https://github.com/spatney/graphein/releases/download/vX.Y.Z/graphein-X.Y.Z.tgz
+```
+
+The packages depend on each other, and npm asks the proxy for any that the command leaves out. So always include `graphein`, and for `graphein-mcp` also `@graphein/node`. This starts the MCP server, with the URL of a file for each name in brackets:
+
+```bash
+npx -y --allow-remote=root --package=<graphein> --package=<graphein-node> --package=<graphein-mcp> graphein-mcp
+```
+
+With pnpm, Yarn and Bun, `@graphein/react` and `@graphein/node` also need an override (`resolutions` in Yarn) that points `graphein` to the same URL. pnpm only accepts that with `blockExoticSubdeps: false`.
+
 ## Upgrading
 
 The root `graphein` API is curated for authoring, validation, analysis,

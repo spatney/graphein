@@ -2,7 +2,9 @@
 
 Releases are **automated**. Pushing a `vX.Y.Z` git tag triggers
 [`.github/workflows/release.yml`](../.github/workflows/release.yml), which builds,
-verifies, and publishes all four packages to npm and creates a GitHub Release.
+verifies, and publishes all four packages to npm and creates a GitHub Release with the
+same four packages attached as `.tgz` files. Those are for people whose npm proxy
+[holds back new versions](../README.md#install-from-a-github-release).
 
 ## Packages published
 
@@ -61,8 +63,9 @@ the workflow upgrades npm automatically.)
    - verify the tag matches every package version (fails fast on a mismatch),
    - run `typecheck`, `lint`, `build`, and `test` on Node 18, 20, and 22,
    - run the visual regression suite in the pinned Playwright container,
+   - pack the four packages,
    - publish each package **with provenance** (skipping any version already on npm),
-   - create a GitHub Release with auto-generated notes.
+   - create a GitHub Release with auto-generated notes and the packed files.
 
 ## Safety behaviours
 

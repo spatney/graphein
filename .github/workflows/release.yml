@@ -1,7 +1,7 @@
 name: Release
 
 # Build, verify and publish all Graphein packages to npm whenever a
-# vX.Y.Z tag is pushed, then cut a GitHub Release.
+# vX.Y.Z tag is pushed, then cut a GitHub Release with the same tarballs attached.
 #
 # Auth uses npm OIDC Trusted Publishing (no NPM_TOKEN secret). Each package
 # must have a Trusted Publisher configured on npmjs.com pointing at this repo
@@ -173,6 +173,13 @@ jobs:
       - name: Build
         run: npm run build
 
+      # For people whose npm proxy holds back new versions. Packed before publishing,
+      # so a failure here stops the release while nothing is on npm yet.
+      - name: Pack tarballs for the GitHub Release
+        run: |
+          mkdir "$RUNNER_TEMP/tarballs"
+          npm pack --workspace packages --pack-destination "$RUNNER_TEMP/tarballs"
+
       - name: Publish to npm (idempotent, with provenance)
         run: |
           set -euo pipefail
@@ -195,4 +202,5 @@ jobs:
       - name: Create GitHub Release
         env:
           GH_TOKEN: ${{ github.token }}
-        run: gh release create "$GITHUB_REF_NAME" --generate-notes --verify-tag --title "$GITHUB_REF_NAME"
+          NOTES: The attached packages are the same as on npm. [How to install them](https://github.com/spatney/graphein#install-from-a-github-release) if your registry does not serve this version yet.
+        run: gh release create "$GITHUB_REF_NAME" "$RUNNER_TEMP"/tarballs/*.tgz --notes "$NOTES" --generate-notes --verify-tag --title "$GITHUB_REF_NAME"
